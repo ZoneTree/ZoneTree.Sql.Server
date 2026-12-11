@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using ZoneTree.Sql.Client;
 using ZoneTree.Sql.Parsing;
 using ZoneTree.Sql.Types;
@@ -521,5 +522,35 @@ public sealed class OneRowBatchTests : ServerTestBase
       sum += query.GetInt64(0);
     }
     Assert.That((rows, sum), Is.EqualTo((2_000_000L, 2_000_000L * 2_000_001 / 2)));
+  }
+
+  [Test]
+  public async Task CancellingAReadThatWaitsForItsStreamEndsTheResultAndKeepsTheSession()
+  {
+    // A batch steps one row past its last, to tell whether more follow: the response has row 1 and the cursor
+    // stands on row 2; the stream's first batch has row 2 and steps to row 3, which takes minutes. So the next read
+    // after row 1 waits for the stream while the server computes. Cancelling it was reported as a lost connection,
+    // and the session as broken.
+    await Session.BeginTransactionAsync();
+    await Session.ExecuteAsync("CREATE TABLE t (n INTEGER); INSERT INTO t VALUES (1)");
+    var query = Session.Prepare("SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT count(*) FROM generate_series(1, 100000000000)");
+    var watch = Stopwatch.StartNew();
+    Assert.That(await query.StepAsync(), Is.True);
+    for (var i = 0; i < 3; ++i)
+    {
+      // Cancelled before the stream's request goes, and while the server computes.
+      using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(i * 100));
+      var e = Assert.CatchAsync(async () => await query.StepAsync(cancel.Token));
+      Assert.That(e, Is.InstanceOf<OperationCanceledException>(), e.ToString());
+      // The result ended: the statement starts again, as after an error, once the server let go of it.
+      await query.ResetAsync();
+      Assert.That(await query.StepAsync(), Is.True);
+      Assert.That(query.GetInt64(0), Is.EqualTo(1L));
+    }
+    Assert.That(watch.Elapsed, Is.LessThan(TimeSpan.FromSeconds(20)), "Each cancellation interrupted the statement on the server.");
+    // The session goes on, in its transaction.
+    Assert.That(await Session.ExecuteScalarAsync("SELECT count(*) FROM t"), Is.EqualTo(1L));
+    await Session.CommitAsync();
+    await query.DisposeAsync();
   }
 }

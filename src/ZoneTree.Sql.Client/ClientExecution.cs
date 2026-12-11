@@ -389,6 +389,19 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
       await AbandonAsync().ConfigureAwait(false);
       throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Protocol, e.Message, e);
     }
+    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+    {
+      // Cancelled while a batch came: the result ends, as an interrupted statement's does, and its cursor closes
+      // on the server (a stream read in part cannot go on). The session and its transaction go on.
+      await AbandonAsync().ConfigureAwait(false);
+      throw;
+    }
+    catch (SocketProtocolException e) when (e.ErrorCode != SocketProtocolError.ConnectionClosed)
+    {
+      // The transport ended the stream, as when it was cancelled while it opened: the result ends, as above.
+      await AbandonAsync().ConfigureAwait(false);
+      throw ZoneTreeSqlClient.Transport(e.ErrorCode, e.Message, cancellationToken);
+    }
     catch (Exception e) when (e is not ZoneTreeSqlException and not OperationCanceledException)
     {
       session.Broken = true;
