@@ -13,6 +13,9 @@ static class WireValue
 {
   public const byte NullBit = 0x80;
 
+  /// <summary>In a batch column's tag: the batch's last row holds a reference to a large value in the column.</summary>
+  public const byte ReferenceBit = 0x40;
+
   const int TypeCount = 11;
 
   /// <summary>The width of a type's values in a batch column; -1 for TEXT and BLOB, 0 for the NULL type.</summary>

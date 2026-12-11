@@ -308,7 +308,10 @@ public sealed class ZoneTreeSqlClientStatement : IAsyncDisposable
   /// <summary>True when the current row's value is NULL.</summary>
   public bool IsNull(int column) => Current.IsNull(column);
 
-  /// <summary>The current row's value. TEXT and BLOB values point into the response: no copy.</summary>
+  /// <summary>
+  /// The current row's value. TEXT and BLOB values point into the response: no copy. A large value the server sent
+  /// as a reference is read from the server whole, once, as an embedded statement reads a value stored out of row.
+  /// </summary>
   public SqlValue GetValue(int column) => Current.GetValue(column);
 
   /// <summary>The value as an integer, converted as <see cref="ZoneTreeSqlStatement.GetInt64"/> converts it; NULL reads as 0.</summary>
@@ -334,6 +337,27 @@ public sealed class ZoneTreeSqlClientStatement : IAsyncDisposable
 
   /// <summary>A copy of the value's bytes: BLOB and TEXT as they are, other types as UTF-8 text; null for NULL.</summary>
   public byte[] GetBlob(int column) => Current.GetBlob(column);
+
+  /// <summary>
+  /// The length in bytes of the current row's value at a column, as <see cref="ReadBytes"/> reads it: a BLOB's
+  /// bytes, the UTF-8 of TEXT, or the UTF-8 of another type's text; -1 for NULL, which tells it from an empty
+  /// value. A large value the server sent as a reference is not read: the row holds its length.
+  /// </summary>
+  public long GetLength(int column) => Current.GetLength(column);
+
+  /// <summary>
+  /// Copies bytes of the current row's value at a column from a byte offset into a destination, as
+  /// <see cref="ZoneTreeSqlStatement.ReadBytes"/> does: a BLOB's bytes, or the UTF-8 of text. Returns how many it
+  /// copied: as many as fit, fewer at the end of the value, 0 past it or for NULL. A large value the server sent
+  /// as a reference (past its <c>LargeValueBytes</c>) is read from the server, only the bytes asked for, and
+  /// sequential calls go on in one stream; the call blocks while they come (see <see cref="ReadBytesAsync"/>).
+  /// Once <see cref="StepAsync"/> moves on, reading such a value fails with <see cref="ZoneTreeSqlErrorCode.Misuse"/>.
+  /// </summary>
+  public int ReadBytes(int column, long offset, Span<byte> destination) => Current.ReadBytes(column, offset, destination);
+
+  /// <summary>Copies bytes of the current row's value at a column from a byte offset, as <see cref="ReadBytes"/> does, without blocking.</summary>
+  public ValueTask<int> ReadBytesAsync(int column, long offset, Memory<byte> destination, CancellationToken cancellationToken = default) =>
+      Current.ReadBytesAsync(column, offset, destination, cancellationToken);
 
   /// <summary>Ends the current execution. The session keeps the statement's text for its next use.</summary>
   public ValueTask DisposeAsync() => ResetAsync();

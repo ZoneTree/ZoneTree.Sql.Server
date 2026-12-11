@@ -21,6 +21,10 @@ sealed class ServerSession
   readonly BatchWriter batch = new();
   readonly Func<ZoneTreeSqlSession, int> atomicBody;
   readonly ServerCore core;
+  // A TEXT or BLOB value longer than this travels as a reference; the columns of the batch being staged that
+  // may hold one, by their type.
+  readonly long largeValueBytes;
+  int[] largeColumns = [];
   // The statements whose columns the response being built carries: forgotten again if it is cut back.
   readonly List<(ServerStatement Entry, int Index)> sentColumns = [];
   bool closed;
@@ -41,6 +45,7 @@ sealed class ServerSession
     Sql = sql;
     this.readOnly = readOnly;
     core = connection.Core;
+    largeValueBytes = Math.Max(0, core.Options.LargeValueBytes);
     atomicBody = RunAtomicBody;
   }
 
@@ -276,6 +281,9 @@ sealed class ServerSession
         {
           flags |= ResultFlags.HasMore;
           entry.Cursor = index;
+          // The batch's last row has references: the cursor stays on it while the client reads its values.
+          if (batch.HasReferences)
+            entry.HoldRow();
         }
       }
       if (!more && IsDml(statement))
@@ -299,15 +307,18 @@ sealed class ServerSession
 
   /// <summary>
   /// Stages the current row and the rows after it into <see cref="batch"/> until the budget fills or the rows
-  /// end. Returns true when rows remain: the statement is then positioned on the next row to send.
+  /// end. Returns true when rows remain: the statement is then positioned on the next row to send, or, when the
+  /// batch <see cref="BatchWriter.HasReferences"/>, on its last row, whose large values the client reads next.
   /// </summary>
   [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
   internal async ValueTask<bool> StageAsync(ZoneTreeSqlStatement statement, int columns, long budget, int maxRows, CancellationToken cancellationToken)
   {
     batch.Begin(columns);
+    var large = LargeColumns(statement, columns);
     while (true)
     {
-      if (!StageRow(statement, columns))
+      var fit = StageRow(statement, columns, large);
+      if (fit != RowFit.Staged)
         return true;
       var full = batch.Rows >= maxRows || batch.Bytes >= budget;
       var step = statement.StepAsync(cancellationToken);
@@ -319,34 +330,109 @@ sealed class ServerSession
     }
   }
 
-  /// <summary>Stages every remaining row, for a statement of an atomic execution.</summary>
+  /// <summary>
+  /// Stages every remaining row, for a statement of an atomic execution: its rows are read inside its transaction,
+  /// so every value travels with its row, and the response must fit a message.
+  /// </summary>
   void StageAll(ZoneTreeSqlStatement statement, int columns)
   {
     batch.Begin(columns);
+    var large = LargeColumns(statement, columns);
     do
     {
-      if (!StageRow(statement, columns))
+      // A value that cannot fit is refused before it is read.
+      for (var i = 0; i < large; ++i)
+      {
+        if (statement.GetLength(largeColumns[i]) > WireProtocol.MaxPayloadBytes)
+          throw ResponseTooBig();
+      }
+      if (StageRow(statement, columns, 0) != RowFit.Staged)
         throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Mismatch,
             "A result column changed its type between rows, which an atomic execution cannot send in one batch.");
+      if (response.Length + batch.Bytes > WireProtocol.MaxPayloadBytes)
+        throw ResponseTooBig();
     }
     while (statement.Step());
   }
 
-  /// <summary>Stages the current row; false when one of its values does not fit its column's type in the batch.</summary>
-  [MethodImpl(MethodImplOptions.AggressiveInlining)]
-  bool StageRow(ZoneTreeSqlStatement statement, int columns)
+  static ZoneTreeSqlException ResponseTooBig() => new(ZoneTreeSqlErrorCode.TooBig,
+      $"The results of an atomic execution are larger than a response may be ({WireProtocol.MaxMessageBytes / (1024 * 1024)} MiB): read large values outside an atomic batch.");
+
+  /// <summary>How a row went into the batch.</summary>
+  enum RowFit
   {
+    /// <summary>Added.</summary>
+    Staged,
+
+    /// <summary>Not added: a value's type does not fit its column in the batch. The row starts the next batch.</summary>
+    Unfit,
+
+    /// <summary>Added with references to its large values: the batch ends with it, and the cursor stays on it.</summary>
+    Held,
+  }
+
+  /// <summary>
+  /// Records the columns of a result that may hold large values, the TEXT and BLOB ones, into
+  /// <see cref="largeColumns"/>; returns how many there are.
+  /// </summary>
+  int LargeColumns(ZoneTreeSqlStatement statement, int columns)
+  {
+    if (largeColumns.Length < columns)
+      largeColumns = new int[columns];
+    var count = 0;
+    for (var c = 0; c < columns; ++c)
+    {
+      if (statement.GetColumnType(c) is Types.SqlType.Text or Types.SqlType.Blob)
+        largeColumns[count++] = c;
+    }
+    return count;
+  }
+
+  /// <summary>
+  /// Stages the current row. The first <paramref name="large"/> columns of <see cref="largeColumns"/> are checked
+  /// for a value past the limit, by its length, before any value is read: a large value stored out of row stays
+  /// unread.
+  /// </summary>
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  RowFit StageRow(ZoneTreeSqlStatement statement, int columns, int large)
+  {
+    for (var i = 0; i < large; ++i)
+    {
+      if (statement.GetLength(largeColumns[i]) > largeValueBytes)
+        return StageRowWithReferences(statement, columns);
+    }
     batch.BeginRow();
     for (var c = 0; c < columns; ++c)
     {
       if (!batch.Add(c, statement.GetValue(c)))
       {
         batch.RollbackRow();
-        return false;
+        return RowFit.Unfit;
       }
     }
     batch.CommitRow();
-    return true;
+    return RowFit.Staged;
+  }
+
+  /// <summary>Stages the current row with references in place of its values past the limit; the batch ends with it.</summary>
+  RowFit StageRowWithReferences(ZoneTreeSqlStatement statement, int columns)
+  {
+    batch.BeginRow();
+    for (var c = 0; c < columns; ++c)
+    {
+      var type = statement.GetColumnType(c);
+      long length;
+      var fits = type is Types.SqlType.Text or Types.SqlType.Blob && (length = statement.GetLength(c)) > largeValueBytes
+          ? batch.AddReference(c, type, length)
+          : batch.Add(c, statement.GetValue(c));
+      if (!fits)
+      {
+        batch.RollbackRow();
+        return RowFit.Unfit;
+      }
+    }
+    batch.CommitRow();
+    return RowFit.Held;
   }
 
   /// <summary>Forgets the columns recorded as sent since <paramref name="mark"/>: the response no longer carries them.</summary>
@@ -472,7 +558,11 @@ sealed class ServerSession
     return new CursorStream(this, entry, batchBytes > 0 ? batchBytes : core.Options.StreamBatchBytes);
   }
 
-  /// <summary>Writes the cursor's next message into <paramref name="output"/>: a batch, then its end or error.</summary>
+  /// <summary>
+  /// Writes the cursor's next message into <paramref name="output"/>: a batch, then its end or error. Returns false
+  /// after the last message of the stream: the end, an error, or a batch with references, after which the cursor
+  /// stays on the batch's last row until the client opens the stream again.
+  /// </summary>
   [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
   internal async ValueTask<bool> NextCursorMessageAsync(ServerStatement entry, int batchBytes, WireBuffer output, CancellationToken cancellationToken)
   {
@@ -491,17 +581,34 @@ sealed class ServerSession
       var statement = entry.Statements[index];
       try
       {
-        var columns = statement.ColumnCount;
-        var stage = StageAsync(statement, columns, batchBytes, MaxBatchRows, cancellationToken);
-        var more = stage.IsCompletedSuccessfully ? stage.Result : await stage.ConfigureAwait(false);
-        var at = BeginMessage(output, StreamMessage.Batch);
-        batch.WriteTo(output);
-        EndMessage(output, at);
+        var more = true;
+        if (entry.SentRow != 0)
+        {
+          // The client has the row the cursor stayed on: the rows after it follow.
+          entry.LeaveRow();
+          var step = statement.StepAsync(cancellationToken);
+          more = step.IsCompletedSuccessfully ? step.Result : await step.ConfigureAwait(false);
+        }
         if (more)
-          return true;
+        {
+          var stage = StageAsync(statement, statement.ColumnCount, batchBytes, MaxBatchRows, cancellationToken);
+          more = stage.IsCompletedSuccessfully ? stage.Result : await stage.ConfigureAwait(false);
+          var batchAt = BeginMessage(output, StreamMessage.Batch);
+          batch.WriteTo(output);
+          EndMessage(output, batchAt);
+          if (more)
+          {
+            if (!batch.HasReferences)
+              return true;
+            // The stream ends here, and the cursor stays on the batch's last row while the client reads its large
+            // values: the producer of a stream reads ahead of its consumer, so it must not step past the row.
+            entry.HoldRow();
+            return false;
+          }
+        }
         entry.Cursor = -1;
         var dml = IsDml(statement);
-        at = BeginMessage(output, StreamMessage.End);
+        var at = BeginMessage(output, StreamMessage.End);
         output.WriteByte((byte)(dml ? ResultFlags.IsDml : ResultFlags.None));
         output.WriteVarint(dml ? (ulong)Sql.Changes : 0);
         output.WriteZigzag(Sql.LastInsertRowid);
@@ -534,6 +641,48 @@ sealed class ServerSession
   }
 
   static void EndMessage(WireBuffer output, int lengthAt) => output.PatchInt32(lengthAt, output.Length - lengthAt - 4);
+
+  // ───────────────────────────── Large values ─────────────────────────────
+
+  public ValueStream OpenValueStream(int number, int column, long offset, long count) =>
+      new(this, number, column, offset, count);
+
+  /// <summary>
+  /// Writes a value stream's next message into <paramref name="destination"/>: the next bytes of the value, read
+  /// from the row the cursor stays on, or an error. Returns the bytes written; 0 after the last message.
+  /// </summary>
+  [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+  internal async ValueTask<int> NextValueMessageAsync(ValueStream stream, Memory<byte> destination, CancellationToken cancellationToken)
+  {
+    await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+    try
+    {
+      var number = stream.Number;
+      var entry = number >= 1 && number <= statements.Count ? statements[number - 1] : null;
+      // Under the gate, the cursor stays where it is while the bytes are read.
+      if (closed || entry == null || entry.Cursor < 0 || entry.SentRow == 0 || stream.Row != 0 && stream.Row != entry.SentRow)
+        return stream.Fail(destination, new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Misuse,
+            "The value's row is no longer current: the reader moved on, or its cursor closed."));
+      var statement = entry.Statements[entry.Cursor];
+      if (stream.Row == 0)
+      {
+        if ((uint)stream.Column >= (uint)statement.ColumnCount)
+          return stream.Fail(destination, new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Range, $"The result has no column {stream.Column}."));
+        stream.Start(entry.SentRow, Math.Max(0, statement.GetLength(stream.Column)));
+        if (stream.Finished)
+          return 0;
+      }
+      return stream.Write(statement, destination);
+    }
+    catch (Exception e) when (e is not OperationCanceledException)
+    {
+      return stream.Fail(destination, e);
+    }
+    finally
+    {
+      gate.Release();
+    }
+  }
 
   public async ValueTask<SocketResponse> CloseCursorAsync(int number)
   {

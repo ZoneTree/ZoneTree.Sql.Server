@@ -82,4 +82,13 @@ public sealed class ZoneTreeSqlServerOptions
 
   /// <summary>The bytes of rows in each batch of a cursor stream, about.</summary>
   public int StreamBatchBytes { get; set; } = WireProtocol.DefaultStreamBatchBytes;
+
+  /// <summary>
+  /// The length in bytes past which a TEXT or BLOB value of a result is not sent with its row: the row carries a
+  /// reference, and the client reads the value, or the part of it the application asks for, from the server while
+  /// it stays on the row, as an embedded reader reads a value stored out of row. 1 MiB by default. Values up to it
+  /// travel with their rows, and a response holds 128 MiB at most, so it must stay well below that. An atomic
+  /// execution sends every value with its row, since its rows must be read inside its transaction.
+  /// </summary>
+  public int LargeValueBytes { get; set; } = WireProtocol.DefaultLargeValueBytes;
 }

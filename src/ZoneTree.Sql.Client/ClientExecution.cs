@@ -1,7 +1,9 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using PureGate.Socket.Protocol;
 using ZoneTree.Sql.Protocol;
 using ZoneTree.Sql.Types;
 
@@ -10,8 +12,9 @@ namespace ZoneTree.Sql.Client;
 /// <summary>
 /// One execution of statements on the server, read result by result and row by row. It sends the execute request,
 /// reads the results its response carries, streams the rest of a large result through its cursor, and when the
-/// server stopped after that cursor, sends the remaining statements once the cursor is done. A native statement, a
-/// batch and the ADO.NET reader all read through it; each owner reuses one.
+/// server stopped after that cursor, sends the remaining statements once the cursor is done. A large value sent as
+/// a reference is read through value.stream while the reader stays on its row (<see cref="RemoteValue"/>). A native
+/// statement, a batch and the ADO.NET reader all read through it; each owner reuses one.
 /// </summary>
 sealed class ClientExecution(ZoneTreeSqlClientSession session)
 {
@@ -44,6 +47,12 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
 
   ResultFlags flags;
   bool hasRows;
+
+  // The large values of the current batch's last row that came as references, by column, and a count of the
+  // batches loaded, so a value can tell its batch from a later one.
+  RemoteValue[] remoteValues;
+  int loads;
+  WireBuffer valueRequest;
 
   public ZoneTreeSqlClientSession Session => session;
 
@@ -121,6 +130,10 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
         var text = texts[i] = session.Free(items[i].Text, this);
         items[i].WriteItem(request, i == startItem ? startStatement : 0, text);
       }
+      // Parameters travel inline; the server would close the connection on a message past its limit.
+      if (request.Length > WireProtocol.MaxPayloadBytes)
+        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.TooBig,
+            $"string or blob too big: the statements and their parameters take {request.Length} bytes, and a request may take {WireProtocol.MaxPayloadBytes}");
       var result = await ZoneTreeSqlClient.RequestAsync(session.Peer, WireProtocol.Service, WireProtocol.Execute, request, cancellationToken)
           .ConfigureAwait(false);
       session.ResetPending = false;
@@ -233,6 +246,8 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
       if ((flags & ResultFlags.HasRows) != 0)
       {
         var at = position + reader.Position;
+        ReleaseValues();
+        ++loads;
         var after = Batch.Load(payload, at, end);
         reader.Skip(after - at);
         hasRows = true;
@@ -289,6 +304,8 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
   [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
   async ValueTask<bool> ReadStreamAsync(CancellationToken cancellationToken)
   {
+    // The reader leaves the batch's last row, whose large values may have come as references.
+    ReleaseValues();
     try
     {
       if (stream == null)
@@ -314,10 +331,15 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
         switch (kind)
         {
           case StreamMessage.Batch:
+            ++loads;
             Batch.Load(body, 0, length);
             if (Batch.ColumnCount != Columns.Length)
               throw new WireFormatException("A batch's columns differ from its statement's.");
             Row = 0;
+            // The server ends the stream after a batch with references, its cursor held on the batch's last row
+            // while the reader is there: the rows after it come in a stream opened again.
+            if (Batch.HasReferences)
+              await DisposeStreamAsync().ConfigureAwait(false);
             if (Batch.Rows > 0)
               return true;
             continue;
@@ -400,6 +422,7 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
   /// <summary>Stops the current result's cursor: the server ends the statement's iteration and its snapshot.</summary>
   async ValueTask CloseCursorAsync()
   {
+    ReleaseValues();
     if (!cursorOpen)
       return;
     cursorOpen = false;
@@ -429,6 +452,7 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
   /// <summary>Ends the execution: an open cursor closes; statements the server had not reached do not run.</summary>
   public async ValueTask CloseAsync()
   {
+    ReleaseValues();
     if (cursorOpen)
       await CloseCursorAsync().ConfigureAwait(false);
     hasRows = false;
@@ -438,16 +462,170 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
     Row = -1;
   }
 
+  // ───────────────────────────── Large values ─────────────────────────────
+
+  /// <summary>True while the reader is on the row of a value of batch <paramref name="load"/>: its last row, with its cursor open.</summary>
+  internal bool IsOnRow(int load) => load == loads && cursorOpen && Row == Batch.Rows - 1;
+
+  /// <summary>The current row's value of a column when it came as a reference and has not been read whole; else null.</summary>
+  internal RemoteValue Remote(int column)
+  {
+    if (!Batch.IsReference(column, Row))
+      return null;
+    var value = Reference(column);
+    return value.Whole == null ? value : null;
+  }
+
+  /// <summary>The reference of the current row's value of a column, which <see cref="BatchView.IsReference"/> confirmed.</summary>
+  RemoteValue Reference(int column)
+  {
+    var values = remoteValues;
+    if (values == null || values.Length <= column)
+      remoteValues = values = new RemoteValue[Math.Max(column + 1, Batch.ColumnCount)];
+    return values[column] ??= new RemoteValue(this, column, Batch.ReferenceLength(column), loads);
+  }
+
+  /// <summary>The reader leaves the row of the references: their streams from the server close.</summary>
+  void ReleaseValues()
+  {
+    var values = remoteValues;
+    if (values == null)
+      return;
+    for (var i = 0; i < values.Length; ++i)
+    {
+      values[i]?.Release();
+      values[i] = null;
+    }
+  }
+
+  /// <summary>Opens a value stream: bytes of the current row's large value at a column, from an offset, for a count.</summary>
+  internal async ValueTask<Stream> OpenValueStreamAsync(int column, long offset, long count, CancellationToken cancellationToken)
+  {
+    // Serialized before the first await, so the buffer can serve the next stream.
+    var request = valueRequest ??= new WireBuffer(32);
+    request.Clear();
+    request.WriteVarint((ulong)session.Id);
+    request.WriteVarint((ulong)cursorText.Number);
+    request.WriteVarint((ulong)column);
+    request.WriteVarint((ulong)offset);
+    request.WriteVarint((ulong)count);
+    return await session.Peer.OpenStreamAsync(WireProtocol.Service, WireProtocol.ValueStream, request, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>The exception of a value stream that failed outside the protocol's own errors.</summary>
+  internal Exception ValueStreamFailed(Exception exception, CancellationToken cancellationToken)
+  {
+    switch (exception)
+    {
+      case WireFormatException:
+        return new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Protocol, exception.Message, exception);
+      case EndOfStreamException:
+        return new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Protocol, "A large value's stream ended before its bytes.", exception);
+      case SocketProtocolException transport when transport.ErrorCode != SocketProtocolError.ConnectionClosed:
+        return ZoneTreeSqlClient.Transport(transport.ErrorCode, transport.Message, cancellationToken);
+      default:
+        session.Broken = true;
+        return ZoneTreeSqlClient.Lost(exception.Message, exception);
+    }
+  }
+
   // ───────────────────────────── Values of the current row ─────────────────────────────
   //
   // The getters of the native statement and of the ADO.NET reader, converting as ZoneTreeSqlStatement's do. The
-  // caller checks that there is a current row.
+  // caller checks that there is a current row. A large value that came as a reference is read whole from the
+  // server by the getters that return it whole, once per row.
 
   /// <summary>True when the current row's value is NULL.</summary>
   public bool IsNull(int column) => Batch.IsNull(column, Row);
 
   /// <summary>The current row's value. TEXT and BLOB values point into the response: no copy.</summary>
-  public SqlValue GetValue(int column) => Batch.GetValue(column, Row);
+  public SqlValue GetValue(int column)
+  {
+    var batch = Batch;
+    var row = Row;
+    if (!batch.IsReference(column, row))
+      return batch.GetValue(column, row);
+    var bytes = Reference(column).ReadAll(default);
+    return batch.ColumnType(column) == SqlType.Text ? SqlValue.Text(bytes) : SqlValue.Blob(bytes);
+  }
+
+  /// <summary>The bytes of a TEXT or BLOB value, in the response or read whole from the server.</summary>
+  ReadOnlySpan<byte> Bytes(int column, int row)
+  {
+    var batch = Batch;
+    return batch.IsReference(column, row) ? Reference(column).ReadAll(default) : batch.GetSpan(column, row);
+  }
+
+  /// <summary>
+  /// The length in bytes of the current row's value, as <see cref="ReadBytes"/> reads it: a BLOB's bytes, the UTF-8
+  /// of TEXT or of another type's text; -1 for NULL. A large value that came as a reference is not read.
+  /// </summary>
+  public long GetLength(int column)
+  {
+    var batch = Batch;
+    var row = Row;
+    if (batch.IsNull(column, row))
+      return -1;
+    if (batch.IsReference(column, row))
+      return batch.ReferenceLength(column);
+    if (batch.ColumnType(column) is SqlType.Text or SqlType.Blob)
+    {
+      batch.GetBytes(column, row, out var length);
+      return length;
+    }
+    return GetUtf8(column).Length;
+  }
+
+  /// <summary>
+  /// Copies bytes of the current row's value from an offset, as <see cref="ZoneTreeSqlStatement.ReadBytes"/> does;
+  /// a large value that came as a reference is read from the server, only the bytes asked for.
+  /// </summary>
+  public int ReadBytes(int column, long offset, Span<byte> destination)
+  {
+    ArgumentOutOfRangeException.ThrowIfNegative(offset);
+    if (Remote(column) is not { } value)
+      return CopyPart(GetUtf8(column), offset, destination);
+    var count = (int)Math.Clamp(value.Length - offset, 0, destination.Length);
+    if (count == 0)
+      return 0;
+    // The bytes come into memory first: a span cannot wait for them.
+    var buffer = ArrayPool<byte>.Shared.Rent(Math.Min(count, 64 * 1024));
+    try
+    {
+      var done = 0;
+      while (done < count)
+      {
+        var n = RemoteValue.Wait(value.ReadAsync(offset + done, buffer.AsMemory(0, Math.Min(buffer.Length, count - done)), default));
+        if (n == 0)
+          break;
+        buffer.AsSpan(0, n).CopyTo(destination[done..]);
+        done += n;
+      }
+      return done;
+    }
+    finally
+    {
+      ArrayPool<byte>.Shared.Return(buffer);
+    }
+  }
+
+  /// <summary>Copies bytes of the current row's value from an offset, as <see cref="ReadBytes"/> does, without waiting on the thread.</summary>
+  public ValueTask<int> ReadBytesAsync(int column, long offset, Memory<byte> destination, CancellationToken cancellationToken)
+  {
+    ArgumentOutOfRangeException.ThrowIfNegative(offset);
+    return Remote(column) is { } value
+        ? value.ReadAsync(offset, destination, cancellationToken)
+        : new ValueTask<int>(CopyPart(GetUtf8(column), offset, destination.Span));
+  }
+
+  static int CopyPart(ReadOnlySpan<byte> value, long offset, Span<byte> destination)
+  {
+    if (offset >= value.Length)
+      return 0;
+    var n = Math.Min(destination.Length, value.Length - (int)offset);
+    value.Slice((int)offset, n).CopyTo(destination);
+    return n;
+  }
 
   /// <summary>The value as an integer, converted as <see cref="ZoneTreeSqlStatement.GetInt64"/> converts it; NULL reads as 0.</summary>
   public long GetInt64(int column)
@@ -459,7 +637,7 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
     return batch.ColumnType(column) switch
     {
       SqlType.Integer or SqlType.Boolean or SqlType.Date or SqlType.Time or SqlType.Timestamp => batch.GetInt64(column, row),
-      _ => batch.GetValue(column, row).ToInt64(),
+      _ => GetValue(column).ToInt64(),
     };
   }
 
@@ -474,7 +652,7 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
     {
       SqlType.Real => batch.GetDouble(column, row),
       SqlType.Integer or SqlType.Boolean or SqlType.Date or SqlType.Time or SqlType.Timestamp => batch.GetInt64(column, row),
-      _ => batch.GetValue(column, row).ToDouble(),
+      _ => GetValue(column).ToDouble(),
     };
   }
 
@@ -485,7 +663,7 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
     var row = Row;
     if (batch.IsNull(column, row))
       return 0;
-    return batch.ColumnType(column) == SqlType.Decimal ? batch.GetDecimal(column, row) : batch.GetValue(column, row).ToDecimal();
+    return batch.ColumnType(column) == SqlType.Decimal ? batch.GetDecimal(column, row) : GetValue(column).ToDecimal();
   }
 
   /// <summary>The value's UTF-8 text, without making a string: TEXT and BLOB as they are, other types as text.</summary>
@@ -496,7 +674,7 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
     if (batch.IsNull(column, row))
       return default;
     if (batch.ColumnType(column) is SqlType.Text or SqlType.Blob)
-      return batch.GetSpan(column, row);
+      return Bytes(column, row);
     return Encoding.UTF8.GetBytes(batch.GetValue(column, row).ToString());
   }
 
@@ -508,8 +686,8 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
     if (batch.IsNull(column, row))
       return null;
     if (batch.ColumnType(column) == SqlType.Text)
-      return Encoding.UTF8.GetString(batch.GetSpan(column, row));
-    return batch.GetValue(column, row).ToString();
+      return Encoding.UTF8.GetString(Bytes(column, row));
+    return GetValue(column).ToString();
   }
 
   /// <summary>A copy of the value's bytes: BLOB and TEXT as they are, other types as UTF-8 text; null for NULL.</summary>
@@ -520,7 +698,7 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
     if (batch.IsNull(column, row))
       return null;
     if (batch.ColumnType(column) is SqlType.Text or SqlType.Blob)
-      return batch.GetSpan(column, row).ToArray();
+      return Bytes(column, row).ToArray();
     return Encoding.UTF8.GetBytes(batch.GetValue(column, row).ToString());
   }
 }

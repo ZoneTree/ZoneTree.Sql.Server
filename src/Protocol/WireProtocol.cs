@@ -24,6 +24,7 @@ static class WireProtocol
   public const string OpenSession = "session.open";
   public const string Execute = "execute";
   public const string CursorStream = "cursor.stream";
+  public const string ValueStream = "value.stream";
 
   public const string CloseSession = "session.close";
   public const string CloseCursor = "cursor.close";
@@ -33,6 +34,24 @@ static class WireProtocol
 
   /// <summary>The byte budget of each batch of a cursor stream.</summary>
   public const int DefaultStreamBatchBytes = 256 * 1024;
+
+  /// <summary>
+  /// The length past which a TEXT or BLOB value of a result travels as a reference, read through
+  /// <see cref="ValueStream"/>, when the server's options leave it.
+  /// </summary>
+  public const int DefaultLargeValueBytes = 1024 * 1024;
+
+  /// <summary>
+  /// The largest message either side accepts, PureGate.Socket's MaxDecompressedPayloadSizeBytes on both ends: an
+  /// execute request with its parameters, or a response with its rows. Streams are not bound by it.
+  /// </summary>
+  public const int MaxMessageBytes = 128 * 1024 * 1024;
+
+  /// <summary>
+  /// The largest payload a request or response may have: <see cref="MaxMessageBytes"/> less room for
+  /// PureGate.Socket's header. A sender checks it, since a receiver closes the connection on a larger message.
+  /// </summary>
+  public const int MaxPayloadBytes = MaxMessageBytes - 4096;
 }
 
 /// <summary>The first byte of every response.</summary>
@@ -104,12 +123,13 @@ enum SessionState : byte
   InTransaction = 1,
 }
 
-/// <summary>The kinds of message in a cursor stream.</summary>
+/// <summary>The kinds of message in a stream: a cursor stream's batches and end, a value stream's bytes, and errors.</summary>
 enum StreamMessage : byte
 {
   Batch = 1,
   End = 2,
   Error = 3,
+  Bytes = 4,
 }
 
 /// <summary>Flags of a session open request.</summary>

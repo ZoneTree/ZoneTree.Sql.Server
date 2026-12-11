@@ -5,7 +5,8 @@ namespace ZoneTree.Sql.Server;
 
 /// <summary>
 /// A numbered statement text of a session: its prepared statements (one, or several for a script), how the
-/// client's parameters bind to them, the result columns the client last saw, and the cursor it may leave open.
+/// client's parameters bind to them, the result columns the client last saw, and the cursor it may leave open,
+/// positioned on the next row to send or held on a row sent with references to its large values.
 /// </summary>
 sealed class ServerStatement : IDisposable
 {
@@ -29,8 +30,36 @@ sealed class ServerStatement : IDisposable
 
   public List<ZoneTreeSqlStatement> Statements { get; private set; } = [];
 
-  /// <summary>The statement whose iteration stays open, positioned on its next unsent row; -1 for none.</summary>
-  public int Cursor { get; set; } = -1;
+  int cursor = -1;
+  long sentRow;
+  long heldRows;
+
+  /// <summary>
+  /// The statement whose iteration stays open, positioned on its next unsent row, or on the row the client was
+  /// sent last (<see cref="SentRow"/>); -1 for none.
+  /// </summary>
+  public int Cursor
+  {
+    get => cursor;
+    set
+    {
+      cursor = value;
+      sentRow = 0;
+    }
+  }
+
+  /// <summary>
+  /// Nonzero while the cursor stays on the row it sent last, whose large values travelled as references for the
+  /// client to read through value.stream: a number of its own for each such row, so a value stream tells the row
+  /// it started on from a later one. 0 when the cursor is on its next unsent row.
+  /// </summary>
+  public long SentRow => sentRow;
+
+  /// <summary>The cursor stays on the row it sent last, until the client asks for the rows after it.</summary>
+  public void HoldRow() => sentRow = ++heldRows;
+
+  /// <summary>The cursor leaves the row it sent last: the client asked for the rows after it.</summary>
+  public void LeaveRow() => sentRow = 0;
 
   public int KeyCount => keyCount;
 

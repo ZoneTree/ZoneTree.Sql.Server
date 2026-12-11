@@ -9,21 +9,27 @@ namespace ZoneTree.Sql.Protocol;
 /// Builds a batch of result rows, column by column:
 /// <code>
 /// batch  = rows:varint columns:varint column*
-/// column = tag:u8 [nulls] data
-///   tag  = the column's SqlType in this batch, with 0x80 when some row is NULL; type NULL: every row is NULL
+/// column = tag:u8 [length:varint] [nulls] data
+///   tag  = the column's SqlType in this batch, with 0x80 when some row is NULL; type NULL: every row is NULL;
+///          with 0x40 when the batch's last row holds a reference to a large TEXT or BLOB value, whose length follows
 ///   nulls = ceil(rows / 8) bytes, bit (row % 8) of byte (row / 8) set for a NULL row
 ///   data  = fixed-width types: rows values of WireValue.BatchWidth bytes, little-endian (zero under a NULL)
-///           TEXT and BLOB: rows int32 end offsets, then the bytes
+///           TEXT and BLOB: rows int32 end offsets, then the bytes; a reference's value is empty
 /// </code>
-/// A column has one type in a batch. A row whose value has another type does not fit: the batch ends before it.
+/// A column has one type in a batch. A row whose value has another type does not fit: the batch ends before it. A
+/// row with references ends the batch: the server's cursor stays on it while the client reads its large values.
 /// </summary>
 sealed class BatchWriter
 {
   ColumnStager[] columns = [];
   int columnCount;
   int rows;
+  bool references;
 
   public int Rows => rows;
+
+  /// <summary>The batch's last row holds references to large values: the batch ends with it.</summary>
+  public bool HasReferences => references;
 
   /// <summary>The bytes the batch takes so far, about.</summary>
   public long Bytes
@@ -49,6 +55,7 @@ sealed class BatchWriter
     }
     this.columnCount = columnCount;
     rows = 0;
+    references = false;
     for (var i = 0; i < columnCount; ++i)
       columns[i].Clear();
   }
@@ -63,11 +70,24 @@ sealed class BatchWriter
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public bool Add(int column, in SqlValue value) => columns[column].Add(rows, value);
 
+  /// <summary>
+  /// Adds a reference to the current row's large TEXT or BLOB value of a column, which the client reads through
+  /// value.stream; false when the type does not fit the column. The row must be the batch's last.
+  /// </summary>
+  public bool AddReference(int column, SqlType type, long length)
+  {
+    if (!columns[column].AddReference(rows, type, length))
+      return false;
+    references = true;
+    return true;
+  }
+
   public void CommitRow() => ++rows;
 
   /// <summary>Undoes the values the current row added.</summary>
   public void RollbackRow()
   {
+    references = false;
     for (var i = 0; i < columnCount; ++i)
       columns[i].Restore(rows);
   }
@@ -89,6 +109,8 @@ sealed class ColumnStager
   SqlType type;
   int width;
   bool hasNulls;
+  // The length of the large value the last row references; -1 for none.
+  long reference = -1;
 
   SqlType savedType;
   int savedWidth;
@@ -106,6 +128,7 @@ sealed class ColumnStager
     type = SqlType.Null;
     width = 0;
     hasNulls = false;
+    reference = -1;
   }
 
   public void Save()
@@ -122,6 +145,8 @@ sealed class ColumnStager
     type = savedType;
     width = savedWidth;
     hasNulls = savedHasNulls;
+    // Only the row being added can hold a reference: a row with one ends the batch.
+    reference = -1;
     data.Truncate(savedData);
     offsets.Truncate(savedOffsets);
     if (nulls.Length > row >> 3)
@@ -139,16 +164,8 @@ sealed class ColumnStager
       return true;
     }
     var valueType = value.Type;
-    if (valueType != type)
-    {
-      if (type != SqlType.Null)
-        return false;
-      // The first value: earlier rows were all NULL and get placeholders now.
-      type = valueType;
-      width = WireValue.BatchWidth(valueType);
-      for (var i = 0; i < row; ++i)
-        AppendPlaceholder();
-    }
+    if (valueType != type && !Retype(valueType, row))
+      return false;
     switch (width)
     {
       case 8:
@@ -174,6 +191,31 @@ sealed class ColumnStager
         offsets.WriteInt32(data.Length);
         break;
     }
+    return true;
+  }
+
+  /// <summary>
+  /// The column's first value has a type, after rows that were all NULL, which get placeholders now; false when the
+  /// column has a type already.
+  /// </summary>
+  bool Retype(SqlType valueType, int row)
+  {
+    if (type != SqlType.Null)
+      return false;
+    type = valueType;
+    width = WireValue.BatchWidth(valueType);
+    for (var i = 0; i < row; ++i)
+      AppendPlaceholder();
+    return true;
+  }
+
+  /// <summary>A reference to the row's large TEXT or BLOB value: an empty value in the data, and its length.</summary>
+  public bool AddReference(int row, SqlType valueType, long length)
+  {
+    if (valueType != type && !Retype(valueType, row))
+      return false;
+    offsets.WriteInt32(data.Length);
+    reference = length;
     return true;
   }
 
@@ -204,7 +246,9 @@ sealed class ColumnStager
       output.WriteByte((byte)SqlType.Null);
       return;
     }
-    output.WriteByte((byte)((byte)type | (hasNulls ? WireValue.NullBit : 0)));
+    output.WriteByte((byte)((byte)type | (hasNulls ? WireValue.NullBit : 0) | (reference >= 0 ? WireValue.ReferenceBit : 0)));
+    if (reference >= 0)
+      output.WriteVarint((ulong)reference);
     if (hasNulls)
     {
       var bytes = (rows + 7) >> 3;
@@ -221,7 +265,8 @@ sealed class ColumnStager
 
 /// <summary>
 /// Reads a batch in place, in the array that holds the message: the client keeps the array while it reads the
-/// rows, and TEXT and BLOB values reference it without a copy.
+/// rows, and TEXT and BLOB values reference it without a copy. A large value of the last row may be a reference,
+/// whose length the batch holds and whose bytes the client reads through value.stream.
 /// </summary>
 sealed class BatchView
 {
@@ -232,14 +277,20 @@ sealed class BatchView
     public int Nulls;
     public int Offsets;
     public int Data;
+    // The length of the large value the last row references; -1 for none.
+    public long Reference;
   }
 
   Column[] columns = [];
   byte[] array;
   int rows;
   int columnCount;
+  bool references;
 
   public int Rows => rows;
+
+  /// <summary>The batch's last row holds references to large values.</summary>
+  public bool HasReferences => references;
 
   public int ColumnCount => columnCount;
 
@@ -249,6 +300,7 @@ sealed class BatchView
   public int Load(byte[] array, int position, int end)
   {
     this.array = array;
+    references = false;
     var reader = new WireReader(array.AsSpan(position, end - position));
     rows = reader.ReadCount();
     columnCount = reader.ReadCount();
@@ -258,10 +310,19 @@ sealed class BatchView
     {
       ref var c = ref columns[i];
       var tag = reader.ReadByte();
-      c.Type = WireValue.ReadType(tag);
+      c.Type = WireValue.ReadType((byte)(tag & ~WireValue.ReferenceBit));
       c.Width = WireValue.BatchWidth(c.Type);
       c.Nulls = -1;
       c.Offsets = -1;
+      c.Reference = -1;
+      if ((tag & WireValue.ReferenceBit) != 0)
+      {
+        var length = reader.ReadVarint();
+        if (c.Width >= 0 || rows == 0 || length > long.MaxValue)
+          throw new WireFormatException("A batch column holds a reference it cannot hold.");
+        c.Reference = (long)length;
+        references = true;
+      }
       if (c.Type == SqlType.Null)
       {
         c.Data = -1;
@@ -299,6 +360,13 @@ sealed class BatchView
   }
 
   public SqlType ColumnType(int column) => columns[column].Type;
+
+  /// <summary>True when the value is a reference to a large value: its bytes are not in the batch.</summary>
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  public bool IsReference(int column, int row) => references && row == rows - 1 && columns[column].Reference >= 0;
+
+  /// <summary>The length of the large value a column's last row references.</summary>
+  public long ReferenceLength(int column) => columns[column].Reference;
 
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public bool IsNull(int column, int row)

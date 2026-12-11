@@ -57,6 +57,8 @@ public sealed class ZoneTreeSqlClient : IAsyncDisposable
       // A statement may run as long as it needs: statement timeouts travel in the protocol, cancellation
       // through the token, and the heartbeat finds a dead connection.
       RequestTimeout = Timeout.InfiniteTimeSpan,
+      // A response carries its rows inline, up to this; larger values travel as references.
+      MaxDecompressedPayloadSizeBytes = WireProtocol.MaxMessageBytes,
       HandshakeTimeout = options.ConnectTimeout,
       Authenticator = string.IsNullOrEmpty(options.Password)
           ? PureGate.Socket.Security.NoSocketAuthenticator.Shared
@@ -88,6 +90,7 @@ public sealed class ZoneTreeSqlClient : IAsyncDisposable
     NodeId = fabric.NodeId,
     Codec = fabric.Codec,
     RequestTimeout = fabric.RequestTimeout,
+    MaxDecompressedPayloadSizeBytes = fabric.MaxDecompressedPayloadSizeBytes,
     HandshakeTimeout = fabric.HandshakeTimeout,
     Authenticator = fabric.Authenticator,
     StreamFilter = new TlsSocketStreamFilter(

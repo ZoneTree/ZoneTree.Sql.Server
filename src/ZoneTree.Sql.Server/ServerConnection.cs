@@ -64,7 +64,8 @@ sealed class ServerConnection(ServerCore core, SocketPeer peer)
 
   public ValueTask<SocketStreamResponse> HandleStreamAsync(SocketStreamRequest request, CancellationToken cancellationToken)
   {
-    if (request.Service != WireProtocol.Service || request.Operation != WireProtocol.CursorStream)
+    var cursor = request.Operation == WireProtocol.CursorStream;
+    if (request.Service != WireProtocol.Service || !cursor && request.Operation != WireProtocol.ValueStream)
       return ValueTask.FromResult(SocketStreamResponse.Failed(SocketProtocolError.UnsupportedOperation,
           $"Unknown stream {request.Service}.{request.Operation}."));
     try
@@ -72,8 +73,18 @@ sealed class ServerConnection(ServerCore core, SocketPeer peer)
       var reader = new WireReader(request.Payload.Span);
       var session = FindSession(reader.ReadVarint());
       var number = reader.ReadCount();
-      var batchBytes = reader.ReadCount();
-      return ValueTask.FromResult(SocketStreamResponse.Success(session.OpenCursorStream(number, batchBytes)));
+      if (cursor)
+      {
+        var batchBytes = reader.ReadCount();
+        return ValueTask.FromResult(SocketStreamResponse.Success(session.OpenCursorStream(number, batchBytes)));
+      }
+      // The value's row is checked when the stream is read, in order with the session's other work.
+      var column = reader.ReadCount();
+      var offset = reader.ReadVarint();
+      var length = reader.ReadVarint();
+      if (offset > long.MaxValue || length > long.MaxValue)
+        throw new WireFormatException("A value's offset or length is out of range.");
+      return ValueTask.FromResult(SocketStreamResponse.Success(session.OpenValueStream(number, column, (long)offset, (long)length)));
     }
     catch (Exception e)
     {

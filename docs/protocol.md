@@ -9,7 +9,7 @@ The code is in `src/Protocol/`, compiled into both the server and the client.
 
 | Service | Operations | Run by |
 | --- | --- | --- |
-| `sql` | `hello`, `session.open`, `execute`, and the stream `cursor.stream` | The general handlers |
+| `sql` | `hello`, `session.open`, `execute`, and the streams `cursor.stream` and `value.stream` | The general handlers |
 | `sqlctl` | `session.close`, `cursor.close` | A handler lane of their own, so they are served while SQL holds every general handler |
 
 The client sets no deadline on its requests (`Timeout.InfiniteTimeSpan`): statement timeouts travel in the
@@ -101,25 +101,28 @@ state  = 1 in an explicit transaction
 - **Columns** come with a statement's first result in the session, and again when a schema change alters them.
 - **More rows**: the result's statement keeps its iteration open, positioned on its next row, and the execution
   stopped after it: the client reads the rest through `cursor.stream`, then sends the remaining items (with
-  `start` for the rest of a script). Its `changes` then come with the stream's end.
+  `start` for the rest of a script). Its `changes` then come with the stream's end. When the batch's last row
+  holds references to large values, the statement stays on that row instead ([large values](#large-values)).
 - **An error** stops the execution; in an atomic execution it is the only result, and nothing stays.
 
 ### Batches of rows
 
 ```text
 batch  = rows:varint columns:varint column*
-column = tag:u8 [nulls] data
+column = tag:u8 [length:varint] [nulls] data
 ```
 
 - `tag` is the column's type in this batch, with `0x80` when some row is NULL. Type `NULL` means every row is
-  NULL, and nothing follows.
+  NULL, and nothing follows. A `TEXT` or `BLOB` column has `0x40` when the batch's last row holds a reference
+  to a large value; `length`, the value's length in bytes, follows the tag only then.
 - `nulls` is `ceil(rows / 8)` bytes; bit `row % 8` of byte `row / 8` is set for a NULL row.
 - `data` of a fixed-width type is `rows` values: 8 bytes for `INTEGER`, `REAL`, `TIME`, `TIMESTAMP`; 1 for
   `BOOLEAN`; 4 for `DATE`; 16 for `DECIMAL` and `UUID`. A NULL row's value is zeros.
-- `data` of `TEXT` and `BLOB` is `rows` int32 end offsets, then the bytes.
+- `data` of `TEXT` and `BLOB` is `rows` int32 end offsets, then the bytes. A reference's value is empty.
 
-A column has one type in a batch; a row whose value has another type starts the next batch. Clients read a batch
-in place: a value is a fixed offset from its column's start.
+A column has one type in a batch; a row whose value has another type starts the next batch. A row with references
+ends its batch. Clients read a batch in place: a value is a fixed offset from its column's start. A batch without
+references has no `0x40` bit and no `length`, so it is the same bytes it was before references existed.
 
 ### cursor.stream
 
@@ -132,8 +135,57 @@ of messages, each `kind:u8 length:int32 body`:
 | 2 end | `flags:u8 changes:varint lastInsertRowid:zigzag state:u8` (flag 8 for INSERT/UPDATE/DELETE) |
 | 3 error | An error |
 
-The server produces a batch only when the client has taken the previous one, so the client's reading paces the
-statement. Disposing the stream stops the producer.
+The server produces a batch only when PureGate.Socket's flow control lets it send more, so the client's reading
+paces the statement. Disposing the stream stops the producer.
+
+A batch with references is the stream's last message: the stream ends after it, without an end, and the cursor
+stays on the batch's last row. The client opens `cursor.stream` again for the rows after it; the server first
+steps past the row it holds, and the stream may then hold only the end. (A producer runs ahead of its consumer by
+up to the stream's window, so a stream that went on would move the cursor off the row while the client reads it.)
+
+### Large values
+
+A `TEXT` or `BLOB` value longer than the server's `LargeValueBytes` (1 MiB by default) does not travel with its
+row: ZoneTree.Sql allows values up to 1,000,000,000 bytes, more than a message may hold, and an application that
+wants part of a value should not receive all of it. The server reads a value's length before the value
+(`ZoneTreeSqlStatement.GetLength`, which leaves a value stored out of row unread), and a row with a value past
+the limit goes into the batch with a reference in its place, as the batch's last row:
+
+- The batch ends with the row, whether or not rows came before it, and the statement stays positioned on it:
+  the result has more rows, or the cursor stream ends there.
+- The client reads the values through `value.stream` while the cursor stays on the row. Moving on, through
+  `cursor.stream`, `cursor.close` or the next request with the statement, ends that.
+- Rows without large values cost the server one length check per `TEXT` and `BLOB` value, and the batch's
+  bytes do not change.
+- An atomic execution sends every value with its row: its rows must be read inside its transaction, which ends
+  with the response. Its results must therefore fit a response ([limits](#limits)).
+
+### value.stream
+
+Request: `session:varint number:varint column:varint offset:varint count:varint`: the bytes of a large value of
+the row statement `number`'s cursor stays on, from byte `offset`, `count` of them, or to the value's end when
+`count` is 0; none past the value's end. A TEXT value's bytes are its UTF-8. The stream is a sequence of
+messages, each `kind:u8 length:int32 body`:
+
+| Kind | Body |
+| --- | --- |
+| 4 bytes | The value's next bytes |
+| 3 error | An error; the stream ends |
+
+The stream ends after the last byte asked for. Each message is read with `ZoneTreeSqlStatement.ReadBytes`,
+which reads a value stored out of row only in the chunks it needs, and in order with the session's other work;
+PureGate.Socket's flow control paces the reads. The stream fails with `Misuse` when the statement's cursor no
+longer stays on a row it sent, or stays on another row than the one the stream's first read found.
+
+The client reads a value whole, once per row, for the getters that return it whole (`GetValue`, `GetString`,
+`GetBlob`, `GetUtf8`, and the conversions), into one array of its length, as the embedded API reads a value
+stored out of row. `GetLength`, `IsNull` and ADO.NET's `GetBytes` with no buffer read nothing from the server.
+`ReadBytes` and ADO.NET's `GetBytes`, `GetChars`, `GetStream` and `GetTextReader` read only the part they ask
+for: a read opens a stream for its own bytes, and a read that goes on where the last one ended goes on in a
+stream to the value's end, so sequential reads take two round trips. `GetChars` decodes blocks of the UTF-8 as
+it goes, as the embedded reader does; its length (no buffer) reads the whole value. Once the reader leaves the
+row, reading a value it did not read whole fails with `Misuse`, a stream from `GetStream` included (an embedded
+stream reads the rest of its value into memory instead).
 
 ### cursor.close (sqlctl)
 
@@ -142,5 +194,20 @@ Request: `session:varint number:varint`. Ends the statement's open iteration, an
 ## Sessions and order
 
 A session runs one request at a time: the client sends its next `execute` only after the previous response.
-`cursor.stream` reads and `cursor.close` may come between, and the server orders them with the session's
-requests.
+`cursor.stream` and `value.stream` reads and `cursor.close` may come between, and the server orders them with the
+session's requests.
+
+## Limits
+
+| Limit | Value | When it is reached |
+| --- | --- | --- |
+| A message: an `execute` request with its parameters, or its response | 128 MiB (`MaxMessageBytes`), PureGate.Socket's `MaxDecompressedPayloadSizeBytes`, set on both ends | A receiver closes the connection on a larger message. So the client checks a request before it sends it, and the server an atomic execution's response, against 128 MiB less 4 KiB for PureGate.Socket's header; another response holds about `firstBatchBytes` of rows and one row more, whose values are at most `LargeValueBytes` each |
+| A parameter | What fits the request: parameters travel inline | The client refuses the request with `TooBig` before it is sent; the session goes on |
+| A value in a result | 1,000,000,000 bytes, ZoneTree.Sql's | Past `LargeValueBytes` it travels as a reference; streams have no message limit |
+| An atomic execution's results | What fits the response: every value travels inline | `TooBig`, and the transaction rolls back; a value too large for it is refused before it is read |
+| A connection's memory | 256 MiB, PureGate.Socket's `MaxConnectionMemoryBytes` | Requests are refused with `Busy` while it is held |
+
+The server keeps the message limit at PureGate.Socket's default instead of raising it to ZoneTree.Sql's largest
+value: a request is held whole in the connection's memory while it runs, and the server copies its values once
+more when it reads them, so a parameter of a gigabyte would take gigabytes of the server's memory per connection.
+Parameters past the limit need a stream of their own, from the client to the server.

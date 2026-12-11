@@ -393,13 +393,43 @@ public sealed class ZoneTreeSqlClientDataReader : DbDataReader
           ? DateTime.SpecifyKind(value, DateTimeKind.Unspecified)
           : DateTime.Parse(text, CultureInfo.InvariantCulture);
 
+  // ───────────────────────── Parts of large values ─────────────────────────
+  //
+  // A TEXT or BLOB value past the server's LargeValueBytes comes as a reference (docs/protocol.md). GetBytes,
+  // GetChars and GetStream then read from the server only the parts they ask for, while the reader stays on the
+  // row; once it moves on, reading such a value fails with ZoneTreeSqlErrorCode.Misuse.
+
+  /// <summary>Waits for a part of a large value, as <see cref="Read"/> waits for rows: the connection's cancellation stops it.</summary>
+  T Wait<T>(Func<CancellationToken, T> read)
+  {
+    var token = connection.CancelToken;
+    try
+    {
+      return read(token);
+    }
+    catch (OperationCanceledException e) when (token.IsCancellationRequested)
+    {
+      throw ZoneTreeSqlClientConnection.Interrupted(e);
+    }
+  }
+
   /// <summary>
   /// Copies bytes of a column's value from <paramref name="dataOffset"/>: a BLOB's bytes, or the UTF-8 of text.
-  /// Returns the number copied, or the whole length when <paramref name="buffer"/> is null.
+  /// Returns the number copied, or the whole length when <paramref name="buffer"/> is null. A large value is read
+  /// from the server only in the part asked for; sequential calls go on in one stream.
   /// </summary>
   public override long GetBytes(int ordinal, long dataOffset, byte[] buffer, int bufferOffset, int length)
   {
-    var span = Row(ordinal).GetUtf8(ordinal);
+    var e = Row(ordinal);
+    if (e.Remote(ordinal) is { } value)
+    {
+      if (buffer == null)
+        return value.Length;
+      var count = (int)Math.Max(0, Math.Min(length, value.Length - dataOffset));
+      var destination = buffer.AsMemory(bufferOffset, count);
+      return Wait(token => RemoteValue.Wait(value.ReadAsync(dataOffset, destination, token)));
+    }
+    var span = e.GetUtf8(ordinal);
     if (buffer == null)
       return span.Length;
     var n = (int)Math.Max(0, Math.Min(length, span.Length - dataOffset));
@@ -409,11 +439,20 @@ public sealed class ZoneTreeSqlClientDataReader : DbDataReader
 
   /// <summary>
   /// Copies characters of a column's text from <paramref name="dataOffset"/>. Returns the number
-  /// copied, or the whole length when <paramref name="buffer"/> is null.
+  /// copied, or the whole length when <paramref name="buffer"/> is null. Sequential reads of a large value decode
+  /// it once, reading from the server only up to the last character asked for; its length reads all of it.
   /// </summary>
   public override long GetChars(int ordinal, long dataOffset, char[] buffer, int bufferOffset, int length)
   {
-    var s = Row(ordinal).GetString(ordinal) ?? "";
+    var e = Row(ordinal);
+    if (e.Columns[ordinal].Type == SqlType.Text && e.Remote(ordinal) is { } value)
+    {
+      var text = value.Text;
+      if (buffer == null)
+        return Wait(text.CharCount);
+      return Wait(token => text.Read(dataOffset, buffer.AsSpan(bufferOffset, length), token));
+    }
+    var s = e.GetString(ordinal) ?? "";
     if (buffer == null)
       return s.Length;
     var n = (int)Math.Max(0, Math.Min(length, s.Length - dataOffset));
@@ -421,10 +460,15 @@ public sealed class ZoneTreeSqlClientDataReader : DbDataReader
     return n;
   }
 
-  /// <summary>A read-only stream over a column's bytes: a BLOB's, or the UTF-8 of text, read in place.</summary>
+  /// <summary>
+  /// A read-only stream over a column's bytes: a BLOB's, or the UTF-8 of text, read in place. A large value is
+  /// read from the server as the stream is read, while the reader stays on the row.
+  /// </summary>
   public override Stream GetStream(int ordinal)
   {
     var e = Row(ordinal);
+    if (e.Remote(ordinal) is { } value)
+      return value.OpenStream();
     var v = e.GetValue(ordinal);
     if (v.Type is SqlType.Text or SqlType.Blob && !v.IsNull)
     {
@@ -435,8 +479,11 @@ public sealed class ZoneTreeSqlClientDataReader : DbDataReader
     return new MemoryStream(e.GetBlob(ordinal) ?? [], writable: false);
   }
 
-  /// <summary>A reader over a column's text.</summary>
-  public override TextReader GetTextReader(int ordinal) => new StringReader(Row(ordinal).GetString(ordinal) ?? "");
+  /// <summary>A reader over a column's text; a large value is decoded as it is read from the server.</summary>
+  public override TextReader GetTextReader(int ordinal) =>
+      Row(ordinal).Remote(ordinal) != null
+          ? new StreamReader(GetStream(ordinal), Encoding.UTF8, detectEncodingFromByteOrderMarks: false)
+          : new StringReader(Row(ordinal).GetString(ordinal) ?? "");
 
   /// <summary>
   /// A column's value as <typeparamref name="T"/>. <see cref="ReadOnlyMemory{T}"/> of bytes reads TEXT (UTF-8)

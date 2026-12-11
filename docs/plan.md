@@ -136,7 +136,7 @@ A sketch; protocol.md fixes the bytes in phase 1.
 | `session.open`, `session.close` | Database; session settings | A session id |
 | `execute` | Session; flags (atomic with attempts, reset first); statements, each a number, its text on first use, and its parameters | Per statement: columns when they changed, the first batch of rows, changes, last rowid, and a cursor id when rows remain |
 | `cursor.stream`, `cursor.close` | Cursor id | The remaining rows as a stream; nothing |
-| `value.stream` | Cursor, row, column | The bytes of one large value |
+| `value.stream` | Cursor, column, offset, count | The bytes of one large value of the row the cursor stays on |
 | `admin.*` | Databases, users, roles, sessions, backup, drain | |
 
 ### Statements and parameters
@@ -161,8 +161,9 @@ A sketch; protocol.md fixes the bytes in phase 1.
   string, as embedded.
 - **The first batch rides in the response,** up to the fetch size. When rows remain, the client opens
   `cursor.stream` once, and the rest arrives as the reader consumes it.
-- **Large values** past a limit (64 KiB to start) travel as references and are read through `value.stream` only
-  when the reader asks, as out-of-row values are read embedded (Z3).
+- **Large values** past a limit (`LargeValueBytes`, 1 MiB by default) travel as references and are read through
+  `value.stream` only when the reader asks, as out-of-row values are read embedded (Z3); protocol.md has the
+  bytes and the limits.
 - **An open cursor holds its snapshot,** as an embedded reader does. The idle transaction timeout covers it, and
   an idle session releases its cached read snapshot (`ReleaseCachedSnapshot`).
 

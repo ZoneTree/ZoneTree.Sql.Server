@@ -49,6 +49,7 @@ public sealed class ZoneTreeSqlServer : IAsyncDisposable
       throw new ArgumentException("The server needs at least one endpoint to listen on.", nameof(options));
     if (options.Databases.Count == 0)
       throw new ArgumentException("The server needs at least one database to serve.", nameof(options));
+    ArgumentOutOfRangeException.ThrowIfNegative(options.LargeValueBytes, nameof(options.LargeValueBytes));
     if (options.Users == null && !options.AllowUnauthenticatedNetworkAccess)
     {
       foreach (var endpoint in options.EndPoints)
@@ -78,6 +79,8 @@ public sealed class ZoneTreeSqlServer : IAsyncDisposable
       Codec = SqlWireCodec.Instance,
       MaxConnections = options.MaxConnections,
       MaxConcurrentHandlers = Math.Max(1, options.MaxActiveSessionsPerConnection),
+      // An execute request carries its parameters inline, up to this; a larger one is refused before it is sent.
+      MaxDecompressedPayloadSizeBytes = WireProtocol.MaxMessageBytes,
       HandlerLanes = [new SocketHandlerLane(WireProtocol.ControlService, null, 16)],
       // A query may compute for minutes between two batches of its cursor, and a client may read slowly; the
       // session's own limits bound an idle cursor, and the heartbeat finds a dead connection.
@@ -113,6 +116,7 @@ public sealed class ZoneTreeSqlServer : IAsyncDisposable
     Codec = fabric.Codec,
     MaxConnections = fabric.MaxConnections,
     MaxConcurrentHandlers = fabric.MaxConcurrentHandlers,
+    MaxDecompressedPayloadSizeBytes = fabric.MaxDecompressedPayloadSizeBytes,
     HandlerLanes = fabric.HandlerLanes,
     StreamIdleTimeout = fabric.StreamIdleTimeout,
     Authenticator = fabric.Authenticator,

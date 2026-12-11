@@ -14,7 +14,7 @@ sessions, and the client needs no connection pooler.
 - **Embedded semantics:** a statement returns the same rows, types and errors through the server as embedded.
 - **Fast paths:** a repeated statement sends its number and its parameters, not its text; a point query is one
   frame each way; results travel in columnar batches that the client reads in place; a large result streams at
-  the reader's pace.
+  the reader's pace; a large value is read from the server only when, and as far as, the reader asks for it.
 - **Round trips:** a batch of statements runs in one, and an atomic batch runs as one transaction that the server
   retries on conflicts, so a short transaction costs one round trip.
 - **Serve the database you have open:** the server is a library, so an application can serve its own database,
