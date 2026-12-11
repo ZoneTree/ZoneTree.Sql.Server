@@ -10,8 +10,8 @@ using ZoneTree.Sql.Server.Fuzz;
 // and raw bytes, cancels, deadlines and cut connections. A failure prints its seed, worker and frame, and writes the
 // frame and the worker's last frames under --out ($TMPDIR/ztsql-fuzz by default). --trace writes every frame of each
 // worker there, and --replay sends a trace's frames again, to a new server. The exit code is 0 when nothing failed.
-// An Internal error that one of ZoneTree.Sql's bugs in KnownBugs.cs made is counted, not failed; SQL is nested at most
-// --max-nesting (64) deep, since ZoneTree.Sql's parser and planner recurse on the thread's stack.
+// An Internal error that one of ZoneTree.Sql's bugs in KnownBugs.cs made is counted, not failed (none is listed now).
+// SQL is nested at most --max-nesting (2000) deep, past ZoneTree.Sql's limit of 400 levels, which must refuse it.
 var options = new Options();
 for (var i = 0; i < args.Length; ++i)
 {

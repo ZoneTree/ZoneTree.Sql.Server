@@ -18,7 +18,7 @@ sealed class Options
   public ulong Seed;
   public int Parallel = Environment.ProcessorCount;
   public int FirstWorker;
-  public int MaxNesting = 64;
+  public int MaxNesting = 2000;
   public int HangSeconds = 60;
   public int SoftTimeoutMs = 10_000;
   public string Out;

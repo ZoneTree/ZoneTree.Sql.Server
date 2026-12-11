@@ -239,14 +239,14 @@ dotnet tools/ZoneTree.Sql.Server.Fuzz/bin/Release/net11.0/ZoneTree.Sql.Server.Fu
 Other options: `--socket-frames <n>` (a twentieth of `--frames` by default), `--parallel <n>`, `--first-worker <n>`
 (with `--parallel 1`, one worker of a run), `--max-nesting <n>`, `--hang-seconds <n>`, `--progress <s>`,
 `--out <directory>` (`$TMPDIR/ztsql-fuzz`), `--stop-on-failure`, `--trace` (every frame, to `--out`) and
-`--replay <trace>`. An Internal error that one of ZoneTree.Sql's bugs listed in `KnownBugs.cs` makes is counted, not
-failed, and SQL is nested at most 64 deep: ZoneTree.Sql's parser and binder recurse on the thread's stack, and a
-few hundred levels overflow it. CI runs 200,000 frames at the handler and 20,000 over sockets with seed 1.
+`--replay <trace>`. An Internal error that one of ZoneTree.Sql's bugs listed in `KnownBugs.cs` makes is counted,
+not failed; none is listed now. SQL is nested up to 2,000 levels, past ZoneTree.Sql's limit of 400, which must refuse
+it with its error. CI runs 200,000 frames at the handler and 20,000 over sockets with seed 1.
 
 With the fixes it led to, 100,000,000 frames at the handler (seed 20261213, 18 workers, 50 minutes) and 5,000,000
-over sockets (seed 20261212) fail nothing; the Internal errors they meet are ZoneTree.Sql's bugs in `KnownBugs.cs`.
-The live heap grows from 0.7 to 3.1 GB over the handler run as ZoneTree.Sql's parse cache fills: it keeps the first
-16,384 texts that parse, whatever their size.
+over sockets (seed 20261212) failed nothing but for ZoneTree.Sql's bugs, which were then fixed there: deep nesting
+overflowed the stack, a statement re-planned between steps, the parse cache was bounded by count alone, and a few
+functions threw on unusual values.
 
 ## Documentation
 
