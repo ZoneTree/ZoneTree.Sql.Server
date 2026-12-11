@@ -212,9 +212,11 @@ public sealed class ZoneTreeSqlClientStatement : IAsyncDisposable
     if (e != null && e.Active)
     {
       var read = e.ReadAsync(cancellationToken);
-      if (read.IsCompletedSuccessfully && read.Result)
-        return read;
-      return StepSlowAsync(read, cancellationToken);
+      if (!read.IsCompletedSuccessfully)
+        return StepSlowAsync(read, cancellationToken);
+      // A ValueTask gives its result once: a read of the cursor's stream that finished on another thread since it
+      // returned is a pooled box, which taking the result returns to its pool. So it is read here once, not returned.
+      return read.Result ? new ValueTask<bool>(true) : StepSlowAsync(default, cancellationToken);
     }
     return StartAsync(cancellationToken);
   }

@@ -413,6 +413,21 @@ public sealed class ClientServerTests : ServerTestBase
   }
 
   [Test]
+  public async Task ExecuteKeepsABoundedNumberOfStatements()
+  {
+    // Literal SQL through the session's own methods, each text new: the statement the session keeps for a text goes
+    // when another text takes its number, as the server's does. The client cannot show its internals to these tests
+    // (the protocol's types are compiled into both assemblies), so the test reads the session's cache.
+    for (var i = 0; i < 600; ++i)
+      Assert.That(await Session.ExecuteAsync($"SELECT {i}"), Is.Zero);
+    var cache = (System.Collections.IDictionary)typeof(ZoneTreeSqlClientSession)
+        .GetField("cache", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+        .GetValue(Session);
+    Assert.That(cache.Count, Is.LessThanOrEqualTo(256));
+    Assert.That(await Session.ExecuteScalarAsync("SELECT 0"), Is.EqualTo(0L));
+  }
+
+  [Test]
   public async Task EvictionLeavesAnOpenCursorAlone()
   {
     var big = Session.Prepare("SELECT value FROM generate_series(1, 400000)");
@@ -436,5 +451,45 @@ public sealed class ClientServerTests : ServerTestBase
     await Session.ExecuteAsync("ALTER TABLE t ADD COLUMN b TEXT DEFAULT 'x'");
     Assert.That(await Rows(query), Is.EqualTo(new[] { new object[] { 1L, "x" } }));
     Assert.That(query.ColumnCount, Is.EqualTo(2));
+  }
+
+  [Test]
+  public async Task DeclaredTypesChangeWithTheSchema()
+  {
+    // The table made again with another declared type of the same type: the names and types stay, and the server
+    // sent the columns again only when one of those changed.
+    await Session.ExecuteAsync("CREATE TABLE t (a VARCHAR(10))");
+    var query = Session.Prepare("SELECT a FROM t");
+    Assert.That(await Rows(query), Is.Empty);
+    Assert.That(query.GetDeclaredType(0), Is.EqualTo("VARCHAR(10)"));
+    await Session.ExecuteAsync("DROP TABLE t; CREATE TABLE t (a TEXT)");
+    Assert.That(await Rows(query), Is.Empty);
+    Assert.That((query.GetColumnType(0), query.GetDeclaredType(0)), Is.EqualTo((SqlType.Text, "TEXT")));
+  }
+}
+
+/// <summary>A server that sends a row per batch: every result of more than one row streams, and every read waits.</summary>
+public sealed class OneRowBatchTests : ServerTestBase
+{
+  protected override void Configure(ZoneTreeSqlServerOptions options)
+  {
+    options.FirstBatchBytes = 1;
+    options.StreamBatchBytes = 1;
+  }
+
+  [Test]
+  public async Task AReadThatFinishesMeanwhileGivesItsResultOnce()
+  {
+    // A read of the stream that waits for its batch can finish on another thread before StepAsync looks at it.
+    // StepAsync took its result to test it and returned it to be taken again, which a pooled ValueTask refuses
+    // with an InvalidOperationException: here about one row in 300,000 (the remote sqllogictest runner found it).
+    var query = Session.Prepare("SELECT value FROM generate_series(1, 2000000)");
+    long rows = 0, sum = 0;
+    while (await query.StepAsync())
+    {
+      ++rows;
+      sum += query.GetInt64(0);
+    }
+    Assert.That((rows, sum), Is.EqualTo((2_000_000L, 2_000_000L * 2_000_001 / 2)));
   }
 }

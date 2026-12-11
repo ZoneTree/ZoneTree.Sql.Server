@@ -147,7 +147,10 @@ sealed class ServerStatement(ServerSession owner = null) : IDisposable
     return next;
   }
 
-  /// <summary>True when a statement's result columns differ from those the client last saw; records them.</summary>
+  /// <summary>
+  /// True when a statement's result columns differ from those the client last saw, in name, type or declared type
+  /// (a table made again with another declared type of the same type); records them.
+  /// </summary>
   public bool ColumnsChanged(int statement, ZoneTreeSqlStatement s, int count)
   {
     ref var signature = ref sent[statement];
@@ -155,16 +158,19 @@ sealed class ServerStatement(ServerSession owner = null) : IDisposable
     {
       var same = true;
       for (var c = 0; c < count && same; ++c)
-        same = signature.Types[c] == s.GetColumnType(c) && string.Equals(signature.Names[c], s.GetName(c), StringComparison.Ordinal);
+        same = signature.Types[c] == s.GetColumnType(c) && string.Equals(signature.Names[c], s.GetName(c), StringComparison.Ordinal)
+            && string.Equals(signature.DeclaredTypes[c], s.GetDeclaredType(c), StringComparison.Ordinal);
       if (same)
         return false;
     }
     signature.Types = new SqlType[count];
     signature.Names = new string[count];
+    signature.DeclaredTypes = new string[count];
     for (var c = 0; c < count; ++c)
     {
       signature.Types[c] = s.GetColumnType(c);
       signature.Names[c] = s.GetName(c);
+      signature.DeclaredTypes[c] = s.GetDeclaredType(c);
     }
     return true;
   }
@@ -199,5 +205,6 @@ sealed class ServerStatement(ServerSession owner = null) : IDisposable
   {
     public SqlType[] Types;
     public string[] Names;
+    public string[] DeclaredTypes;
   }
 }

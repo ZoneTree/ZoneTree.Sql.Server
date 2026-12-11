@@ -361,8 +361,13 @@ runs on .NET 11, compiled with Native AOT in Release.
 
 ## Correctness strategy
 
-1. **Remote sqllogictest.** A runner here runs each file of SQLite's corpus embedded and remotely; both must
-   match the expected results, under the same `skipif` and `onlyif` rules as ZoneTree.Sql's runner.
+1. **Remote sqllogictest.** A runner here (`tools/ZoneTree.Sql.Server.Slt`) runs each file of SQLite's corpus
+   embedded and remotely, with a fresh database and server per file; both must match the expected results, under
+   the same `skipif` and `onlyif` rules as ZoneTree.Sql's runner, and the remote results must be the embedded ones
+   byte for byte. Of ZoneTree.Sql's forced modes it runs those that public options reach (values out of row,
+   databases on disk); the others (scalar kernels, forced parallel partitions, the forced memory limit) need
+   ZoneTree.Sql's internals and stay with its runner. A mode of its own sends a row per batch, so every result
+   streams. Every pull request runs the select and evidence files; the whole corpus runs locally.
 2. **Differential against embedded.** Every statement of the test suites runs both ways: the same rows, types,
    changes and errors, byte for byte.
 3. **Allocation tests.** Unit tests run the server's and the client's own paths (bind, execute, encode, decode)
@@ -409,9 +414,10 @@ src/Protocol/                            the wire format, compiled into the serv
 src/ZoneTree.Sql.Server/                 listeners, authentication, sessions, hosting, administration
 src/ZoneTree.Sql.Client/                 the native client and the ADO.NET provider
 tools/ZoneTree.Sql.Server.Daemon/        ztsqld: configuration, systemd, native AOT
+tools/ZoneTree.Sql.Server.Slt/           the remote sqllogictest runner
 tests/ZoneTree.Sql.Server.Tests/         NUnit, including the allocation tests
-tests/ZoneTree.Sql.Server.Slt/           the remote sqllogictest runner
 benchmarks/ZoneTree.Sql.Server.Benchmarks/
+scripts/                                 fetch-slt-corpus.py: SQLite's corpus into tests/corpus/
 docs/                                    plan.md, design.md, protocol.md, security.md, perf.md
 ```
 

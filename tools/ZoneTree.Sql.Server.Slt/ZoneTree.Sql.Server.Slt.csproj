@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The remote sqllogictest runner: runs SQLite's corpus through a ZoneTree.Sql.Server in process, and embedded as
+    well, as ZoneTree.Sql's tools/ZoneTree.Sql.Slt runs it embedded.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFrameworks></TargetFrameworks>
+    <TargetFramework>net11.0</TargetFramework>
+    <RootNamespace>ZoneTree.Sql.Server.Slt</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <UsesZoneTreeSql>true</UsesZoneTreeSql>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/ZoneTree.Sql.Server/ZoneTree.Sql.Server.csproj" />
+    <ProjectReference Include="../../src/ZoneTree.Sql.Client/ZoneTree.Sql.Client.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -5,4 +5,5 @@
   <Project Path="tests/ZoneTree.Sql.Server.Tests/ZoneTree.Sql.Server.Tests.csproj" />
   <Project Path="tests/ZoneTree.Sql.Server.Daemon.Tests/ZoneTree.Sql.Server.Daemon.Tests.csproj" />
   <Project Path="benchmarks/ZoneTree.Sql.Server.Benchmarks/ZoneTree.Sql.Server.Benchmarks.csproj" />
+  <Project Path="tools/ZoneTree.Sql.Server.Slt/ZoneTree.Sql.Server.Slt.csproj" />
 </Solution>

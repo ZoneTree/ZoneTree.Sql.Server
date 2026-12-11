@@ -53,3 +53,23 @@ jobs:
       - name: Test
         working-directory: ZoneTree.Sql.Server
         run: dotnet test --no-build --configuration Release --verbosity normal --blame-hang --blame-hang-timeout 10m
+      # SQLite's sqllogictest corpus through the server, as ZoneTree.Sql's workflow runs it embedded: the select and
+      # evidence files, each record remotely and embedded, whose results must match the expected ones and each other
+      # byte for byte; then over TCP, with every value out of row and a row per batch, so every result streams. The
+      # full corpus, 6M records, runs locally: tools/ZoneTree.Sql.Server.Slt.
+      - name: Fetch the sqllogictest corpus
+        if: runner.os == 'Linux'
+        working-directory: ZoneTree.Sql.Server
+        run: |
+          python3 scripts/fetch-slt-corpus.py select
+          python3 scripts/fetch-slt-corpus.py evidence
+      - name: Remote sqllogictest
+        if: runner.os == 'Linux'
+        working-directory: ZoneTree.Sql.Server
+        run: dotnet tools/ZoneTree.Sql.Server.Slt/bin/Release/net11.0/ZoneTree.Sql.Server.Slt.dll tests/corpus/select1.test tests/corpus/select2.test tests/corpus/select3.test tests/corpus/select4.test tests/corpus/select5.test tests/corpus/evidence --both --quiet
+      - name: Remote sqllogictest, every value out of row and a row per batch
+        if: runner.os == 'Linux'
+        working-directory: ZoneTree.Sql.Server
+        env:
+          ZTSQL_OUT_OF_ROW_THRESHOLD: 0
+        run: dotnet tools/ZoneTree.Sql.Server.Slt/bin/Release/net11.0/ZoneTree.Sql.Server.Slt.dll tests/corpus/select1.test tests/corpus/select2.test tests/corpus/select3.test tests/corpus/select4.test tests/corpus/select5.test tests/corpus/evidence --both --quiet --transport tcp --batch-bytes 1

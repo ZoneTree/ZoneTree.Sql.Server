@@ -145,6 +145,30 @@ The client derives the user's SCRAM credential from the password, so the passwor
 of the server library gives it `ZoneTreeSqlServerOptions.Administration` (`IZoneTreeSqlServerAdministration`) to
 create and drop databases and keep users; listing and killing sessions and draining are the server's own.
 
+## Correctness
+
+A statement must return the same through the server as embedded. `tools/ZoneTree.Sql.Server.Slt` runs SQLite's
+sqllogictest corpus through a server inside the runner's process, a fresh database and server per file, under the
+`skipif` and `onlyif` rules of ZoneTree.Sql's runner. With `--both` it runs each record embedded too: both must
+match the expected result, and the remote result must be the embedded one byte for byte: every value with its type
+and all its digits, the columns, the changes and the errors.
+
+```bash
+python3 scripts/fetch-slt-corpus.py select     # or evidence, index, random, all: into tests/corpus/
+dotnet build tools/ZoneTree.Sql.Server.Slt -c Release
+dotnet tools/ZoneTree.Sql.Server.Slt/bin/Release/net11.0/ZoneTree.Sql.Server.Slt.dll tests/corpus --both --quiet
+```
+
+Other options: `--embedded`, `--transport unix|tcp`, `--socket <path>`, `--filter <text>` (files whose path has
+it), `--stop-on-first`, `--batch-bytes <n>` (the rows of a response and of each streamed batch; 1 streams every
+result a row at a time), `--failures <n>`, `--quiet`, `--slow <ms>`. `ZTSQL_OUT_OF_ROW_THRESHOLD=n` and
+`ZTSQL_SLT_DISK=1` run ZoneTree.Sql's modes of those names; its other forced modes need its internals. CI runs the
+select and evidence files both ways, then with every value out of row and a row per batch.
+
+The whole corpus, 5,939,794 records, gives the embedded results through the server, as it is and with every value
+out of row and a row per batch: the same 82 records fail both ways, the `COALESCE` and `CASE` typing difference of
+ZoneTree.Sql's [differences.md](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/differences.md).
+
 ## Documentation
 
 - [plan.md](docs/plan.md): goals, decisions, features and phases.

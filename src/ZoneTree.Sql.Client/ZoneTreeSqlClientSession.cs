@@ -179,6 +179,8 @@ public sealed class ZoneTreeSqlClientSession : IAsyncDisposable
     if (victim == null)
       return;
     texts.Remove(victimSql);
+    // The statement ExecuteAsync keeps for the text goes with it, or every text ever run would keep one.
+    cache.Remove(victimSql);
     for (var t = victim; t != null; t = t.Next)
     {
       freeNumbers.Push(t.Number);
