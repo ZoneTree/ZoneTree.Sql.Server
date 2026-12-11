@@ -53,6 +53,12 @@ jobs:
       - name: Test
         working-directory: ZoneTree.Sql.Server
         run: dotnet test --no-build --configuration Release --verbosity normal --blame-hang --blame-hang-timeout 10m
+      # Protocol fuzzing on a small budget with a fixed seed: at the request handler, then over TCP and a Unix socket.
+      # The long campaigns run locally: tools/ZoneTree.Sql.Server.Fuzz.
+      - name: Protocol fuzzing
+        if: runner.os == 'Linux'
+        working-directory: ZoneTree.Sql.Server
+        run: dotnet tools/ZoneTree.Sql.Server.Fuzz/bin/Release/net11.0/ZoneTree.Sql.Server.Fuzz.dll --mode both --frames 200000 --socket-frames 20000 --seed 1 --parallel 4
       # SQLite's sqllogictest corpus through the server, as ZoneTree.Sql's workflow runs it embedded: the select and
       # evidence files, each record remotely and embedded, whose results must match the expected ones and each other
       # byte for byte; then over TCP, with every value out of row and a row per batch, so every result streams. The
