@@ -236,10 +236,12 @@ static class Cli
         maxDegreeOfParallelism         ZTSQLD_MAX_DEGREE_OF_PARALLELISM           --max-degree-of-parallelism <n>
         allowPlaintextNetworkAccess    ZTSQLD_ALLOW_PLAINTEXT_NETWORK_ACCESS      --allow-plaintext-network-access
         drainTimeoutSeconds            ZTSQLD_DRAIN_TIMEOUT                       --drain-timeout <seconds>
+        slowStatementMs                ZTSQLD_SLOW_STATEMENT_MS                   --slow-statement-ms <ms>
 
       Defaults: listen {DaemonConfig.DefaultListen}; {DaemonConfig.DefaultMaxConnections} connections; {DaemonConfig.DefaultMaxActiveSessionsPerConnection} active sessions per
-      connection; no memory or parallelism cap; a {DaemonConfig.DefaultDrainTimeoutSeconds:0} s drain. A network address other than
-      loopback needs TLS, or allowPlaintextNetworkAccess.
+      connection; no memory or parallelism cap; a {DaemonConfig.DefaultDrainTimeoutSeconds:0} s drain; no slow-statement log
+      (its lines carry the SQL, with any values written in it). A network address other than loopback needs TLS, or
+      allowPlaintextNetworkAccess.
 
       Client certificates (mutual TLS, on TCP endpoints): verify-ca requires one that tls.clientCa's authorities
       signed (clientCa is required); verify-full requires too that it names the user, as a DNS subject

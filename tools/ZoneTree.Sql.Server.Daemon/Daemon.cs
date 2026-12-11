@@ -1,7 +1,9 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 
 namespace ZoneTree.Sql.Server.Daemon;
 
@@ -50,6 +52,8 @@ static class Daemon
         MaxQueryMemoryLimit = config.MaxQueryMemoryLimit,
         MaxDegreeOfParallelism = config.MaxDegreeOfParallelism,
         DrainTimeout = config.DrainTimeout,
+        SlowStatementThreshold = config.SlowStatementThreshold,
+        SlowStatementLog = config.SlowStatementThreshold > TimeSpan.Zero ? LogSlowStatement : null,
       };
       if (clientRoots != null)
         options.TlsClientCertificateRoots.AddRange(clientRoots);
@@ -185,6 +189,50 @@ static class Daemon
   }
 
   /// <summary>The authorities trusted for client certificates: every certificate of a PEM file; null without client certificates.</summary>
+  /// <summary>The longest SQL text a slow-statement line carries; a longer one is cut, and says so.</summary>
+  internal const int SlowStatementSqlChars = 4096;
+
+  /// <summary>A request that ran longer than the threshold: one line, its SQL quoted on it.</summary>
+  internal static void LogSlowStatement(ZoneTreeSqlSlowStatement slow)
+  {
+    var sql = slow.Sql ?? "";
+    var cut = sql.Length > SlowStatementSqlChars;
+    var text = new StringBuilder(Math.Min(sql.Length, SlowStatementSqlChars) + 16).Append('"');
+    foreach (var c in cut ? sql.AsSpan(0, SlowStatementSqlChars) : sql.AsSpan())
+    {
+      switch (c)
+      {
+        case '"':
+          text.Append("\\\"");
+          break;
+        case '\\':
+          text.Append("\\\\");
+          break;
+        case '\n':
+          text.Append("\\n");
+          break;
+        case '\r':
+          text.Append("\\r");
+          break;
+        case '\t':
+          text.Append("\\t");
+          break;
+        default:
+          if (char.IsControl(c))
+            text.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
+          else
+            text.Append(c);
+          break;
+      }
+    }
+    text.Append('"');
+    if (cut)
+      text.Append($" sqlChars={sql.Length}");
+    Log.Warn($"slow statement ms={slow.Duration.TotalMilliseconds.ToString("0.###", CultureInfo.InvariantCulture)} session={slow.SessionId} " +
+        $"user={slow.User ?? "-"} client={slow.Client ?? "-"} database={slow.Database} statements={slow.Statements} rows={slow.Rows} " +
+        $"error={(slow.Error is { } error ? error.ToString() : "-")} sql={text}");
+  }
+
   static X509Certificate2Collection LoadClientRoots(DaemonConfig config)
   {
     if (config.TlsClientCa == null)

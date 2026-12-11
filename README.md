@@ -140,7 +140,7 @@ Settings come from `ztsqld.json`, then `ZTSQLD_*` environment variables, then fl
 root, the endpoints (`"127.0.0.1:9663"`, `"unix:/run/ztsqld/ztsqld.sock"`), TLS (a PFX, or PEM certificate and key;
 client certificates with `tls.clientCertificates`, `none`, `verify-ca` or `verify-full`, and `tls.clientCa`, the PEM
 file of the authorities that sign them, which they require), connection and session limits, the caps on query memory and parallelism,
-and the drain timeout. Under systemd it reports readiness and takes socket-activated sockets; SIGTERM drains it: no
+the drain timeout, and `slowStatementMs`, which logs each request that runs longer, with its SQL (off by default). Under systemd it reports readiness and takes socket-activated sockets; SIGTERM drains it: no
 new connections or sessions, running statements and transactions finish within the drain timeout, the rest roll back, and the
 databases are checkpointed and closed. `_system` keeps each user's SCRAM keys (never a password), or none for a
 certificate-only user, in a directory only the daemon's user may open (0700).

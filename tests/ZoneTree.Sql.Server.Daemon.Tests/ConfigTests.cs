@@ -109,6 +109,7 @@ public sealed class ConfigTests
   [TestCase("""{ "dataRoot": "x", "maxConnections": 0 }""", "maxConnections: 0 is not a positive number")]
   [TestCase("""{ "dataRoot": "x", "maxQueryMemoryLimit": "lots" }""", "not a size in bytes")]
   [TestCase("""{ "dataRoot": "x", "drainTimeoutSeconds": -1 }""", "drainTimeoutSeconds")]
+  [TestCase("""{ "dataRoot": "x", "slowStatementMs": -5 }""", "slowStatementMs: -5 is not a number of milliseconds")]
   [TestCase("""{ "dataRoot": "x", "tls": { "pfx": "a.pfx", "certificate": "a.pem", "key": "a.key" } }""", "not both")]
   [TestCase("""{ "dataRoot": "x", "tls": { "certificate": "a.pem" } }""", "both the certificate and the key")]
   [TestCase("""{ "dataRoot": "x", "tls": { "pfx": "missing.pfx" } }""", "the pfx file 'missing.pfx' does not exist")]
@@ -123,6 +124,43 @@ public sealed class ConfigTests
     var file = Write(json);
     var e = Assert.Throws<DaemonConfigException>(() => DaemonConfig.Load(Flags("--config", file), Environment()));
     Assert.That(e.Message, Does.Contain(expected));
+  }
+
+  [Test]
+  public void TheSlowStatementLogIsOffUnlessAThresholdIsGiven()
+  {
+    Assert.That(DaemonConfig.Load(Flags("--data", PathOf("data")), Environment()).SlowStatementThreshold, Is.EqualTo(TimeSpan.Zero));
+    var file = Write($$"""{ "dataRoot": "{{PathOf("data")}}", "slowStatementMs": 250 }""");
+    Assert.That(DaemonConfig.Load(Flags("--config", file), Environment()).SlowStatementThreshold, Is.EqualTo(TimeSpan.FromMilliseconds(250)));
+    var config = DaemonConfig.Load(Flags("--config", file), Environment(("ZTSQLD_SLOW_STATEMENT_MS", "1.5ms")));
+    Assert.That(config.SlowStatementThreshold, Is.EqualTo(TimeSpan.FromMilliseconds(1.5)), "The environment overrides the file.");
+    config = DaemonConfig.Load(Flags("--config", file, "--slow-statement-ms", "0"), Environment(("ZTSQLD_SLOW_STATEMENT_MS", "100")));
+    Assert.That(config.SlowStatementThreshold, Is.EqualTo(TimeSpan.Zero), "A flag overrides the environment.");
+  }
+
+  [Test]
+  public void ASlowStatementIsOneLineWithItsSqlQuoted()
+  {
+    var previous = Log.Output;
+    var output = new StringWriter();
+    Log.Output = output;
+    try
+    {
+      Daemon.LogSlowStatement(new ZoneTreeSqlSlowStatement(7, "ada", "10.0.0.5:51234", "shop", "SELECT \"a\\b\"\nFROM t\tWHERE x = 'y'\u0001",
+          TimeSpan.FromMilliseconds(1234.5), 1, 3, null));
+      Daemon.LogSlowStatement(new ZoneTreeSqlSlowStatement(8, null, null, "shop", new string('x', Daemon.SlowStatementSqlChars + 10),
+          TimeSpan.FromSeconds(2), 0, 0, ZoneTreeSqlErrorCode.Interrupt));
+    }
+    finally
+    {
+      Log.Output = previous;
+    }
+    var lines = output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    Assert.That(lines, Has.Length.EqualTo(2));
+    Assert.That(lines[0], Does.EndWith("warn  slow statement ms=1234.5 session=7 user=ada client=10.0.0.5:51234 database=shop statements=1 rows=3 " +
+        "error=- sql=\"SELECT \\\"a\\\\b\\\"\\nFROM t\\tWHERE x = 'y'\\u0001\""));
+    Assert.That(lines[1], Does.Contain("session=8 user=- client=- database=shop statements=0 rows=0 error=Interrupt sql=\"xxx"));
+    Assert.That(lines[1], Does.EndWith($"xx\" sqlChars={Daemon.SlowStatementSqlChars + 10}"));
   }
 
   [Test]

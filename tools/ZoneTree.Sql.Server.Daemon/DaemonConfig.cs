@@ -56,6 +56,9 @@ sealed class DaemonConfig
 
   public TimeSpan DrainTimeout { get; private init; }
 
+  /// <summary>Requests that run longer are logged, with their SQL; zero logs none.</summary>
+  public TimeSpan SlowStatementThreshold { get; private init; }
+
   /// <summary>
   /// A setting: its command-line flag, its environment variable, and how a string value of either applies.
   /// The file's property of the same name is in <see cref="ConfigFile"/>.
@@ -79,6 +82,7 @@ sealed class DaemonConfig
     new("max-degree-of-parallelism", "ZTSQLD_MAX_DEGREE_OF_PARALLELISM", static (c, v) => c.MaxDegreeOfParallelism = Integer(v)),
     new("allow-plaintext-network-access", "ZTSQLD_ALLOW_PLAINTEXT_NETWORK_ACCESS", static (c, v) => c.AllowPlaintextNetworkAccess = Boolean(v), IsSwitch: true),
     new("drain-timeout", "ZTSQLD_DRAIN_TIMEOUT", static (c, v) => c.DrainTimeoutSeconds = Seconds(v)),
+    new("slow-statement-ms", "ZTSQLD_SLOW_STATEMENT_MS", static (c, v) => c.SlowStatementMs = Milliseconds(v)),
   ];
 
   /// <summary>The flags of <c>run</c>: the settings', and <c>config</c>.</summary>
@@ -223,6 +227,9 @@ sealed class DaemonConfig
     var drain = model.DrainTimeoutSeconds ?? DefaultDrainTimeoutSeconds;
     if (drain < 0 || double.IsNaN(drain) || drain > TimeSpan.MaxValue.TotalSeconds / 2)
       errors.Add($"drainTimeoutSeconds: {drain.ToString(CultureInfo.InvariantCulture)} is not a number of seconds from 0.");
+    var slow = model.SlowStatementMs ?? 0;
+    if (slow < 0 || double.IsNaN(slow) || slow > TimeSpan.MaxValue.TotalMilliseconds / 2)
+      errors.Add($"slowStatementMs: {slow.ToString(CultureInfo.InvariantCulture)} is not a number of milliseconds from 0; 0 logs none.");
 
     if (errors.Count > 0)
       throw new DaemonConfigException(errors);
@@ -244,6 +251,7 @@ sealed class DaemonConfig
       MaxDegreeOfParallelism = parallelism,
       AllowPlaintextNetworkAccess = plaintext,
       DrainTimeout = TimeSpan.FromSeconds(drain),
+      SlowStatementThreshold = TimeSpan.FromMilliseconds(slow),
     };
   }
 
@@ -370,6 +378,16 @@ sealed class DaemonConfig
     _ => throw new FormatException($"'{value}' is not true or false."),
   };
 
+  static double Milliseconds(string value)
+  {
+    var text = value.Trim();
+    if (text.EndsWith("ms", StringComparison.Ordinal))
+      text = text[..^2];
+    return double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var milliseconds)
+        ? milliseconds
+        : throw new FormatException($"'{value}' is not a number of milliseconds.");
+  }
+
   static double Seconds(string value)
   {
     var text = value.Trim();
@@ -397,6 +415,7 @@ sealed class DaemonConfig
       MaxDegreeOfParallelism = 0,
       AllowPlaintextNetworkAccess = false,
       DrainTimeoutSeconds = DefaultDrainTimeoutSeconds,
+      SlowStatementMs = 0,
     };
     return JsonSerializer.Serialize(model, ConfigJson.Default.ConfigFileModel) + Environment.NewLine;
   }
@@ -433,6 +452,9 @@ sealed class ConfigFileModel
   public bool? AllowPlaintextNetworkAccess { get; set; }
 
   public double? DrainTimeoutSeconds { get; set; }
+
+  /// <summary>Requests that run longer than this are logged with their SQL; 0, the default, logs none.</summary>
+  public double? SlowStatementMs { get; set; }
 }
 
 /// <summary>
