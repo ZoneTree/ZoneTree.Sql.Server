@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The protocol fuzzer: runs a server in process and sends it malformed and valid requests, at its request handler
+    and over sockets, checking that every request gets a well-formed answer and that the server stays up. Run it in
+    Release on .NET 11: dotnet tools/ZoneTree.Sql.Server.Fuzz/bin/Release/net11.0/ZoneTree.Sql.Server.Fuzz.dll, with the
+    options Program.cs lists.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFrameworks></TargetFrameworks>
+    <TargetFramework>net11.0</TargetFramework>
+    <RootNamespace>ZoneTree.Sql.Server.Fuzz</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <!-- Server GC, as the server runs. -->
+    <ServerGarbageCollection>true</ServerGarbageCollection>
+    <UsesZoneTreeSql>true</UsesZoneTreeSql>
+    <UsesPureGateSocket>true</UsesPureGateSocket>
+  </PropertyGroup>
+
+  <!--
+    A request that makes the server allocate without bound fails with OutOfMemoryException at this heap size, which the
+    fuzzer reports, instead of taking the machine's memory.
+  -->
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.HeapHardLimit" Value="8589934592" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/ZoneTree.Sql.Server/ZoneTree.Sql.Server.csproj" />
+    <ProjectReference Include="../../src/ZoneTree.Sql.Client/ZoneTree.Sql.Client.csproj" />
+  </ItemGroup>
+
+</Project>

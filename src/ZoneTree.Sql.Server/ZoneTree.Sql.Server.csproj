@@ -20,6 +20,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="ZoneTree.Sql.Server.Tests" />
     <InternalsVisibleTo Include="ztsql-bench" />
+    <InternalsVisibleTo Include="ZoneTree.Sql.Server.Fuzz" />
   </ItemGroup>
 
 </Project>
