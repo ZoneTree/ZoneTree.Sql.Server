@@ -280,6 +280,10 @@ sealed class ServerSession
       return entry;
     if (!create)
       throw new WireFormatException($"The session has no statement {number}.");
+    if (number < 1)
+      throw new WireFormatException("A statement number is 1 or more.");
+    if (statements.Count >= WireProtocol.MaxSessionStatements)
+      throw new WireFormatException($"A session holds at most {WireProtocol.MaxSessionStatements} statements.");
     return statements[number] = new ServerStatement(this);
   }
 

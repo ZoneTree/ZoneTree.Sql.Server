@@ -66,6 +66,12 @@ static class WireProtocol
   /// </summary>
   public const int MaxPayloadBytes = MaxMessageBytes - 4096;
 
+  /// <summary>
+  /// The statements a session holds at most. The client keeps 256 numbers, more only for a while when every
+  /// text holds a cursor; the server refuses a number past this many, so a session's statements stay bounded.
+  /// </summary>
+  public const int MaxSessionStatements = 4096;
+
   /// <summary>The longest timeout a request may give, in milliseconds: the longest a TimeSpan holds.</summary>
   public const ulong MaxTimeoutMs = long.MaxValue / TimeSpan.TicksPerMillisecond;
 }

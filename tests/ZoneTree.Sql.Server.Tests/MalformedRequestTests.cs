@@ -183,6 +183,22 @@ public sealed class MalformedRequestTests
   }
 
   [Test]
+  public async Task ASessionHoldsABoundedNumberOfStatements()
+  {
+    var session = await OpenSession();
+    Assert.That(ErrorOf(await Request(WireProtocol.Service, WireProtocol.Execute, Execute(session, Define(0, "SELECT 1"))))?.Code,
+        Is.EqualTo(ZoneTreeSqlErrorCode.Protocol), "Numbers start at 1.");
+    for (var n = 1UL; n <= WireProtocol.MaxSessionStatements; ++n)
+      Assert.That(ErrorOf(await Request(WireProtocol.Service, WireProtocol.Execute, Execute(session, Define(n * 7919, "SELECT 1")))), Is.Null);
+    var error = ErrorOf(await Request(WireProtocol.Service, WireProtocol.Execute, Execute(session, Define(1, "SELECT 1"))));
+    Assert.That(error?.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Protocol));
+    Assert.That(error.Message, Does.Contain("at most"));
+    // A number the session holds takes a new text.
+    Assert.That(FirstValue(await Request(WireProtocol.Service, WireProtocol.Execute, Execute(session, Define(7919, "SELECT 8")))).Int64, Is.EqualTo(8));
+    Assert.That(connection.Core.Sessions[session].StatementCount, Is.EqualTo(WireProtocol.MaxSessionStatements));
+  }
+
+  [Test]
   public async Task AKeyCountPastTheRequestIsAProtocolError()
   {
     var session = await OpenSession();

@@ -125,7 +125,7 @@ key    = index:varint (from 1), or 0 then name:string
   with the number's first use. The server keeps a prepared statement per number. A text may hold several
   statements (a script); each runs in turn, and yields a result. A client may give a text more than one number:
   the server keeps one cursor per number, so an execution that starts while another execution of the same text
-  holds its number's cursor open goes out under another number. A client keeps at most 256 numbers per session, as an embedded session caches as many statements: past them, it gives a new text the number of its least recently used text, which the server then replaces, and never a number whose cursor is open or that the same request already uses.
+  holds its number's cursor open goes out under another number. A client keeps at most 256 numbers per session, as an embedded session caches as many statements: past them, it gives a new text the number of its least recently used text, which the server then replaces, and never a number whose cursor is open or that the same request already uses. A session holds at most 4,096 statements: a request that defines another number, or the number 0, fails with `Protocol`.
   A number is from 1 to 2,147,483,647, and the server holds only the numbers the client defined, whatever their values.
 - **Parameter keys** say what each value binds to, by index or by name, the way ZoneTree.Sql's ADO.NET command
   binds a command's parameters to each statement of its text. They are sent with a number's first use and when
