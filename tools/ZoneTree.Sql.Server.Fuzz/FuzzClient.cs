@@ -362,7 +362,7 @@ sealed class FuzzClient(Rng rng, SqlCorpus sql)
     var count = rng.Chance(70) ? 1 : rng.Chance(85) ? rng.Range(2, 5) : rng.Range(5, 17);
     var items = new List<Item>(count);
     for (var i = 0; i < count; ++i)
-      items.Add(NextItem(session, i == 0, items));
+      items.Add(NextItem(session, i == 0));
     var frame = Make(FrameKind.Execute, WireProtocol.Service, WireProtocol.Execute,
         Requests.Execute(rng, session.Id, flags, attempts, timeout, budget, items), valid, session);
     frame.Items = items;
@@ -381,7 +381,7 @@ sealed class FuzzClient(Rng rng, SqlCorpus sql)
     return frame;
   }
 
-  Item NextItem(SessionModel session, bool first, List<Item> items)
+  Item NextItem(SessionModel session, bool first)
   {
     if (first && session.Continuation is { } continuation && rng.Chance(70))
     {
@@ -416,7 +416,7 @@ sealed class FuzzClient(Rng rng, SqlCorpus sql)
       };
       Define(item, rng.Chance(88) ? sql.Pick(rng) : sql.Odd(rng));
     }
-    // A number one request defines twice, or a number of the request's own, keeps the first definition's text.
+    // A start the text may not have: past its statements, or a script's continuation where none is.
     if (rng.Chance(3))
       item.Start = rng.Range(0, 4);
     return item;

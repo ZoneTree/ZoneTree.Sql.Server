@@ -327,11 +327,14 @@ sealed class Worker
       slot.End();
     }
     var elapsed = Environment.TickCount64 - started;
-    if (elapsed >= 100)
+    if (elapsed >= 1000)
     {
+      // Which statements are slow under the load, by their text's start.
       var sql = frame.Items?.Find(i => i.Sql != null)?.Sql;
-      Count($"slow frame ({(elapsed >= 1000 ? "1 s" : "100 ms")} or more): {frame.Operation} {(frame.Valid ? "" : "(mutated) ")}{sql?[..Math.Min(60, sql.Length)]}");
+      Count($"slow frame (1 s or more): {frame.Operation} {sql?[..Math.Min(60, sql.Length)]}");
     }
+    else if (elapsed >= 100)
+      Count($"slow frame (100 ms or more): {frame.Operation}");
     Log.Result(frame, result);
     if (trace != null)
     {

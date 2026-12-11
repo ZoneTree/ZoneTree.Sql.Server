@@ -12,7 +12,8 @@ static class KnownBugs
   [
     (
       "ZoneTree.Sql: a statement asked for its columns after a schema change re-plans in the middle of its rows, and its next step runs operators never opened (NullReferenceException)",
-      (e, site) => e is NullReferenceException && site.StartsWith("ZoneTree.Sql.Execution.", StringComparison.Ordinal) && site.EndsWith(".NextCore", StringComparison.Ordinal)
+      (e, site) => e is NullReferenceException && site.StartsWith("ZoneTree.Sql.Execution.", StringComparison.Ordinal)
+          && (site.EndsWith(".NextCore", StringComparison.Ordinal) || site.EndsWith(".NextBudgeted", StringComparison.Ordinal))
     ),
     (
       "ZoneTree.Sql: COMMIT of a transaction whose first DDL statement failed publishes no catalog (NullReferenceException)",
@@ -23,8 +24,28 @@ static class KnownBugs
       (e, site) => e is ArgumentOutOfRangeException && site is "ZoneTree.Sql.Types.SqlValue.get_Span" or "ZoneTree.Sql.Expressions.Json.Parse"
     ),
     (
+      "ZoneTree.Sql: json_extract of TEXT that is not UTF-8 fails to transcode it (InvalidOperationException, DecoderFallbackException)",
+      (e, site) => e is InvalidOperationException or System.Text.DecoderFallbackException && site.StartsWith("ZoneTree.Sql.Expressions.Json", StringComparison.Ordinal)
+    ),
+    (
+      "ZoneTree.Sql: GROUP BY parameters typed by their values meets a key of the NULL type (InvalidOperationException)",
+      (e, site) => e is InvalidOperationException && site == "ZoneTree.Sql.Storage.KeyBuilder.Write"
+    ),
+    (
+      "ZoneTree.Sql: a UUID as a truth value (WHERE, CASE WHEN, NOT, AND) (NullReferenceException)",
+      (e, site) => e is NullReferenceException && site == "ZoneTree.Sql.Expressions.VTruth.Evaluate"
+    ),
+    (
+      "ZoneTree.Sql: a recursive CTE whose recursive part has another type than its first part (ArgumentNullException)",
+      (e, site) => e is ArgumentNullException && site == "ZoneTree.Sql.Execution.ColumnStore.AppendVector"
+    ),
+    (
       "ZoneTree.Sql: PRAGMA busy_timeout parses its argument with long.Parse and TimeSpan.FromMilliseconds, unchecked (FormatException, OverflowException, ArgumentOutOfRangeException)",
       (e, site) => e is FormatException or OverflowException or ArgumentOutOfRangeException && site == "ZoneTree.Sql.Execution.Pragmas.Execute"
+    ),
+    (
+      "ZoneTree.Sql: PRAGMA busy_timeout takes a negative timeout, which the session's next wait for a lock refuses (ArgumentOutOfRangeException)",
+      (e, site) => e is ArgumentOutOfRangeException { ParamName: "timeout" } && site.StartsWith("ZoneTree.Sql.ZoneTreeSqlSession.", StringComparison.Ordinal)
     ),
   ];
 
