@@ -1,0 +1,473 @@
+using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace ZoneTree.Sql.Server.Daemon;
+
+/// <summary>
+/// The daemon's settings, validated: <c>ztsqld.json</c>, then environment variables, then command-line flags, each
+/// overriding the one before.
+/// </summary>
+sealed class DaemonConfig
+{
+  public const int DefaultPort = 9663;
+  public const string DefaultListen = "127.0.0.1:9663";
+  public const int DefaultMaxConnections = 1024;
+  public const int DefaultMaxActiveSessionsPerConnection = 256;
+  public const double DefaultDrainTimeoutSeconds = 30;
+
+  /// <summary>The file the settings were read from; null when none was.</summary>
+  public string ConfigFile { get; private init; }
+
+  /// <summary>The data root, a full path.</summary>
+  public string DataRoot { get; private init; }
+
+  /// <summary>The endpoints as written, and as parsed.</summary>
+  public IReadOnlyList<string> Listen { get; private init; }
+
+  public IReadOnlyList<EndPoint> EndPoints { get; private init; }
+
+  public string TlsPfx { get; private init; }
+
+  public string TlsPassword { get; private init; }
+
+  public string TlsCertificate { get; private init; }
+
+  public string TlsKey { get; private init; }
+
+  public int MaxConnections { get; private init; }
+
+  public int MaxActiveSessionsPerConnection { get; private init; }
+
+  public long MaxQueryMemoryLimit { get; private init; }
+
+  public int MaxDegreeOfParallelism { get; private init; }
+
+  public bool AllowPlaintextNetworkAccess { get; private init; }
+
+  public TimeSpan DrainTimeout { get; private init; }
+
+  /// <summary>
+  /// A setting: its command-line flag, its environment variable, and how a string value of either applies.
+  /// The file's property of the same name is in <see cref="ConfigFile"/>.
+  /// </summary>
+  sealed record Setting(string Flag, string Variable, Action<ConfigFileModel, string> Apply, bool IsSwitch = false, bool IsList = false);
+
+  /// <summary>Every setting the environment and the flags may give.</summary>
+  static readonly Setting[] Settings =
+  [
+    new("data", "ZTSQLD_DATA_ROOT", static (c, v) => c.DataRoot = v),
+    new("listen", "ZTSQLD_LISTEN", static (c, v) => c.Listen = [.. v.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)], IsList: true),
+    new("tls-pfx", "ZTSQLD_TLS_PFX", static (c, v) => Tls(c).Pfx = v),
+    new("tls-password", "ZTSQLD_TLS_PASSWORD", static (c, v) => Tls(c).Password = v),
+    new("tls-certificate", "ZTSQLD_TLS_CERTIFICATE", static (c, v) => Tls(c).Certificate = v),
+    new("tls-key", "ZTSQLD_TLS_KEY", static (c, v) => Tls(c).Key = v),
+    new("max-connections", "ZTSQLD_MAX_CONNECTIONS", static (c, v) => c.MaxConnections = Integer(v)),
+    new("max-active-sessions-per-connection", "ZTSQLD_MAX_ACTIVE_SESSIONS_PER_CONNECTION", static (c, v) => c.MaxActiveSessionsPerConnection = Integer(v)),
+    new("max-query-memory-limit", "ZTSQLD_MAX_QUERY_MEMORY_LIMIT", static (c, v) => c.MaxQueryMemoryLimit = ByteSize.Parse(v)),
+    new("max-degree-of-parallelism", "ZTSQLD_MAX_DEGREE_OF_PARALLELISM", static (c, v) => c.MaxDegreeOfParallelism = Integer(v)),
+    new("allow-plaintext-network-access", "ZTSQLD_ALLOW_PLAINTEXT_NETWORK_ACCESS", static (c, v) => c.AllowPlaintextNetworkAccess = Boolean(v), IsSwitch: true),
+    new("drain-timeout", "ZTSQLD_DRAIN_TIMEOUT", static (c, v) => c.DrainTimeoutSeconds = Seconds(v)),
+  ];
+
+  /// <summary>The flags of <c>run</c>: the settings', and <c>config</c>.</summary>
+  public static IEnumerable<(string Flag, bool IsSwitch, bool IsList)> Flags =>
+      Settings.Select(s => (s.Flag, s.IsSwitch, s.IsList)).Prepend(("config", false, false));
+
+  /// <summary>The environment variables the daemon reads, for --help.</summary>
+  public static IEnumerable<string> Variables => Settings.Select(s => s.Variable).Prepend("ZTSQLD_CONFIG");
+
+  static TlsModel Tls(ConfigFileModel c) => c.Tls ??= new TlsModel();
+
+  /// <summary>
+  /// Reads and validates the settings. The file is <c>--config</c>, else <c>ZTSQLD_CONFIG</c>, else
+  /// <c>ztsqld.json</c> in the data root that the flags or the environment name, else <c>ztsqld.json</c> in the
+  /// current directory, when one of them exists; without one, the environment and the flags say everything.
+  /// Throws <see cref="DaemonConfigException"/> listing every problem.
+  /// </summary>
+  public static DaemonConfig Load(IReadOnlyDictionary<string, List<string>> flags, Func<string, string> environment)
+  {
+    var errors = new List<string>();
+    var path = Value(flags, "config") ?? environment("ZTSQLD_CONFIG");
+    if (path == null)
+    {
+      var root = Value(flags, "data") ?? environment("ZTSQLD_DATA_ROOT");
+      var candidates = root != null ? new[] { Path.Combine(root, "ztsqld.json"), "ztsqld.json" } : ["ztsqld.json"];
+      path = candidates.FirstOrDefault(File.Exists);
+    }
+    else if (!File.Exists(path))
+      errors.Add($"The configuration file '{path}' does not exist.");
+
+    var model = new ConfigFileModel();
+    if (path != null && errors.Count == 0)
+    {
+      try
+      {
+        model = JsonSerializer.Deserialize(File.ReadAllText(path), ConfigJson.Default.ConfigFileModel) ?? new ConfigFileModel();
+      }
+      catch (JsonException e)
+      {
+        errors.Add($"{path}: {e.Message}");
+      }
+      catch (IOException e)
+      {
+        errors.Add($"{path}: {e.Message}");
+      }
+    }
+
+    foreach (var setting in Settings)
+    {
+      var value = environment(setting.Variable);
+      if (value != null)
+        Apply(setting, model, value, setting.Variable, errors);
+    }
+    foreach (var setting in Settings)
+    {
+      if (!flags.TryGetValue(setting.Flag, out var values))
+        continue;
+      if (setting.IsList)
+        Apply(setting, model, string.Join(',', values), "--" + setting.Flag, errors);
+      else
+        Apply(setting, model, values[^1], "--" + setting.Flag, errors);
+    }
+    if (errors.Count > 0)
+      throw new DaemonConfigException(errors);
+    return Validate(model, path);
+  }
+
+  static string Value(IReadOnlyDictionary<string, List<string>> flags, string flag) =>
+      flags.TryGetValue(flag, out var values) ? values[^1] : null;
+
+  static void Apply(Setting setting, ConfigFileModel model, string value, string source, List<string> errors)
+  {
+    try
+    {
+      setting.Apply(model, value);
+    }
+    catch (FormatException e)
+    {
+      errors.Add($"{source}: {e.Message}");
+    }
+  }
+
+  static DaemonConfig Validate(ConfigFileModel model, string path)
+  {
+    var errors = new List<string>();
+    string dataRoot = null;
+    if (string.IsNullOrWhiteSpace(model.DataRoot))
+      errors.Add("No data root: set dataRoot in ztsqld.json, ZTSQLD_DATA_ROOT, or --data.");
+    else
+      dataRoot = Path.GetFullPath(model.DataRoot);
+
+    var listen = model.Listen ?? [DefaultListen];
+    var endpoints = new List<EndPoint>();
+    foreach (var text in listen)
+    {
+      if (TryParseEndPoint(text, out var endpoint, out var error))
+        endpoints.Add(endpoint);
+      else
+        errors.Add($"listen: {error}");
+    }
+
+    var tls = model.Tls ?? new TlsModel();
+    var plaintext = model.AllowPlaintextNetworkAccess ?? false;
+    foreach (var endpoint in endpoints)
+    {
+      if (ExposureError(endpoint, tls.Pfx != null || tls.Certificate != null, plaintext) is { } exposed)
+        errors.Add($"listen: {exposed}");
+    }
+    if (tls.Pfx != null && (tls.Certificate != null || tls.Key != null))
+      errors.Add("tls: give a PFX file (pfx, password) or PEM files (certificate, key), not both.");
+    else if ((tls.Certificate == null) != (tls.Key == null))
+      errors.Add("tls: PEM needs both the certificate and the key file.");
+    else if (tls.Password != null && tls.Pfx == null)
+      errors.Add("tls: a password goes with a PFX file.");
+    foreach (var (name, file) in new[] { ("pfx", tls.Pfx), ("certificate", tls.Certificate), ("key", tls.Key) })
+    {
+      if (file != null && !File.Exists(file))
+        errors.Add($"tls: the {name} file '{file}' does not exist.");
+    }
+
+    var maxConnections = model.MaxConnections ?? DefaultMaxConnections;
+    if (maxConnections < 1)
+      errors.Add($"maxConnections: {maxConnections} is not a positive number.");
+    var maxActive = model.MaxActiveSessionsPerConnection ?? DefaultMaxActiveSessionsPerConnection;
+    if (maxActive < 1)
+      errors.Add($"maxActiveSessionsPerConnection: {maxActive} is not a positive number.");
+    var memory = model.MaxQueryMemoryLimit ?? 0;
+    if (memory < 0)
+      errors.Add($"maxQueryMemoryLimit: {memory} is negative; 0 is no cap.");
+    var parallelism = model.MaxDegreeOfParallelism ?? 0;
+    if (parallelism < 0)
+      errors.Add($"maxDegreeOfParallelism: {parallelism} is negative; 0 is no cap.");
+    var drain = model.DrainTimeoutSeconds ?? DefaultDrainTimeoutSeconds;
+    if (drain < 0 || double.IsNaN(drain) || drain > TimeSpan.MaxValue.TotalSeconds / 2)
+      errors.Add($"drainTimeoutSeconds: {drain.ToString(CultureInfo.InvariantCulture)} is not a number of seconds from 0.");
+
+    if (errors.Count > 0)
+      throw new DaemonConfigException(errors);
+    return new DaemonConfig
+    {
+      ConfigFile = path == null ? null : Path.GetFullPath(path),
+      DataRoot = dataRoot,
+      Listen = listen,
+      EndPoints = endpoints,
+      TlsPfx = FullPath(tls.Pfx),
+      TlsPassword = tls.Password,
+      TlsCertificate = FullPath(tls.Certificate),
+      TlsKey = FullPath(tls.Key),
+      MaxConnections = maxConnections,
+      MaxActiveSessionsPerConnection = maxActive,
+      MaxQueryMemoryLimit = memory,
+      MaxDegreeOfParallelism = parallelism,
+      AllowPlaintextNetworkAccess = plaintext,
+      DrainTimeout = TimeSpan.FromSeconds(drain),
+    };
+  }
+
+  static string FullPath(string path) => path == null ? null : Path.GetFullPath(path);
+
+  /// <summary>
+  /// Why the daemon may not listen on an endpoint, or null: a network address other than loopback carries
+  /// statements and rows, so it needs TLS unless plaintext is allowed.
+  /// </summary>
+  public static string ExposureError(EndPoint endpoint, bool tls, bool allowPlaintext) =>
+      endpoint is IPEndPoint ip && !IPAddress.IsLoopback(ip.Address) && !tls && !allowPlaintext
+          ? $"{endpoint} is a network address, which needs TLS (tls in ztsqld.json, ZTSQLD_TLS_*, --tls-*) or allowPlaintextNetworkAccess."
+          : null;
+
+  /// <summary>
+  /// An endpoint: <c>unix:/path</c> for a Unix socket; <c>host:port</c> for TCP, where the host is an IP address
+  /// (IPv6 in brackets), <c>localhost</c> or <c>*</c> (every address), and the port defaults to 9663.
+  /// </summary>
+  public static bool TryParseEndPoint(string text, out EndPoint endpoint, out string error)
+  {
+    endpoint = null;
+    error = null;
+    text = text?.Trim() ?? string.Empty;
+    if (text.StartsWith("unix:", StringComparison.Ordinal))
+    {
+      var path = text[5..];
+      if (path.Length == 0)
+      {
+        error = $"'{text}' names no socket path.";
+        return false;
+      }
+      path = Path.GetFullPath(path);
+      // sun_path holds 108 bytes with its terminator.
+      if (Encoding.UTF8.GetByteCount(path) > 107)
+      {
+        error = $"the Unix socket path '{path}' is longer than 107 bytes.";
+        return false;
+      }
+      endpoint = new UnixDomainSocketEndPoint(path);
+      return true;
+    }
+    string host;
+    var port = DefaultPort;
+    string portText = null;
+    if (text.StartsWith('['))
+    {
+      var close = text.IndexOf(']');
+      if (close < 0 || close + 1 < text.Length && text[close + 1] != ':')
+      {
+        error = $"'{text}' is not [IPv6 address]:port.";
+        return false;
+      }
+      host = text[1..close];
+      if (close + 1 < text.Length)
+        portText = text[(close + 2)..];
+    }
+    else
+    {
+      var colon = text.LastIndexOf(':');
+      if (colon >= 0 && text.IndexOf(':') != colon)
+      {
+        error = $"'{text}': write an IPv6 address in brackets, as [::1]:{DefaultPort}.";
+        return false;
+      }
+      host = colon < 0 ? text : text[..colon];
+      if (colon >= 0)
+        portText = text[(colon + 1)..];
+    }
+    if (portText != null && (!int.TryParse(portText, NumberStyles.None, CultureInfo.InvariantCulture, out port) || port > IPEndPoint.MaxPort))
+    {
+      error = $"'{text}' has no port from 0 to 65535.";
+      return false;
+    }
+    IPAddress address;
+    if (host == "*")
+      address = IPAddress.Any;
+    else if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase))
+      address = IPAddress.Loopback;
+    else if (!IPAddress.TryParse(host, out address))
+    {
+      error = $"'{text}': the host is an IP address, localhost or *, or the endpoint is unix:/path.";
+      return false;
+    }
+    endpoint = new IPEndPoint(address, port);
+    return true;
+  }
+
+  /// <summary>An endpoint as the configuration writes it.</summary>
+  public static string Describe(EndPoint endpoint) => endpoint switch
+  {
+    UnixDomainSocketEndPoint unix => "unix:" + unix,
+    _ => endpoint?.ToString(),
+  };
+
+  static int Integer(string value) =>
+      int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var number)
+          ? number
+          : throw new FormatException($"'{value}' is not a whole number.");
+
+  static bool Boolean(string value) => value.ToLowerInvariant() switch
+  {
+    "true" or "1" or "yes" or "on" => true,
+    "false" or "0" or "no" or "off" => false,
+    _ => throw new FormatException($"'{value}' is not true or false."),
+  };
+
+  static double Seconds(string value)
+  {
+    var text = value.Trim();
+    if (text.EndsWith('s'))
+      text = text[..^1];
+    return double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds)
+        ? seconds
+        : throw new FormatException($"'{value}' is not a number of seconds.");
+  }
+
+  /// <summary>A sample configuration for a data root, as <c>ztsqld init</c> writes it.</summary>
+  public static string Sample(string dataRoot)
+  {
+    var listen = new List<string> { DefaultListen };
+    var socket = "unix:" + Path.Combine(dataRoot, "ztsqld.sock");
+    if (TryParseEndPoint(socket, out _, out _))
+      listen.Add(socket);
+    var model = new ConfigFileModel
+    {
+      DataRoot = dataRoot,
+      Listen = listen,
+      MaxConnections = DefaultMaxConnections,
+      MaxActiveSessionsPerConnection = DefaultMaxActiveSessionsPerConnection,
+      MaxQueryMemoryLimit = 0,
+      MaxDegreeOfParallelism = 0,
+      AllowPlaintextNetworkAccess = false,
+      DrainTimeoutSeconds = DefaultDrainTimeoutSeconds,
+    };
+    return JsonSerializer.Serialize(model, ConfigJson.Default.ConfigFileModel) + Environment.NewLine;
+  }
+}
+
+/// <summary>Settings that do not hold, every problem on a line of its own.</summary>
+sealed class DaemonConfigException(IReadOnlyList<string> errors) : Exception(string.Join(Environment.NewLine, errors))
+{
+  public IReadOnlyList<string> Errors { get; } = errors;
+}
+
+/// <summary>ztsqld.json as written: every property optional.</summary>
+sealed class ConfigFileModel
+{
+  /// <summary>The directory with databases/ and _system.</summary>
+  public string DataRoot { get; set; }
+
+  /// <summary>Endpoints: "host:port" and "unix:/path".</summary>
+  public List<string> Listen { get; set; }
+
+  /// <summary>TLS on TCP endpoints.</summary>
+  public TlsModel Tls { get; set; }
+
+  public int? MaxConnections { get; set; }
+
+  public int? MaxActiveSessionsPerConnection { get; set; }
+
+  /// <summary>Bytes, as a number or a string with a unit ("64MiB").</summary>
+  [JsonConverter(typeof(ByteSize))]
+  public long? MaxQueryMemoryLimit { get; set; }
+
+  public int? MaxDegreeOfParallelism { get; set; }
+
+  public bool? AllowPlaintextNetworkAccess { get; set; }
+
+  public double? DrainTimeoutSeconds { get; set; }
+}
+
+/// <summary>The TLS certificate: a PFX file and its password, or PEM certificate and key files.</summary>
+sealed class TlsModel
+{
+  public string Pfx { get; set; }
+
+  public string Password { get; set; }
+
+  public string Certificate { get; set; }
+
+  public string Key { get; set; }
+}
+
+/// <summary>A size in bytes: a number, or a string with a unit (K, KB, KiB, M, MB, MiB, G, GB, GiB, all powers of 1024).</summary>
+sealed class ByteSize : JsonConverter<long?>
+{
+  public static long Parse(string value)
+  {
+    var text = value.Trim();
+    var digits = 0;
+    while (digits < text.Length && char.IsAsciiDigit(text[digits]))
+      ++digits;
+    var unit = text[digits..].Trim().ToUpperInvariant();
+    long scale = unit switch
+    {
+      "" or "B" => 1,
+      "K" or "KB" or "KIB" => 1L << 10,
+      "M" or "MB" or "MIB" => 1L << 20,
+      "G" or "GB" or "GIB" => 1L << 30,
+      _ => 0,
+    };
+    if (digits == 0 || scale == 0 || !long.TryParse(text.AsSpan(0, digits), NumberStyles.None, CultureInfo.InvariantCulture, out var number)
+        || number > long.MaxValue / scale)
+    {
+      throw new FormatException($"'{value}' is not a size in bytes, such as 67108864 or 64MiB.");
+    }
+    return number * scale;
+  }
+
+  public override long? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+  {
+    if (reader.TokenType == JsonTokenType.Number)
+      return reader.GetInt64();
+    if (reader.TokenType == JsonTokenType.String)
+    {
+      try
+      {
+        return Parse(reader.GetString());
+      }
+      catch (FormatException e)
+      {
+        throw new JsonException(e.Message);
+      }
+    }
+    throw new JsonException("A size is a number of bytes or a string such as \"64MiB\".");
+  }
+
+  public override void Write(Utf8JsonWriter writer, long? value, JsonSerializerOptions options)
+  {
+    if (value is { } bytes)
+      writer.WriteNumberValue(bytes);
+    else
+      writer.WriteNullValue();
+  }
+}
+
+/// <summary>ztsqld.json's serialization, generated at build time (native AOT).</summary>
+[JsonSourceGenerationOptions(
+    PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+    ReadCommentHandling = JsonCommentHandling.Skip,
+    AllowTrailingCommas = true,
+    UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    WriteIndented = true)]
+[JsonSerializable(typeof(ConfigFileModel))]
+sealed partial class ConfigJson : JsonSerializerContext;

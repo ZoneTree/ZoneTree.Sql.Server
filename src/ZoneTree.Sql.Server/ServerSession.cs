@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using PureGate.Socket.Protocol;
 using ZoneTree.Sql.Parsing;
@@ -15,6 +16,14 @@ sealed class ServerSession
   /// <summary>The rows of one batch at most, so a scan of narrow rows still streams.</summary>
   const int MaxBatchRows = 64 * 1024;
 
+  /// <summary>Why the server ended a session, as its client is told.</summary>
+  public const string KilledReason = "an administrator ended it";
+  public const string ShutdownReason = "the server is shutting down";
+  public const string UserRemovedReason = "its user was removed";
+
+  /// <summary>How often closing a session interrupts its running statement again, until the statement lets go.</summary>
+  static readonly TimeSpan InterruptRetry = TimeSpan.FromMilliseconds(50);
+
   readonly SemaphoreSlim gate = new(1, 1);
   readonly List<ServerStatement> statements = [];
   readonly WireBuffer response = new(1024);
@@ -27,7 +36,17 @@ sealed class ServerSession
   int[] largeColumns = [];
   // The statements whose columns the response being built carries: forgotten again if it is cut back.
   readonly List<(ServerStatement Entry, int Index)> sentColumns = [];
-  bool closed;
+  volatile bool closed;
+  // Why the server ended the session; null when it is open, or its client or connection closed it.
+  string endReason;
+  // Statements whose iteration stays open for the client; changed under the gate.
+  int openCursors;
+
+  // What an administrator's session list shows: written by the session's requests, read without the gate.
+  readonly long opened = Stopwatch.GetTimestamp();
+  string runningSql;
+  long runningSince;
+  long transactionSince;
 
   // The state of the atomic execution in progress, read by atomicBody.
   ReadOnlyMemory<byte> atomicPayload;
@@ -39,10 +58,12 @@ sealed class ServerSession
   // The client opened the session read-only: a reset keeps it so.
   readonly bool readOnly;
 
-  public ServerSession(long id, ServerConnection connection, ZoneTreeSqlSession sql, bool readOnly = false)
+  public ServerSession(long id, ServerConnection connection, ZoneTreeSqlSession sql, bool readOnly = false, string databaseName = null)
   {
     Id = id;
     Sql = sql;
+    Connection = connection;
+    DatabaseName = databaseName;
     this.readOnly = readOnly;
     core = connection.Core;
     largeValueBytes = Math.Max(0, core.Options.LargeValueBytes);
@@ -52,6 +73,13 @@ sealed class ServerSession
   public long Id { get; }
 
   public ZoneTreeSqlSession Sql { get; }
+
+  public ServerConnection Connection { get; }
+
+  /// <summary>The name the session opened its database by.</summary>
+  public string DatabaseName { get; }
+
+  internal void CursorChanged(bool opened) => openCursors += opened ? 1 : -1;
 
   /// <summary>
   /// Runs an execute request. Its layout (docs/protocol.md): flags, [attempts], timeout in milliseconds, the
@@ -82,10 +110,17 @@ sealed class ServerSession
       response.Clear();
       sentColumns.Clear();
       response.WriteByte((byte)WireStatus.Ok);
+      runningSince = Stopwatch.GetTimestamp();
       try
       {
         if (closed)
-          throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Misuse, "The session is closed.");
+          throw Ended();
+        if (core.IsDraining && openCursors == 0 && !Sql.InTransaction)
+        {
+          // A draining server lets transactions and cursors finish, and starts nothing new.
+          EndLocked(ShutdownReason);
+          throw Ended();
+        }
         var reader = new WireReader(payload.Span, offset);
         var flags = (ExecuteFlags)reader.ReadCount();
         var attempts = (flags & ExecuteFlags.Atomic) != 0 ? Math.Max(1, reader.ReadCount()) : 1;
@@ -109,7 +144,15 @@ sealed class ServerSession
         else
           results = await RunAsync(payload, offset, items, timeout, budget, cancellationToken).ConfigureAwait(false);
         response.PatchInt32(countAt, results);
-        response.WriteByte((byte)(Sql.InTransaction ? SessionState.InTransaction : SessionState.None));
+        // Ended while it ran: what its statements did may or may not stay, as when a connection is lost.
+        if (closed)
+          throw Ended();
+        var inTransaction = Sql.InTransaction;
+        if (!inTransaction)
+          transactionSince = 0;
+        else if (transactionSince == 0)
+          transactionSince = runningSince;
+        response.WriteByte((byte)(inTransaction ? SessionState.InTransaction : SessionState.None));
       }
       catch (Exception e) when (e is ZoneTreeSqlException or WireFormatException)
       {
@@ -121,9 +164,18 @@ sealed class ServerSession
     }
     finally
     {
+      runningSql = null;
       gate.Release();
     }
   }
+
+  /// <summary>
+  /// The error of a request to a session the server ended: <see cref="ZoneTreeSqlErrorCode.Connection"/>, as for a
+  /// lost connection, so the client forgets the session (a pool does not hand it out again).
+  /// </summary>
+  ZoneTreeSqlException Ended() => endReason == null
+      ? new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Misuse, "The session is closed.")
+      : new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Connection, $"The session was ended: {endReason}.");
 
   /// <summary>
   /// Returns the session to the state of a new one, as for a pooled session's next user: ZoneTree.Sql ends every
@@ -186,7 +238,7 @@ sealed class ServerSession
     {
       if (!create)
         throw new WireFormatException($"The session has no statement {number}.");
-      entry = statements[number - 1] = new ServerStatement();
+      entry = statements[number - 1] = new ServerStatement(this);
     }
     return entry;
   }
@@ -255,8 +307,11 @@ sealed class ServerSession
     var flagsAt = response.Reserve(1);
     var flags = index == entry.Statements.Count - 1 ? ResultFlags.LastOfItem : ResultFlags.None;
     var columnsMark = sentColumns.Count;
+    runningSql = entry.Sql;
     try
     {
+      if (closed)
+        throw Ended();
       statement.Reset();
       entry.Bind(index);
       if (statement.Timeout != timeout)
@@ -523,6 +578,9 @@ sealed class ServerSession
     var statement = entry.Statements[index];
     var flagsAt = response.Reserve(1);
     var flags = index == entry.Statements.Count - 1 ? ResultFlags.LastOfItem : ResultFlags.None;
+    runningSql = entry.Sql;
+    if (closed)
+      throw Ended();
     statement.Reset();
     entry.Bind(index);
     if (statement.Timeout != atomicTimeout)
@@ -574,11 +632,13 @@ sealed class ServerSession
       if (closed || index < 0)
       {
         var at = BeginMessage(output, StreamMessage.Error);
-        WireError.Write(output, new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Misuse, "The cursor was closed."));
+        WireError.Write(output, closed ? Ended() : new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Misuse, "The cursor was closed."));
         EndMessage(output, at);
         return false;
       }
       var statement = entry.Statements[index];
+      runningSql = entry.Sql;
+      runningSince = Stopwatch.GetTimestamp();
       try
       {
         var more = true;
@@ -620,7 +680,7 @@ sealed class ServerSession
       {
         output.Clear();
         var at = BeginMessage(output, StreamMessage.Error);
-        WireError.Write(output, e);
+        WireError.Write(output, closed ? Ended() : e);
         EndMessage(output, at);
         entry.Cursor = -1;
         ResetQuietly(statement);
@@ -629,6 +689,7 @@ sealed class ServerSession
     }
     finally
     {
+      runningSql = null;
       gate.Release();
     }
   }
@@ -700,21 +761,105 @@ sealed class ServerSession
   }
 
   /// <summary>Closes the session: a running statement is interrupted, and what it had not committed rolls back.</summary>
-  public async ValueTask CloseAsync()
+  public ValueTask CloseAsync() => EndAsync(null);
+
+  /// <summary>
+  /// Ends the session, as <see cref="CloseAsync"/> does, telling its client why at its next request (or in the
+  /// response of the request it interrupts). Idempotent; the first reason stays.
+  /// </summary>
+  public async ValueTask EndAsync(string reason)
   {
+    if (reason != null)
+      Interlocked.CompareExchange(ref endReason, reason, null);
     closed = true;
     Sql.Interrupt();
-    await gate.WaitAsync().ConfigureAwait(false);
+    // A statement that started just as the session closed, after an interrupt that no statement took, runs on
+    // (ZoneTree.Sql drops a stale interrupt): interrupt again until the running request lets the session go.
+    while (!await gate.WaitAsync(InterruptRetry).ConfigureAwait(false))
+      Sql.Interrupt();
     try
     {
-      foreach (var s in statements)
-        s?.Dispose();
-      statements.Clear();
-      Sql.Dispose();
+      Release();
     }
     finally
     {
       gate.Release();
     }
   }
+
+  /// <summary>
+  /// Ends the session if nothing of it is running and it holds no transaction or cursor, as a drain does; true
+  /// when the session is closed now.
+  /// </summary>
+  public bool TryEndIfIdle(string reason)
+  {
+    if (!gate.Wait(0))
+      return false;
+    try
+    {
+      if (!closed)
+      {
+        if (openCursors > 0 || Sql.InTransaction)
+          return false;
+        EndLocked(reason);
+      }
+      return true;
+    }
+    finally
+    {
+      gate.Release();
+    }
+  }
+
+  /// <summary>Ends the session from under its gate.</summary>
+  void EndLocked(string reason)
+  {
+    Interlocked.CompareExchange(ref endReason, reason, null);
+    closed = true;
+    Release();
+    core.Sessions.TryRemove(Id, out _);
+  }
+
+  /// <summary>What the session holds: its statements and the ZoneTree.Sql session, whose transaction rolls back.</summary>
+  void Release()
+  {
+    foreach (var s in statements)
+      s?.Dispose();
+    statements.Clear();
+    openCursors = 0;
+    Sql.Dispose();
+  }
+
+  /// <summary>
+  /// The session as admin.sessions shows it (docs/protocol.md), read without the gate: a running request changes
+  /// it meanwhile, so it is a moment's view.
+  /// </summary>
+  internal void WriteInfo(WireBuffer output, long now)
+  {
+    var sql = runningSql;
+    var since = runningSince;
+    var transaction = transactionSince;
+    var inTransaction = !closed && Sql.InTransaction;
+    var flags = SessionInfoFlags.None;
+    if (inTransaction)
+      flags |= SessionInfoFlags.InTransaction;
+    if (readOnly || Sql.ReadOnly)
+      flags |= SessionInfoFlags.ReadOnly;
+    if (sql != null)
+      flags |= SessionInfoFlags.Running;
+    output.WriteVarint((ulong)Id);
+    output.WriteString(Connection.User);
+    output.WriteString(DatabaseName);
+    output.WriteString(Connection.ApplicationName);
+    // The client's address: PureGate.Socket's peer does not expose its remote endpoint yet.
+    output.WriteString(null);
+    output.WriteByte((byte)flags);
+    output.WriteVarint(Milliseconds(opened, now));
+    output.WriteVarint(inTransaction && transaction != 0 ? Milliseconds(transaction, now) : 0);
+    output.WriteString(sql);
+    output.WriteVarint(sql != null ? Milliseconds(since, now) : 0);
+    output.WriteVarint((ulong)Math.Max(0, openCursors));
+  }
+
+  static ulong Milliseconds(long from, long now) => (ulong)Math.Max(0, (long)Stopwatch.GetElapsedTime(from, now).TotalMilliseconds);
 }

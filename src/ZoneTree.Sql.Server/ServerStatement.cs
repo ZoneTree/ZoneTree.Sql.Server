@@ -8,11 +8,12 @@ namespace ZoneTree.Sql.Server;
 /// client's parameters bind to them, the result columns the client last saw, and the cursor it may leave open,
 /// positioned on the next row to send or held on a row sent with references to its large values.
 /// </summary>
-sealed class ServerStatement : IDisposable
+sealed class ServerStatement(ServerSession owner = null) : IDisposable
 {
   const int NameKey = 0;
 
   readonly ByteArena arena = new();
+  int cursor = -1;
   SqlValue[] values = [];
   int valueCount;
 
@@ -30,19 +31,21 @@ sealed class ServerStatement : IDisposable
 
   public List<ZoneTreeSqlStatement> Statements { get; private set; } = [];
 
-  int cursor = -1;
   long sentRow;
   long heldRows;
 
   /// <summary>
   /// The statement whose iteration stays open, positioned on its next unsent row, or on the row the client was
-  /// sent last (<see cref="SentRow"/>); -1 for none.
+  /// sent last (<see cref="SentRow"/>); -1 for none. The session counts its open cursors, for a drain and the
+  /// administrator's session list.
   /// </summary>
   public int Cursor
   {
     get => cursor;
     set
     {
+      if ((cursor >= 0) != (value >= 0))
+        owner?.CursorChanged(value >= 0);
       cursor = value;
       sentRow = 0;
     }

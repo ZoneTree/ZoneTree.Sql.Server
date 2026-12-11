@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Sockets;
 using ZoneTree.Sql.Protocol;
 
 namespace ZoneTree.Sql.Server;
@@ -8,16 +10,36 @@ public sealed class ZoneTreeSqlServerOptions
 {
   /// <summary>
   /// Where the server listens: an <see cref="IPEndPoint"/> for TCP (port 9663 by convention), or a
-  /// <see cref="System.Net.Sockets.UnixDomainSocketEndPoint"/> for a Unix socket. At least one.
+  /// <see cref="UnixDomainSocketEndPoint"/> for a Unix socket. At least one, here or in <see cref="ListenSockets"/>.
   /// </summary>
   public IList<EndPoint> EndPoints { get; } = new List<EndPoint>();
 
   /// <summary>
-  /// The databases the server serves, by name, compared case-insensitively. The server uses them as they are and
-  /// does not dispose them: the host opened them, with its own functions and collations.
+  /// TCP or Unix stream sockets that are listening already, such as a service manager hands a process (systemd's
+  /// socket activation). The server accepts on them as on <see cref="EndPoints"/>, with TLS on TCP ones, and owns
+  /// them once it started.
   /// </summary>
-  public IDictionary<string, ZoneTreeSqlDatabase> Databases { get; } =
-      new Dictionary<string, ZoneTreeSqlDatabase>(StringComparer.OrdinalIgnoreCase);
+  public IList<Socket> ListenSockets { get; } = new List<Socket>();
+
+  /// <summary>
+  /// The databases the server serves, by name, compared case-insensitively. The server uses them as they are and
+  /// does not dispose them: the host opened them, with its own functions and collations. The host may add and
+  /// remove databases while the server runs; a session open on a removed one stays open until it closes (the
+  /// administration's drop closes them first).
+  /// </summary>
+  public ConcurrentDictionary<string, ZoneTreeSqlDatabase> Databases { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+  /// <summary>
+  /// What the host does for the administration operations that change databases and users; null when it
+  /// manages neither, and those operations fail. Sessions, kill and drain need none: they are the server's own.
+  /// </summary>
+  public IZoneTreeSqlServerAdministration Administration { get; set; }
+
+  /// <summary>
+  /// How long a drain lets running statements and open transactions finish before it rolls back the rest, when
+  /// the drain does not say; 30 seconds by default.
+  /// </summary>
+  public TimeSpan DrainTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
   /// <summary>
   /// The database of a session that names none. When null and the server serves one database, that one.

@@ -1,0 +1,157 @@
+using System.Net;
+using System.Net.Sockets;
+
+namespace ZoneTree.Sql.Server.Daemon.Tests;
+
+/// <summary>ztsqld.json, the environment and the flags: precedence, defaults, and the errors that stop a start.</summary>
+public sealed class ConfigTests
+{
+  DirectoryInfo directory;
+
+  [SetUp]
+  public void Create() => directory = Directory.CreateTempSubdirectory("ztd-");
+
+  [TearDown]
+  public void Delete() => directory.Delete(recursive: true);
+
+  string PathOf(string name) => Path.Combine(directory.FullName, name);
+
+  static Dictionary<string, List<string>> Flags(params string[] args)
+  {
+    Assert.That(Cli.TryParseFlags(args, DaemonConfig.Flags, out var flags, out var error), Is.True, error);
+    return flags;
+  }
+
+  static Func<string, string> Environment(params (string Name, string Value)[] variables) =>
+      name => variables.FirstOrDefault(v => v.Name == name).Value;
+
+  string Write(string json)
+  {
+    var file = PathOf("ztsqld.json");
+    File.WriteAllText(file, json);
+    return file;
+  }
+
+  [Test]
+  public void TheFileThenTheEnvironmentThenTheFlags()
+  {
+    var file = Write($$"""
+        {
+          // Comments and trailing commas are fine.
+          "dataRoot": "{{PathOf("data")}}",
+          "listen": ["127.0.0.1:9000", "unix:{{PathOf("a.sock")}}"],
+          "maxConnections": 10,
+          "maxActiveSessionsPerConnection": 8,
+          "maxQueryMemoryLimit": "64MiB",
+          "drainTimeoutSeconds": 5,
+        }
+        """);
+    var config = DaemonConfig.Load(
+        Flags("--config", file, "--max-connections", "30", "--listen", "[::1]:9001", "--listen", "unix:" + PathOf("b.sock"), "--allow-plaintext-network-access"),
+        Environment(("ZTSQLD_MAX_CONNECTIONS", "20"), ("ZTSQLD_MAX_DEGREE_OF_PARALLELISM", "4"), ("ZTSQLD_DRAIN_TIMEOUT", "7s")));
+    Assert.That(config.ConfigFile, Is.EqualTo(file));
+    Assert.That(config.DataRoot, Is.EqualTo(PathOf("data")));
+    Assert.That(config.MaxConnections, Is.EqualTo(30), "A flag overrides the environment, which overrides the file.");
+    Assert.That(config.MaxActiveSessionsPerConnection, Is.EqualTo(8));
+    Assert.That(config.MaxDegreeOfParallelism, Is.EqualTo(4));
+    Assert.That(config.MaxQueryMemoryLimit, Is.EqualTo(64L << 20));
+    Assert.That(config.DrainTimeout, Is.EqualTo(TimeSpan.FromSeconds(7)));
+    Assert.That(config.AllowPlaintextNetworkAccess, Is.True);
+    Assert.That(config.EndPoints, Has.Count.EqualTo(2));
+    Assert.That(config.EndPoints[0], Is.EqualTo(new IPEndPoint(IPAddress.IPv6Loopback, 9001)));
+    Assert.That(config.EndPoints[1], Is.TypeOf<UnixDomainSocketEndPoint>());
+    Assert.That(config.EndPoints[1].ToString(), Is.EqualTo(PathOf("b.sock")));
+  }
+
+  [Test]
+  public void ADataRootIsAllItNeeds()
+  {
+    var config = DaemonConfig.Load(Flags("--data", PathOf("data")), Environment());
+    Assert.That(config.ConfigFile, Is.Null);
+    Assert.That(config.EndPoints, Is.EqualTo(new[] { new IPEndPoint(IPAddress.Loopback, 9663) }));
+    Assert.That(config.MaxConnections, Is.EqualTo(DaemonConfig.DefaultMaxConnections));
+    Assert.That(config.MaxActiveSessionsPerConnection, Is.EqualTo(256));
+    Assert.That(config.MaxQueryMemoryLimit, Is.Zero);
+    Assert.That(config.MaxDegreeOfParallelism, Is.Zero);
+    Assert.That(config.AllowPlaintextNetworkAccess, Is.False);
+    Assert.That(config.DrainTimeout, Is.EqualTo(TimeSpan.FromSeconds(30)));
+  }
+
+  [Test]
+  public void TheFileOfTheDataRootIsFound()
+  {
+    var data = Directory.CreateDirectory(PathOf("data")).FullName;
+    File.WriteAllText(Path.Combine(data, "ztsqld.json"), """{ "maxConnections": 5, "listen": ["*:9100", "localhost"], "allowPlaintextNetworkAccess": true }""");
+    var config = DaemonConfig.Load(Flags(), Environment(("ZTSQLD_DATA_ROOT", data)));
+    Assert.That(config.ConfigFile, Is.EqualTo(Path.Combine(data, "ztsqld.json")));
+    Assert.That(config.DataRoot, Is.EqualTo(data));
+    Assert.That(config.MaxConnections, Is.EqualTo(5));
+    Assert.That(config.EndPoints, Is.EqualTo(new[] { new IPEndPoint(IPAddress.Any, 9100), new IPEndPoint(IPAddress.Loopback, 9663) }));
+  }
+
+  [Test]
+  public void TheSampleInitWritesReadsBack()
+  {
+    var data = PathOf("data");
+    var file = Write(DaemonConfig.Sample(data));
+    var config = DaemonConfig.Load(Flags("--config", file), Environment());
+    Assert.That(config.DataRoot, Is.EqualTo(data));
+    Assert.That(config.Listen, Is.EqualTo(new[] { "127.0.0.1:9663", "unix:" + Path.Combine(data, "ztsqld.sock") }));
+  }
+
+  [TestCase("""{ "dataRoot": "x", "port": 1 }""", "port")]
+  [TestCase("""{ "dataRoot": "x", """, "ztsqld.json")]
+  [TestCase("""{ "dataRoot": "x", "listen": ["db.example.com:9663"] }""", "the host is an IP address")]
+  [TestCase("""{ "dataRoot": "x", "listen": ["127.0.0.1:99999"] }""", "no port from 0 to 65535")]
+  [TestCase("""{ "dataRoot": "x", "listen": ["::1:9663"] }""", "IPv6 address in brackets")]
+  [TestCase("""{ "dataRoot": "x", "listen": ["unix:"] }""", "names no socket path")]
+  [TestCase("""{ "dataRoot": "x", "listen": ["0.0.0.0:9663"] }""", "0.0.0.0:9663 is a network address, which needs TLS")]
+  [TestCase("""{ "dataRoot": "x", "maxConnections": 0 }""", "maxConnections: 0 is not a positive number")]
+  [TestCase("""{ "dataRoot": "x", "maxQueryMemoryLimit": "lots" }""", "not a size in bytes")]
+  [TestCase("""{ "dataRoot": "x", "drainTimeoutSeconds": -1 }""", "drainTimeoutSeconds")]
+  [TestCase("""{ "dataRoot": "x", "tls": { "pfx": "a.pfx", "certificate": "a.pem", "key": "a.key" } }""", "not both")]
+  [TestCase("""{ "dataRoot": "x", "tls": { "certificate": "a.pem" } }""", "both the certificate and the key")]
+  [TestCase("""{ "dataRoot": "x", "tls": { "pfx": "missing.pfx" } }""", "the pfx file 'missing.pfx' does not exist")]
+  [TestCase("""{ "listen": [] }""", "No data root")]
+  public void AFileThatDoesNotHoldIsRefused(string json, string expected)
+  {
+    var file = Write(json);
+    var e = Assert.Throws<DaemonConfigException>(() => DaemonConfig.Load(Flags("--config", file), Environment()));
+    Assert.That(e.Message, Does.Contain(expected));
+  }
+
+  [Test]
+  public void EveryProblemIsListed()
+  {
+    var e = Assert.Throws<DaemonConfigException>(() => DaemonConfig.Load(
+        Flags("--max-query-memory-limit", "12XB", "--listen", "nowhere:1"),
+        Environment(("ZTSQLD_MAX_CONNECTIONS", "many"))));
+    Assert.That(e.Errors, Has.Count.EqualTo(2), "Values that do not parse stop before validation.");
+    Assert.That(e.Errors[0], Does.StartWith("ZTSQLD_MAX_CONNECTIONS: 'many' is not a whole number"));
+    Assert.That(e.Errors[1], Does.StartWith("--max-query-memory-limit: '12XB' is not a size in bytes"));
+
+    e = Assert.Throws<DaemonConfigException>(() => DaemonConfig.Load(
+        Flags("--listen", "nowhere:1", "--listen", "unix:/" + new string('s', 120), "--max-active-sessions-per-connection", "0"), Environment()));
+    Assert.That(e.Errors, Has.Count.EqualTo(4));
+    Assert.That(e.Message, Does.Contain("No data root"));
+    Assert.That(e.Message, Does.Contain("longer than 107 bytes"));
+    Assert.That(e.Message, Does.Contain("maxActiveSessionsPerConnection"));
+
+    e = Assert.Throws<DaemonConfigException>(() => DaemonConfig.Load(Flags("--config", PathOf("missing.json")), Environment()));
+    Assert.That(e.Message, Does.Contain("does not exist"));
+  }
+
+  [Test]
+  public void FlagsAreChecked()
+  {
+    Assert.That(Cli.TryParseFlags(["--port", "1"], DaemonConfig.Flags, out _, out var error), Is.False);
+    Assert.That(error, Does.Contain("unknown flag --port"));
+    Assert.That(Cli.TryParseFlags(["--data"], DaemonConfig.Flags, out _, out error), Is.False);
+    Assert.That(error, Does.Contain("--data needs a value"));
+    Assert.That(Cli.TryParseFlags(["serve"], DaemonConfig.Flags, out _, out error), Is.False);
+    Assert.That(error, Does.Contain("not a flag"));
+    Assert.That(Cli.TryParseFlags(["--allow-plaintext-network-access=false", "--data=/d"], DaemonConfig.Flags, out var flags, out _), Is.True);
+    Assert.That(flags["allow-plaintext-network-access"], Is.EqualTo(new[] { "false" }));
+    Assert.That(flags["data"], Is.EqualTo(new[] { "/d" }));
+  }
+}

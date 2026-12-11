@@ -29,6 +29,18 @@ static class WireProtocol
   public const string CloseSession = "session.close";
   public const string CloseCursor = "cursor.close";
 
+  // Administration, on the control service: only an administrator may run them.
+  public const string AdminPrefix = "admin.";
+  public const string ListDatabases = "admin.databases";
+  public const string CreateDatabase = "admin.database.create";
+  public const string DropDatabase = "admin.database.drop";
+  public const string ListUsers = "admin.users";
+  public const string SetUser = "admin.user.set";
+  public const string RemoveUser = "admin.user.remove";
+  public const string ListSessions = "admin.sessions";
+  public const string KillSession = "admin.session.kill";
+  public const string Drain = "admin.drain";
+
   /// <summary>The first-batch byte budget a server uses when a request leaves it to the server.</summary>
   public const int DefaultFirstBatchBytes = 256 * 1024;
 
@@ -138,6 +150,39 @@ enum SessionOpenFlags
 {
   None = 0,
   ReadOnly = 1,
+}
+
+/// <summary>Flags of an admin.database.create request.</summary>
+[Flags]
+enum CreateDatabaseFlags
+{
+  None = 0,
+
+  /// <summary>The database lives in one file instead of a directory.</summary>
+  SingleFile = 1,
+}
+
+/// <summary>Flags of an admin.user.set request.</summary>
+[Flags]
+enum SetUserFlags
+{
+  None = 0,
+
+  /// <summary>The user administers the server and owns every database.</summary>
+  Admin = 1,
+
+  /// <summary>A SCRAM-SHA-256 credential follows; without it, the user keeps the credential it has.</summary>
+  HasCredential = 2,
+}
+
+/// <summary>The flags of a session in an admin.sessions response.</summary>
+[Flags]
+enum SessionInfoFlags : byte
+{
+  None = 0,
+  InTransaction = 1,
+  ReadOnly = 2,
+  Running = 4,
 }
 
 /// <summary>A message that does not follow the protocol.</summary>

@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- ztsqld's tests: its configuration, init and run in this process, and a daemon process that SIGTERM drains. -->
+  <PropertyGroup>
+    <TargetFrameworks></TargetFrameworks>
+    <TargetFramework>net11.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <RootNamespace>ZoneTree.Sql.Server.Daemon.Tests</RootNamespace>
+    <!-- Server GC, as the daemon runs. -->
+    <ServerGarbageCollection>true</ServerGarbageCollection>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="NUnit" />
+    <PackageReference Include="NUnit3TestAdapter" />
+    <PackageReference Include="NUnit.Analyzers" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../tools/ZoneTree.Sql.Server.Daemon/ZoneTree.Sql.Server.Daemon.csproj" />
+    <ProjectReference Include="../../src/ZoneTree.Sql.Client/ZoneTree.Sql.Client.csproj" />
+  </ItemGroup>
+
+</Project>

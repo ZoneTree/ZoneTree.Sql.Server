@@ -1,0 +1,258 @@
+using ZoneTree.Sql.Protocol;
+
+namespace ZoneTree.Sql.Client;
+
+/// <summary>
+/// The server's administration, through a client's connection (<see cref="ZoneTreeSqlClient.Admin"/>): databases,
+/// users and their roles, sessions, and drain. Only an administrator may use it; anyone else gets a
+/// <see cref="ZoneTreeSqlException"/> with <see cref="ZoneTreeSqlErrorCode.Auth"/>. These operations run on the server's
+/// control lane, so they are served while SQL holds every general handler.
+/// </summary>
+public sealed class ZoneTreeSqlClientAdmin
+{
+  readonly ZoneTreeSqlClient client;
+
+  internal ZoneTreeSqlClientAdmin(ZoneTreeSqlClient client) => this.client = client;
+
+  /// <summary>The databases the server serves, by name, with the sessions open on each.</summary>
+  public async ValueTask<IReadOnlyList<ZoneTreeSqlClientDatabaseInfo>> ListDatabasesAsync(CancellationToken cancellationToken = default)
+  {
+    var result = await RequestAsync(WireProtocol.ListDatabases, new WireBuffer(1), cancellationToken).ConfigureAwait(false);
+    return Read(result.Span, static (ref WireReader reader) =>
+    {
+      var databases = new ZoneTreeSqlClientDatabaseInfo[reader.ReadCount()];
+      for (var i = 0; i < databases.Length; ++i)
+        databases[i] = new ZoneTreeSqlClientDatabaseInfo(reader.ReadString(), reader.ReadCount());
+      return databases;
+    });
+  }
+
+  /// <summary>Creates a database, which the server serves at once; in one file instead of a directory with <paramref name="singleFile"/>.</summary>
+  /// <param name="name">Letters, digits, '_', '-' and '.', at most 128 characters, not starting with '.' or '-'.</param>
+  /// <param name="singleFile">Keep the database in one file.</param>
+  /// <param name="cancellationToken">Stops waiting for the server.</param>
+  public async ValueTask CreateDatabaseAsync(string name, bool singleFile = false, CancellationToken cancellationToken = default)
+  {
+    ArgumentException.ThrowIfNullOrEmpty(name);
+    var request = new WireBuffer(64);
+    request.WriteString(name);
+    request.WriteVarint((ulong)(singleFile ? CreateDatabaseFlags.SingleFile : CreateDatabaseFlags.None));
+    await RequestAsync(WireProtocol.CreateDatabase, request, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>
+  /// Drops a database: the server ends its sessions, rolling back their transactions, then closes and deletes it.
+  /// </summary>
+  public async ValueTask DropDatabaseAsync(string name, CancellationToken cancellationToken = default)
+  {
+    ArgumentException.ThrowIfNullOrEmpty(name);
+    var request = new WireBuffer(64);
+    request.WriteString(name);
+    await RequestAsync(WireProtocol.DropDatabase, request, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>
+  /// Adds a user, or replaces the user of the same name. The client derives the SCRAM-SHA-256 credential (salt,
+  /// StoredKey and ServerKey) from the password, so the password never travels; with a null password the user keeps
+  /// the credential it has, and only its roles and administration change. Sessions open already keep their role.
+  /// </summary>
+  /// <param name="name">The user's name.</param>
+  /// <param name="password">The user's password; null to keep the user's credential.</param>
+  /// <param name="isAdmin">An administrator administers the server and owns every database.</param>
+  /// <param name="roles">The user's role per database; <c>*</c> applies to every database.</param>
+  /// <param name="cancellationToken">Stops waiting for the server.</param>
+  public async ValueTask SetUserAsync(string name, string password, bool isAdmin, IReadOnlyDictionary<string, ZoneTreeSqlClientRole> roles,
+      CancellationToken cancellationToken = default)
+  {
+    ArgumentException.ThrowIfNullOrEmpty(name);
+    if (password != null && password.Length == 0)
+      throw new ArgumentException("A password cannot be empty; pass null to keep the user's credential.", nameof(password));
+    var request = new WireBuffer(256);
+    request.WriteString(name);
+    var flags = isAdmin ? SetUserFlags.Admin : SetUserFlags.None;
+    if (password != null)
+      flags |= SetUserFlags.HasCredential;
+    request.WriteVarint((ulong)flags);
+    if (password != null)
+    {
+      var credential = Scram.Derive(password, Scram.NewSalt(), Scram.DefaultIterations);
+      request.WriteLengthPrefixed(credential.Salt);
+      request.WriteVarint((ulong)credential.Iterations);
+      request.WriteLengthPrefixed(credential.StoredKey);
+      request.WriteLengthPrefixed(credential.ServerKey);
+    }
+    request.WriteVarint((ulong)(roles?.Count ?? 0));
+    if (roles != null)
+    {
+      foreach (var (database, role) in roles)
+      {
+        if (role is not (ZoneTreeSqlClientRole.Read or ZoneTreeSqlClientRole.Write or ZoneTreeSqlClientRole.Owner))
+          throw new ArgumentException($"The role of database '{database}' is not Read, Write or Owner.", nameof(roles));
+        request.WriteString(database);
+        request.WriteByte((byte)role);
+      }
+    }
+    await RequestAsync(WireProtocol.SetUser, request, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>Removes a user; the server ends the user's sessions.</summary>
+  public async ValueTask RemoveUserAsync(string name, CancellationToken cancellationToken = default)
+  {
+    ArgumentException.ThrowIfNullOrEmpty(name);
+    var request = new WireBuffer(64);
+    request.WriteString(name);
+    await RequestAsync(WireProtocol.RemoveUser, request, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>The users: names, roles and whether they administer; never their keys.</summary>
+  public async ValueTask<IReadOnlyList<ZoneTreeSqlClientUserInfo>> ListUsersAsync(CancellationToken cancellationToken = default)
+  {
+    var result = await RequestAsync(WireProtocol.ListUsers, new WireBuffer(1), cancellationToken).ConfigureAwait(false);
+    return Read(result.Span, static (ref WireReader reader) =>
+    {
+      var users = new ZoneTreeSqlClientUserInfo[reader.ReadCount()];
+      for (var i = 0; i < users.Length; ++i)
+      {
+        var name = reader.ReadString();
+        var isAdmin = reader.ReadByte() != 0;
+        var count = reader.ReadCount();
+        var roles = new Dictionary<string, ZoneTreeSqlClientRole>(StringComparer.OrdinalIgnoreCase);
+        for (var r = 0; r < count; ++r)
+        {
+          var database = reader.ReadString() ?? string.Empty;
+          roles[database] = (ZoneTreeSqlClientRole)reader.ReadByte();
+        }
+        users[i] = new ZoneTreeSqlClientUserInfo(name, isAdmin, roles);
+      }
+      return users;
+    });
+  }
+
+  /// <summary>The sessions open on the server, over every connection, by id.</summary>
+  public async ValueTask<IReadOnlyList<ZoneTreeSqlClientSessionInfo>> ListSessionsAsync(CancellationToken cancellationToken = default)
+  {
+    var result = await RequestAsync(WireProtocol.ListSessions, new WireBuffer(1), cancellationToken).ConfigureAwait(false);
+    return Read(result.Span, static (ref WireReader reader) =>
+    {
+      var sessions = new ZoneTreeSqlClientSessionInfo[reader.ReadCount()];
+      for (var i = 0; i < sessions.Length; ++i)
+      {
+        var id = (long)reader.ReadVarint();
+        var user = reader.ReadString();
+        var database = reader.ReadString();
+        var application = reader.ReadString();
+        var address = reader.ReadString();
+        var flags = (SessionInfoFlags)reader.ReadByte();
+        var age = TimeSpan.FromMilliseconds(reader.ReadVarint());
+        var transaction = TimeSpan.FromMilliseconds(reader.ReadVarint());
+        var statement = reader.ReadString();
+        var running = TimeSpan.FromMilliseconds(reader.ReadVarint());
+        var cursors = reader.ReadCount();
+        sessions[i] = new ZoneTreeSqlClientSessionInfo(id, user, database, application, address,
+            (flags & SessionInfoFlags.InTransaction) != 0, (flags & SessionInfoFlags.ReadOnly) != 0, age,
+            (flags & SessionInfoFlags.InTransaction) != 0 ? transaction : null,
+            statement, (flags & SessionInfoFlags.Running) != 0 ? running : null, cursors);
+      }
+      return sessions;
+    });
+  }
+
+  /// <summary>
+  /// Ends a session: its running statement is interrupted and its transaction rolls back. Its client learns it at
+  /// its next request, as a <see cref="ZoneTreeSqlErrorCode.Connection"/> error, and does not use the session again.
+  /// </summary>
+  public async ValueTask KillSessionAsync(long id, CancellationToken cancellationToken = default)
+  {
+    var request = new WireBuffer(16);
+    request.WriteVarint((ulong)id);
+    await RequestAsync(WireProtocol.KillSession, request, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>
+  /// Drains the server: it opens no more sessions, lets running statements, transactions and cursors finish within
+  /// <paramref name="timeout"/> (zero for the server's own), then rolls back the rest and ends every session. A host
+  /// such as ztsqld then closes its databases and exits, so the server may close this connection right after its
+  /// answer, or before it: either way the drain is complete when this returns.
+  /// </summary>
+  public async ValueTask DrainAsync(TimeSpan timeout = default, CancellationToken cancellationToken = default)
+  {
+    var request = new WireBuffer(16);
+    request.WriteVarint(timeout <= TimeSpan.Zero ? 0UL : (ulong)Math.Max(1, (long)timeout.TotalMilliseconds));
+    try
+    {
+      await RequestAsync(WireProtocol.Drain, request, cancellationToken).ConfigureAwait(false);
+    }
+    catch (ZoneTreeSqlException e) when (e.Code == ZoneTreeSqlErrorCode.Connection && e.InnerException == null)
+    {
+      // The connection closed after the request went out (a connection that could not take the request fails
+      // with the transport's exception inside): the server finished the drain and closed it before its answer.
+    }
+  }
+
+  async ValueTask<ReadOnlyMemory<byte>> RequestAsync(string operation, WireBuffer request, CancellationToken cancellationToken)
+  {
+    var peer = await client.PeerAsync(cancellationToken).ConfigureAwait(false);
+    var result = await ZoneTreeSqlClient.RequestAsync(peer, WireProtocol.ControlService, operation, request, cancellationToken).ConfigureAwait(false);
+    // Throws the server's error.
+    ZoneTreeSqlClient.OpenResponse(result.Payload.Span);
+    return result.Payload;
+  }
+
+  delegate T Reader<out T>(ref WireReader reader);
+
+  static T Read<T>(ReadOnlySpan<byte> payload, Reader<T> read)
+  {
+    var reader = ZoneTreeSqlClient.OpenResponse(payload);
+    try
+    {
+      return read(ref reader);
+    }
+    catch (WireFormatException e)
+    {
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Protocol, e.Message, e);
+    }
+  }
+}
+
+/// <summary>What a user may do in a database, as the server's administration sets it.</summary>
+public enum ZoneTreeSqlClientRole
+{
+  /// <summary>No access.</summary>
+  None = 0,
+
+  /// <summary>Queries only: the session is read-only.</summary>
+  Read = 1,
+
+  /// <summary>Queries, DML and DDL, without settings of the whole database or access to the server's files.</summary>
+  Write = 2,
+
+  /// <summary>Write, and the settings of the whole database.</summary>
+  Owner = 3,
+}
+
+/// <summary>A database the server serves.</summary>
+/// <param name="Name">The name sessions open it by.</param>
+/// <param name="Sessions">The sessions open on it now.</param>
+public sealed record ZoneTreeSqlClientDatabaseInfo(string Name, int Sessions);
+
+/// <summary>A user of the server; never its keys.</summary>
+/// <param name="Name">The user's name.</param>
+/// <param name="IsAdmin">An administrator administers the server and owns every database.</param>
+/// <param name="Roles">The user's role per database; <c>*</c> applies to every database.</param>
+public sealed record ZoneTreeSqlClientUserInfo(string Name, bool IsAdmin, IReadOnlyDictionary<string, ZoneTreeSqlClientRole> Roles);
+
+/// <summary>A session open on the server, at the moment the list was made.</summary>
+/// <param name="Id">The session's id, unique across the server (<see cref="ZoneTreeSqlClientSession.Id"/>).</param>
+/// <param name="User">The user its connection authenticated as.</param>
+/// <param name="Database">The database it opened.</param>
+/// <param name="ApplicationName">The application name its client gave, or null.</param>
+/// <param name="ClientAddress">The client's address, when the server knows it; null otherwise.</param>
+/// <param name="InTransaction">An explicit transaction is open.</param>
+/// <param name="ReadOnly">The session is read-only.</param>
+/// <param name="Age">How long the session has been open.</param>
+/// <param name="TransactionAge">How long its explicit transaction has been open; null when none is.</param>
+/// <param name="Statement">The SQL text the session runs now; null when it runs nothing.</param>
+/// <param name="StatementDuration">How long the request running the statement has run; null when it runs nothing.</param>
+/// <param name="OpenCursors">Results whose rows the client has not read to the end.</param>
+public sealed record ZoneTreeSqlClientSessionInfo(long Id, string User, string Database, string ApplicationName, string ClientAddress,
+    bool InTransaction, bool ReadOnly, TimeSpan Age, TimeSpan? TransactionAge, string Statement, TimeSpan? StatementDuration, int OpenCursors);

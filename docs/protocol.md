@@ -10,7 +10,7 @@ The code is in `src/Protocol/`, compiled into both the server and the client.
 | Service | Operations | Run by |
 | --- | --- | --- |
 | `sql` | `hello`, `session.open`, `execute`, and the streams `cursor.stream` and `value.stream` | The general handlers |
-| `sqlctl` | `session.close`, `cursor.close` | A handler lane of their own, so they are served while SQL holds every general handler |
+| `sqlctl` | `session.close`, `cursor.close`, and the administration operations `admin.*` | A handler lane of their own, so they are served while SQL holds every general handler |
 
 The client sets no deadline on its requests (`Timeout.InfiniteTimeSpan`): statement timeouts travel in the
 `execute` request, cancellation is PureGate.Socket's cancel frame, and its heartbeat finds a dead connection. The
@@ -47,16 +47,26 @@ rebuilds an identical `SqlSyntaxException`.
 ### hello
 
 Request: `version:varint applicationName:string`. Response: `version:varint serverVersion:string
-engineVersion:string maxActiveSessions:varint`. A server refuses another protocol version with `Protocol`.
+engineVersion:string maxActiveSessions:varint`. A server refuses another protocol version with `Protocol`. The
+application name is what the administrator's session list shows.
 
 ### session.open
 
 Request: `database:string flags:varint` (`1` read-only; a null database is the server's default). Response:
-`session:varint`. Session ids are unique across the server, not per connection.
+`session:varint`. Session ids are unique across the server, not per connection. A draining server refuses with
+`Connection`.
 
 ### session.close (sqlctl)
 
 Request: `session:varint`. The session's open transaction rolls back.
+
+### Sessions the server ends
+
+An administrator's kill, a dropped database, a removed user and a drain end sessions on the server. The session
+stays known to its connection until its client closes it: its next request (`execute`, `cursor.stream`) fails with
+`Connection` and a message that says why ("The session was ended: an administrator ended it."), as for a lost
+connection, so the client does not use the session again. A request running when the session ends is interrupted,
+and its response is that error too: what its statements did may or may not stay.
 
 ### execute
 
@@ -190,6 +200,62 @@ stream reads the rest of its value into memory instead).
 ### cursor.close (sqlctl)
 
 Request: `session:varint number:varint`. Ends the statement's open iteration, and the snapshot it held.
+
+## Administration (sqlctl)
+
+Operations on the control service whose names start with `admin.`. Only an administrator may run them: a user
+whose `IsAdmin` is set, asked of the user store at each operation; with no users configured every connection is
+trusted, as for sessions. Anyone else gets `Auth`. Databases and users are the host's to create and keep
+(`IZoneTreeSqlServerAdministration`); without one, those operations fail with `Error`. Sessions, kill and drain are
+the server's own. Responses start with the status byte; the fields below follow an `ok`.
+
+| Operation | Request | Response |
+| --- | --- | --- |
+| `admin.databases` | nothing | `count:varint (name:string sessions:varint)*`, by name |
+| `admin.database.create` | `name:string flags:varint` (`1` one file instead of a directory) | nothing |
+| `admin.database.drop` | `name:string` | nothing |
+| `admin.users` | nothing | `count:varint user*`, by name |
+| `admin.user.set` | `name:string flags:varint [credential] roleCount:varint role*` | nothing |
+| `admin.user.remove` | `name:string` | nothing |
+| `admin.sessions` | nothing | `count:varint session*`, by id |
+| `admin.session.kill` | `session:varint` | nothing |
+| `admin.drain` | `timeoutMs:varint` (`0` the server's default) | `interrupted:varint` |
+
+```text
+user       = name:string admin:u8 roleCount:varint role*
+role       = database:string role:u8              (1 read, 2 write, 3 owner; database "*" is every database)
+flags      = 1 administrator | 2 a credential follows
+credential = salt:bytes iterations:varint storedKey:bytes serverKey:bytes
+session    = id:varint user:string database:string application:string client:string flags:u8
+             ageMs:varint transactionMs:varint statement:string statementMs:varint cursors:varint
+flags      = 1 in an explicit transaction | 2 read-only | 4 running a request
+```
+
+- **Names.** A database name is letters, digits, `_`, `-` and `.`, at most 128 characters, not starting with `.`
+  or `-`, compared without regard to case; the host may use it in a path. A user name is 1 to 128 characters,
+  none a control character, compared exactly.
+- **Credentials.** The client derives the SCRAM-SHA-256 credential from the password (a new random salt, 4096
+  iterations or more, `StoredKey` and `ServerKey` of 32 bytes each, as RFC 5802), so the password never travels.
+  Without a credential the user must exist and keeps its own: roles and the administrator flag change alone.
+  `admin.users` never sends keys.
+- **Create** fails with `Error` when a database of the name exists. The server serves the new database once the
+  host created it.
+- **Drop** stops serving the database, ends its sessions (their transactions roll back), then asks the host to
+  close and delete it. An unknown name fails with `CantOpen`.
+- **Remove** ends the user's sessions; its connections stay and can open no session.
+- **Sessions** are a moment's view, read while requests run. `client` is the client's address when the server
+  knows it, null otherwise; `transactionMs` is 0 outside a transaction; `statement` is the SQL text of the
+  running request (null when idle) and `statementMs` how long that request has run; `cursors` the results whose
+  rows the client has not read to the end.
+- **Kill** ends a session, interrupting its running statement ([sessions the server ends](#sessions-the-server-ends)).
+  An unknown id fails with `Error`.
+- **Drain** stops opening sessions; a session ends as soon as nothing of it runs and it holds no transaction or
+  cursor, so running statements, transactions and cursors finish; at the timeout the rest are interrupted and
+  roll back. The response comes when the drain is complete, with the number of sessions interrupted. A host such
+  as ztsqld then closes its databases and exits, so the server may close the connection right after the
+  response, or before it goes out: a client treats the connection closing during a drain as its completion. A
+  second drain waits for the first.
+- **Later:** a backup is a stream operation of this service (`admin.backup`), served on the same lane.
 
 ## Sessions and order
 

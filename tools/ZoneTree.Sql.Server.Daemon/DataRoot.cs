@@ -1,0 +1,93 @@
+namespace ZoneTree.Sql.Server.Daemon;
+
+/// <summary>
+/// The daemon's data root:
+/// <code>
+/// databases/&lt;name&gt;        a database in a directory
+/// databases/&lt;name&gt;.ztdb   a database in one file
+/// _system/               users and their roles (a ZoneTree.Sql database)
+/// temp/                  where single-file databases spill
+/// ztsqld.json            the configuration init writes
+/// </code>
+/// </summary>
+sealed class DataRoot(string path)
+{
+  /// <summary>The extension of a database in one file.</summary>
+  public const string FileExtension = ".ztdb";
+
+  public string Path { get; } = System.IO.Path.GetFullPath(path);
+
+  public string Databases => System.IO.Path.Combine(Path, "databases");
+
+  public string SystemDatabase => System.IO.Path.Combine(Path, "_system");
+
+  public string Temp => System.IO.Path.Combine(Path, "temp");
+
+  public string ConfigFile => System.IO.Path.Combine(Path, "ztsqld.json");
+
+  /// <summary>True once <c>ztsqld init</c> made the root: it has its <c>_system</c> database.</summary>
+  public bool IsInitialized => Directory.Exists(SystemDatabase);
+
+  /// <summary>Where a database of a name lives.</summary>
+  public string PathOf(string name, bool singleFile) =>
+      System.IO.Path.Combine(Databases, singleFile ? name + FileExtension : name);
+
+  /// <summary>True when something on disk already takes the name, in either form, compared without regard to case.</summary>
+  public bool Takes(string name)
+  {
+    if (!Directory.Exists(Databases))
+      return false;
+    foreach (var entry in Directory.EnumerateFileSystemEntries(Databases))
+    {
+      var file = System.IO.Path.GetFileName(entry);
+      if (string.Equals(file, name, StringComparison.OrdinalIgnoreCase)
+          || string.Equals(file, name + FileExtension, StringComparison.OrdinalIgnoreCase))
+      {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// <summary>The databases on disk: every directory, and every <c>.ztdb</c> file, under <c>databases/</c>.</summary>
+  public IEnumerable<(string Name, string Path, bool SingleFile)> Scan()
+  {
+    if (!Directory.Exists(Databases))
+      yield break;
+    foreach (var directory in Directory.EnumerateDirectories(Databases).Order(StringComparer.Ordinal))
+      yield return (System.IO.Path.GetFileName(directory), directory, false);
+    foreach (var file in Directory.EnumerateFiles(Databases, "*" + FileExtension).Order(StringComparer.Ordinal))
+      yield return (System.IO.Path.GetFileNameWithoutExtension(file), file, true);
+  }
+
+  /// <summary>Opens a database, creating it when it does not exist.</summary>
+  public ZoneTreeSqlDatabase Open(string path, bool singleFile)
+  {
+    if (singleFile)
+      Directory.CreateDirectory(Temp);
+    return ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions
+    {
+      DataDirectory = path,
+      SingleFile = singleFile,
+      // A directory database spills into a temp directory of its own; a file's spills stay in the data root too.
+      TempDirectory = singleFile ? Temp : null,
+    });
+  }
+
+  /// <summary>Deletes what statements of single-file databases spilled before a crash; nothing else uses temp/.</summary>
+  public void CleanTemp()
+  {
+    if (!Directory.Exists(Temp))
+      return;
+    foreach (var file in Directory.EnumerateFiles(Temp, "*.spill"))
+    {
+      try
+      {
+        File.Delete(file);
+      }
+      catch (IOException)
+      {
+      }
+    }
+  }
+}

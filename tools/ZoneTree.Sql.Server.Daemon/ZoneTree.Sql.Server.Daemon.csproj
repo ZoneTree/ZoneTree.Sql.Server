@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    ztsqld, the daemon: serves the databases of a data root to users kept in its _system database. It ships as one
+    native executable that needs no .NET installed: dotnet publish -c Release -r linux-x64 (or another runtime).
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFrameworks></TargetFrameworks>
+    <TargetFramework>net11.0</TargetFramework>
+    <AssemblyName>ztsqld</AssemblyName>
+    <RootNamespace>ZoneTree.Sql.Server.Daemon</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <PublishAot>true</PublishAot>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <ServerGarbageCollection>true</ServerGarbageCollection>
+    <UsesZoneTreeSql>true</UsesZoneTreeSql>
+    <UsesPureGateSocket>true</UsesPureGateSocket>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/ZoneTree.Sql.Server/ZoneTree.Sql.Server.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="ZoneTree.Sql.Server.Daemon.Tests" />
+  </ItemGroup>
+
+</Project>

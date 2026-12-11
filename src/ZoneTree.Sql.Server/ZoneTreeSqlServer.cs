@@ -45,33 +45,16 @@ public sealed class ZoneTreeSqlServer : IAsyncDisposable
   public static async ValueTask<ZoneTreeSqlServer> StartAsync(ZoneTreeSqlServerOptions options, CancellationToken cancellationToken = default)
   {
     ArgumentNullException.ThrowIfNull(options);
-    if (options.EndPoints.Count == 0)
-      throw new ArgumentException("The server needs at least one endpoint to listen on.", nameof(options));
-    if (options.Databases.Count == 0)
+    if (options.EndPoints.Count == 0 && options.ListenSockets.Count == 0)
+      throw new ArgumentException("The server needs at least one endpoint or socket to listen on.", nameof(options));
+    // A server whose host creates databases may start with none.
+    if (options.Databases.IsEmpty && options.Administration == null)
       throw new ArgumentException("The server needs at least one database to serve.", nameof(options));
     ArgumentOutOfRangeException.ThrowIfNegative(options.LargeValueBytes, nameof(options.LargeValueBytes));
-    if (options.Users == null && !options.AllowUnauthenticatedNetworkAccess)
-    {
-      foreach (var endpoint in options.EndPoints)
-      {
-        if (endpoint is IPEndPoint ip && !IPAddress.IsLoopback(ip.Address))
-          throw new ArgumentException(
-              $"The server has no users, so anyone who reaches {ip} would have full access. Set Users, listen on loopback or a Unix socket, or set AllowUnauthenticatedNetworkAccess.",
-              nameof(options));
-        if (endpoint is DnsEndPoint)
-          throw new ArgumentException("A server without users listens on an IP address or a Unix socket, not a host name.", nameof(options));
-      }
-    }
-    if (options.TlsCertificate == null && !options.AllowPlaintextNetworkAccess)
-    {
-      foreach (var endpoint in options.EndPoints)
-      {
-        if (endpoint is IPEndPoint ip && !IPAddress.IsLoopback(ip.Address) || endpoint is DnsEndPoint)
-          throw new ArgumentException(
-              $"The server would send statements and rows over {endpoint} unencrypted. Set TlsCertificate, listen on loopback or a Unix socket, or set AllowPlaintextNetworkAccess.",
-              nameof(options));
-      }
-    }
+    foreach (var endpoint in options.EndPoints)
+      CheckExposure(endpoint, options);
+    foreach (var socket in options.ListenSockets)
+      CheckExposure(socket.LocalEndPoint, options);
     var core = new ServerCore(options);
     var fabric = new SocketFabricOptions
     {
@@ -100,6 +83,12 @@ public sealed class ZoneTreeSqlServer : IAsyncDisposable
         listeners.Add(listener);
         await listener.StartAsync(endpoint, handler, cancellationToken).ConfigureAwait(false);
       }
+      foreach (var socket in options.ListenSockets)
+      {
+        var listener = new SocketListener(socket.LocalEndPoint is UnixDomainSocketEndPoint ? fabric : tls);
+        listeners.Add(listener);
+        await listener.StartFromListenerAsync(socket, handler, cancellationToken).ConfigureAwait(false);
+      }
     }
     catch
     {
@@ -108,6 +97,25 @@ public sealed class ZoneTreeSqlServer : IAsyncDisposable
       throw;
     }
     return new ZoneTreeSqlServer(core, listeners);
+  }
+
+  /// <summary>Refuses an endpoint that would expose the server more than the options allow (secure by default).</summary>
+  static void CheckExposure(EndPoint endpoint, ZoneTreeSqlServerOptions options)
+  {
+    var network = endpoint is IPEndPoint ip && !IPAddress.IsLoopback(ip.Address) || endpoint is DnsEndPoint;
+    if (options.Users == null && !options.AllowUnauthenticatedNetworkAccess)
+    {
+      if (endpoint is DnsEndPoint)
+        throw new ArgumentException("A server without users listens on an IP address or a Unix socket, not a host name.", nameof(options));
+      if (network)
+        throw new ArgumentException(
+            $"The server has no users, so anyone who reaches {endpoint} would have full access. Set Users, listen on loopback or a Unix socket, or set AllowUnauthenticatedNetworkAccess.",
+            nameof(options));
+    }
+    if (options.TlsCertificate == null && !options.AllowPlaintextNetworkAccess && network)
+      throw new ArgumentException(
+          $"The server would send statements and rows over {endpoint} unencrypted. Set TlsCertificate, listen on loopback or a Unix socket, or set AllowPlaintextNetworkAccess.",
+          nameof(options));
   }
 
   static SocketFabricOptions WithTls(SocketFabricOptions fabric, X509Certificate2 certificate) => new()
@@ -130,6 +138,21 @@ public sealed class ZoneTreeSqlServer : IAsyncDisposable
         }),
   };
 
+  /// <summary>True once a drain started: the server opens no sessions.</summary>
+  public bool IsDraining => core.IsDraining;
+
+  /// <summary>Completes when a drain has finished, whether <see cref="DrainAsync"/> or an administrator started it.</summary>
+  public Task Drained => core.Drained;
+
+  /// <summary>
+  /// Drains the server: it opens no more sessions; a session ends once nothing of it runs and it holds no
+  /// transaction or cursor, and its next request learns that the server is shutting down. Sessions still busy
+  /// after <paramref name="timeout"/> (null for <see cref="ZoneTreeSqlServerOptions.DrainTimeout"/>) are
+  /// interrupted and roll back. Connections stay open until <see cref="DisposeAsync"/>; nothing new is served on
+  /// them. Returns the sessions that were interrupted. A second call returns the first drain's result.
+  /// </summary>
+  public Task<int> DrainAsync(TimeSpan? timeout = null) => core.DrainAsync(timeout ?? core.Options.DrainTimeout);
+
   /// <summary>
   /// Stops listening and closes every connection; their sessions roll back what they had not committed. The
   /// databases stay open: the host owns them.
@@ -138,6 +161,7 @@ public sealed class ZoneTreeSqlServer : IAsyncDisposable
   {
     if (Interlocked.Exchange(ref disposed, 1) != 0)
       return;
+    core.Close();
     foreach (var listener in listeners)
       await listener.DisposeAsync().ConfigureAwait(false);
     foreach (var connection in core.Connections.Values)
@@ -151,11 +175,33 @@ public sealed class ZoneTreeSqlServer : IAsyncDisposable
 }
 
 /// <summary>What every connection of a server shares.</summary>
-sealed class ServerCore(ZoneTreeSqlServerOptions options)
+sealed class ServerCore
 {
-  long nextSessionId;
+  /// <summary>How often a drain looks for sessions that have finished.</summary>
+  static readonly TimeSpan DrainPoll = TimeSpan.FromMilliseconds(20);
 
-  public ZoneTreeSqlServerOptions Options { get; } = options;
+  readonly TaskCompletionSource drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
+  readonly Lock drainSync = new();
+  long nextSessionId;
+  volatile bool draining;
+  volatile bool closing;
+  Task<int> drain;
+
+  public ServerCore(ZoneTreeSqlServerOptions options)
+  {
+    Options = options;
+    byRole = RolesOf(options);
+    Admin = new ServerAdministration(this);
+  }
+
+  public ZoneTreeSqlServerOptions Options { get; }
+
+  /// <summary>The administration operations.</summary>
+  public ServerAdministration Admin { get; }
+
+  public bool IsDraining => draining;
+
+  public Task Drained => drained.Task;
 
   public ConcurrentDictionary<SocketPeer, ServerConnection> Connections { get; } = new();
 
@@ -180,22 +226,76 @@ sealed class ServerCore(ZoneTreeSqlServerOptions options)
       name = Options.DefaultDatabase;
       if (string.IsNullOrEmpty(name))
       {
-        if (databases.Count == 1)
+        // The only database is the default; databases may come and go meanwhile.
+        string onlyName = null;
+        ZoneTreeSqlDatabase only = null;
+        var count = 0;
+        foreach (var (key, value) in databases)
         {
-          var only = databases.First();
-          databaseName = only.Key;
-          return only.Value;
+          onlyName = key;
+          only = value;
+          if (++count > 1)
+            break;
         }
-        databaseName = null;
-        return null;
+        databaseName = count == 1 ? onlyName : null;
+        return count == 1 ? only : null;
       }
     }
     databaseName = name;
     return databases.TryGetValue(name, out var database) ? database : null;
   }
 
+  /// <summary>
+  /// Ends every session that matches, telling their clients why; returns how many. Each stays known to its
+  /// connection until its client closes it.
+  /// </summary>
+  public async ValueTask<int> EndSessionsAsync(Func<ServerSession, bool> match, string reason)
+  {
+    var ended = 0;
+    foreach (var (id, session) in Sessions)
+    {
+      if (match(session) && Sessions.TryRemove(id, out _))
+      {
+        ++ended;
+        await session.EndAsync(reason).ConfigureAwait(false);
+      }
+    }
+    return ended;
+  }
+
+  public Task<int> DrainAsync(TimeSpan timeout)
+  {
+    lock (drainSync)
+      return drain ??= RunDrainAsync(timeout);
+  }
+
+  async Task<int> RunDrainAsync(TimeSpan timeout)
+  {
+    draining = true;
+    // Sessions end as they become idle: an autocommit statement finishes, a transaction commits or rolls back, a
+    // cursor is read to its end or closed. Polling keeps the sessions' own paths free of drain checks.
+    var deadline = Environment.TickCount64 + (long)Math.Max(0, timeout.TotalMilliseconds);
+    while (!closing)
+    {
+      foreach (var (id, session) in Sessions)
+      {
+        if (session.TryEndIfIdle(ServerSession.ShutdownReason))
+          Sessions.TryRemove(id, out _);
+      }
+      if (Sessions.IsEmpty || Environment.TickCount64 >= deadline)
+        break;
+      await Task.Delay(DrainPoll).ConfigureAwait(false);
+    }
+    var interrupted = await EndSessionsAsync(static _ => true, ServerSession.ShutdownReason).ConfigureAwait(false);
+    drained.TrySetResult();
+    return interrupted;
+  }
+
+  /// <summary>The server is closing: a drain in progress stops waiting.</summary>
+  public void Close() => closing = true;
+
   // The restrictions of each role, made once: sessions share them, and the session's SQL cannot change them.
-  readonly ZoneTreeSqlRestrictions[] byRole = RolesOf(options);
+  readonly ZoneTreeSqlRestrictions[] byRole;
 
   /// <summary>The restrictions of a session with full access: the caps only, or none.</summary>
   public ZoneTreeSqlRestrictions Unrestricted => byRole[0];

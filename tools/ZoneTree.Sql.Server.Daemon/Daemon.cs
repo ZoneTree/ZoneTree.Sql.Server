@@ -1,0 +1,187 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+
+namespace ZoneTree.Sql.Server.Daemon;
+
+/// <summary>
+/// <c>ztsqld run</c>: serves every database of the data root to the users of its <c>_system</c> database until a
+/// stop (SIGTERM or SIGINT) or an administrator's drain, then drains, checkpoints and closes the databases.
+/// </summary>
+static class Daemon
+{
+  /// <summary>Runs until <paramref name="stop"/> or a drain; returns the exit code.</summary>
+  /// <param name="config">The validated settings.</param>
+  /// <param name="environment">Reads environment variables (socket activation).</param>
+  /// <param name="stop">Cancelled to stop: the daemon drains, then exits.</param>
+  /// <param name="started">Called once the server serves, for tests.</param>
+  public static async Task<int> RunAsync(DaemonConfig config, Func<string, string> environment, CancellationToken stop, Action<ZoneTreeSqlServer> started = null)
+  {
+    var root = new DataRoot(config.DataRoot);
+    if (!root.IsInitialized)
+    {
+      Log.Error($"the data root {root.Path} has no _system database: run ztsqld init --data {root.Path} --admin <name> first");
+      return 1;
+    }
+    Log.Info($"starting version={Cli.Version} root={root.Path} config={config.ConfigFile ?? "-"}");
+    X509Certificate2 certificate = null;
+    SystemDatabase system = null;
+    DaemonAdministration administration = null;
+    ZoneTreeSqlServer server = null;
+    var socketFiles = new List<string>();
+    try
+    {
+      certificate = LoadCertificate(config);
+      root.CleanTemp();
+      system = SystemDatabase.Open(root.SystemDatabase);
+      administration = new DaemonAdministration(root, system);
+      var options = new ZoneTreeSqlServerOptions
+      {
+        NodeId = "ztsqld",
+        Users = system,
+        Administration = administration,
+        TlsCertificate = certificate,
+        AllowPlaintextNetworkAccess = config.AllowPlaintextNetworkAccess,
+        MaxConnections = config.MaxConnections,
+        MaxActiveSessionsPerConnection = config.MaxActiveSessionsPerConnection,
+        MaxQueryMemoryLimit = config.MaxQueryMemoryLimit,
+        MaxDegreeOfParallelism = config.MaxDegreeOfParallelism,
+        DrainTimeout = config.DrainTimeout,
+      };
+      OpenDatabases(root, administration, options);
+
+      var activated = Systemd.ListenSockets(environment);
+      if (activated.Count > 0)
+      {
+        foreach (var socket in activated)
+        {
+          if (DaemonConfig.ExposureError(socket.LocalEndPoint, certificate != null, config.AllowPlaintextNetworkAccess) is { } exposed)
+            throw new IOException($"socket activation: {exposed}");
+          options.ListenSockets.Add(socket);
+        }
+        Log.Info($"socket activation sockets={activated.Count}: the listen setting is not used");
+      }
+      else
+      {
+        foreach (var endpoint in config.EndPoints)
+        {
+          if (endpoint is UnixDomainSocketEndPoint unix)
+          {
+            await ClaimSocketFileAsync(unix.ToString()).ConfigureAwait(false);
+            socketFiles.Add(unix.ToString());
+          }
+          options.EndPoints.Add(endpoint);
+        }
+      }
+      server = await ZoneTreeSqlServer.StartAsync(options, stop).ConfigureAwait(false);
+      foreach (var endpoint in server.LocalEndPoints)
+        Log.Info($"listening endpoint={DaemonConfig.Describe(endpoint)}{(endpoint is IPEndPoint && certificate != null ? " tls=on" : "")}");
+      Log.Info($"ready databases={options.Databases.Count} users={system.Count}");
+      Systemd.Notify("READY=1\nSTATUS=Serving");
+      started?.Invoke(server);
+
+      var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+      await using (stop.Register(() => stopped.TrySetResult()))
+      {
+        if (await Task.WhenAny(stopped.Task, server.Drained).ConfigureAwait(false) == stopped.Task)
+        {
+          Systemd.Notify("STOPPING=1\nSTATUS=Draining");
+          Log.Info($"draining timeout={config.DrainTimeout.TotalSeconds:0.###}s sessions={server.SessionCount}");
+          var interrupted = await server.DrainAsync(config.DrainTimeout).ConfigureAwait(false);
+          Log.Info($"drained interrupted={interrupted}");
+        }
+        else
+        {
+          Systemd.Notify("STOPPING=1\nSTATUS=Drained");
+          Log.Info($"drained by an administrator interrupted={await server.DrainAsync().ConfigureAwait(false)}");
+        }
+      }
+      return 0;
+    }
+    catch (Exception e) when (e is ArgumentException or ZoneTreeSqlException or IOException or SocketException or UnauthorizedAccessException
+        or InvalidDataException or CryptographicException)
+    {
+      Log.Error(e.Message);
+      return 1;
+    }
+    finally
+    {
+      if (server != null)
+        await server.DisposeAsync().ConfigureAwait(false);
+      administration?.CloseAll();
+      system?.Dispose();
+      foreach (var file in socketFiles)
+        File.Delete(file);
+      certificate?.Dispose();
+      Log.Info("stopped");
+    }
+  }
+
+  /// <summary>Opens every database under databases/; one that does not open is logged and left out.</summary>
+  static void OpenDatabases(DataRoot root, DaemonAdministration administration, ZoneTreeSqlServerOptions options)
+  {
+    foreach (var (name, path, singleFile) in root.Scan())
+    {
+      ZoneTreeSqlDatabase database;
+      try
+      {
+        database = administration.Open(name, path, singleFile);
+      }
+      catch (Exception e) when (e is ZoneTreeSqlException or IOException or UnauthorizedAccessException)
+      {
+        Log.Error($"cannot open database name={name} path={path}: {e.Message}");
+        continue;
+      }
+      if (!options.Databases.TryAdd(name, database))
+      {
+        // Names are compared without regard to case; the file system may not.
+        Log.Error($"cannot serve database path={path}: another database is named '{name}'");
+        database.Dispose();
+        continue;
+      }
+      Log.Info($"opened database name={name} path={path}");
+    }
+  }
+
+  /// <summary>
+  /// Readies a Unix socket's path: its directory exists, and a socket file left by a server that is gone is
+  /// removed. A server that still answers there, or a file with content, is an error.
+  /// </summary>
+  static async Task ClaimSocketFileAsync(string path)
+  {
+    Directory.CreateDirectory(Path.GetDirectoryName(path));
+    if (!File.Exists(path))
+      return;
+    using (var probe = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified))
+    {
+      try
+      {
+        await probe.ConnectAsync(new UnixDomainSocketEndPoint(path)).ConfigureAwait(false);
+        throw new IOException($"Another server listens on {path}.");
+      }
+      catch (SocketException e) when (e.SocketErrorCode == SocketError.ConnectionRefused && new FileInfo(path).Length == 0)
+      {
+        // Nothing listens: a socket file a server left behind (a socket has no length; a file with content is
+        // not one, and stays).
+      }
+      catch (SocketException e)
+      {
+        throw new IOException($"Cannot listen on {path}: {e.Message}", e);
+      }
+    }
+    File.Delete(path);
+  }
+
+  /// <summary>The TLS certificate the settings name: a PFX file, or PEM certificate and key files; null for none.</summary>
+  static X509Certificate2 LoadCertificate(DaemonConfig config)
+  {
+    if (config.TlsPfx != null)
+      return X509CertificateLoader.LoadPkcs12FromFile(config.TlsPfx, config.TlsPassword);
+    if (config.TlsCertificate == null)
+      return null;
+    using var pem = X509Certificate2.CreateFromPemFile(config.TlsCertificate, config.TlsKey);
+    // A key the TLS stack can use on every platform, as a PFX's is.
+    return X509CertificateLoader.LoadPkcs12(pem.Export(X509ContentType.Pkcs12), null);
+  }
+}

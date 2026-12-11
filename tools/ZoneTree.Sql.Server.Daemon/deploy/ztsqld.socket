@@ -1,0 +1,18 @@
+# Socket activation for ztsqld.service: systemd listens on these and hands them to ztsqld when it starts (at the
+# first connection, or at boot with ztsqld.service enabled too). ztsqld then serves them in place of the listen
+# setting of ztsqld.json; TLS still applies to the TCP ones, and an address other than loopback needs it.
+[Unit]
+Description=ZoneTree.Sql server sockets
+
+[Socket]
+ListenStream=127.0.0.1:9663
+ListenStream=/run/ztsqld/ztsqld.sock
+# Who may connect to the Unix socket; users still authenticate.
+SocketUser=ztsqld
+SocketGroup=ztsqld
+SocketMode=0660
+DirectoryMode=0755
+Service=ztsqld.service
+
+[Install]
+WantedBy=sockets.target

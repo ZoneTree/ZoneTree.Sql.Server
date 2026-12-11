@@ -108,6 +108,43 @@ options.TlsCertificate = certificate;   // TLS on TCP endpoints
 
 Connection string: `Server=db.example.com;Database=shop;User=app;Password=...;Tls=VerifyFull`.
 
+## The daemon: ztsqld
+
+`ztsqld` is one native executable that serves every database of a data root (`databases/<name>` directories and
+`<name>.ztdb` files) to the users of its `_system` database.
+
+```bash
+ztsqld init --data /var/lib/ztsqld --admin admin   # the password from ZTSQLD_ADMIN_PASSWORD, or typed
+ztsqld run --data /var/lib/ztsqld                  # reads the ztsqld.json init wrote
+```
+
+Settings come from `ztsqld.json`, then `ZTSQLD_*` environment variables, then flags (`ztsqld --help`): the data
+root, the endpoints (`"127.0.0.1:9663"`, `"unix:/run/ztsqld/ztsqld.sock"`), TLS (a PFX, or PEM certificate and key),
+connection and session limits, the caps on query memory and parallelism, and the drain timeout. Under systemd it
+reports readiness and takes socket-activated sockets; SIGTERM drains it: no new sessions, running statements and
+transactions finish within the drain timeout, the rest roll back, and the databases are checkpointed and closed.
+Samples of a systemd unit and socket and a Dockerfile are in
+[tools/ZoneTree.Sql.Server.Daemon/deploy](tools/ZoneTree.Sql.Server.Daemon/deploy).
+
+## Administration
+
+An administrator manages a running server through the client:
+
+```csharp
+await using var client = await ZoneTreeSqlClient.ConnectAsync("Unix Socket=/run/ztsqld/ztsqld.sock;User=admin;Password=...");
+await client.Admin.CreateDatabaseAsync("shop");
+await client.Admin.SetUserAsync("app", password, isAdmin: false,
+    new Dictionary<string, ZoneTreeSqlClientRole> { ["shop"] = ZoneTreeSqlClientRole.Write });
+foreach (var s in await client.Admin.ListSessionsAsync())
+    Console.WriteLine($"{s.Id} {s.User} {s.Database} {s.Statement} {s.StatementDuration}");
+await client.Admin.KillSessionAsync(id);
+await client.Admin.DrainAsync(TimeSpan.FromSeconds(30));
+```
+
+The client derives the user's SCRAM credential from the password, so the password never reaches the server. A host
+of the server library gives it `ZoneTreeSqlServerOptions.Administration` (`IZoneTreeSqlServerAdministration`) to
+create and drop databases and keep users; listing and killing sessions and draining are the server's own.
+
 ## Documentation
 
 - [plan.md](docs/plan.md): goals, decisions, features and phases.

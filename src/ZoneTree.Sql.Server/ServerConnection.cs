@@ -15,6 +15,12 @@ sealed class ServerConnection(ServerCore core, SocketPeer peer)
 
   public SocketPeer Peer { get; } = peer;
 
+  /// <summary>The user the connection authenticated as; without users, the name the client gave.</summary>
+  public string User => Peer?.RemoteNodeId;
+
+  /// <summary>The name the client's hello gave.</summary>
+  public string ApplicationName { get; private set; }
+
   public ValueTask<SocketResponse> HandleRequestAsync(SocketRequest request, CancellationToken cancellationToken)
   {
     try
@@ -51,6 +57,10 @@ sealed class ServerConnection(ServerCore core, SocketPeer peer)
               var reader = new WireReader(request.Payload.Span);
               return CloseSessionAsync((long)reader.ReadVarint());
             }
+          default:
+            if (request.Operation.StartsWith(WireProtocol.AdminPrefix, StringComparison.Ordinal))
+              return Core.Admin.HandleAsync(this, request.Operation, request.Payload, cancellationToken);
+            break;
         }
       }
       return ValueTask.FromResult(SocketResponse.Failed(SocketProtocolError.UnsupportedOperation,
@@ -97,6 +107,8 @@ sealed class ServerConnection(ServerCore core, SocketPeer peer)
   {
     var reader = new WireReader(payload);
     var version = reader.ReadCount();
+    if (!reader.End)
+      ApplicationName = reader.ReadString();
     var output = new WireBuffer(128);
     if (version != WireProtocol.Version)
     {
@@ -127,12 +139,12 @@ sealed class ServerConnection(ServerCore core, SocketPeer peer)
     {
       if (Volatile.Read(ref closed) != 0)
         throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Connection, "The connection is closing.");
+      if (Core.IsDraining)
+        throw ShuttingDown();
       if (sessions.Count >= Core.Options.MaxSessionsPerConnection)
         throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Busy,
             $"The connection holds {Core.Options.MaxSessionsPerConnection} sessions, as many as the server allows.");
-      var database = Core.FindDatabase(name, out var databaseName)
-          ?? throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.CantOpen,
-              string.IsNullOrEmpty(name) ? "The server has no default database." : $"The server has no database named '{name}'.");
+      var database = Core.FindDatabase(name, out var databaseName) ?? throw NoDatabase(name);
       // Without users every connection has full access; with them, the user's role decides.
       var restrictions = Core.Unrestricted;
       var users = Core.Options.Users;
@@ -144,14 +156,33 @@ sealed class ServerConnection(ServerCore core, SocketPeer peer)
           throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Perm, $"user '{Peer.RemoteNodeId}' has no access to database '{databaseName}'");
         restrictions = Core.RestrictionsOf(role, user.IsAdmin);
       }
-      var sql = database.OpenSession();
+      ZoneTreeSqlSession sql;
+      try
+      {
+        sql = database.OpenSession();
+      }
+      catch (ObjectDisposedException)
+      {
+        // Dropped meanwhile.
+        throw NoDatabase(name);
+      }
       sql.Restrictions = restrictions;
       var readOnly = (flags & SessionOpenFlags.ReadOnly) != 0;
       if (readOnly)
         sql.ReadOnly = true;
-      var session = new ServerSession(Core.NextSessionId(), this, sql, readOnly);
+      var session = new ServerSession(Core.NextSessionId(), this, sql, readOnly, databaseName);
       sessions[session.Id] = session;
       Core.Sessions[session.Id] = session;
+      // A drain or a drop that started meanwhile may have looked for the database's sessions before this one
+      // was there: once registered, the session checks again, and either they find it or it sees them.
+      var dropped = !Core.Options.Databases.TryGetValue(databaseName, out var current) || !ReferenceEquals(current, database);
+      if (dropped || Core.IsDraining)
+      {
+        sessions.TryRemove(session.Id, out _);
+        Core.Sessions.TryRemove(session.Id, out _);
+        await session.CloseAsync().ConfigureAwait(false);
+        throw dropped ? NoDatabase(name) : ShuttingDown();
+      }
       output.WriteByte((byte)WireStatus.Ok);
       output.WriteVarint((ulong)session.Id);
     }
@@ -164,6 +195,12 @@ sealed class ServerConnection(ServerCore core, SocketPeer peer)
     return SocketResponse.Success(SqlWireCodec.Instance, output);
   }
 
+  static ZoneTreeSqlException NoDatabase(string name) => new(ZoneTreeSqlErrorCode.CantOpen,
+      string.IsNullOrEmpty(name) ? "The server has no default database." : $"The server has no database named '{name}'.");
+
+  static ZoneTreeSqlException ShuttingDown() => new(ZoneTreeSqlErrorCode.Connection, "The server is shutting down: it opens no sessions.");
+
+  // A session the server ended stays here until its client closes it, so its requests learn why it ended.
   async ValueTask<SocketResponse> CloseSessionAsync(long id)
   {
     if (sessions.TryRemove(id, out var session))

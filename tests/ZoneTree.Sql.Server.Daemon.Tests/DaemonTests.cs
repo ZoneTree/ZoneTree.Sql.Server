@@ -1,0 +1,318 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using ZoneTree.Sql.Client;
+
+namespace ZoneTree.Sql.Server.Daemon.Tests;
+
+/// <summary>
+/// ztsqld end to end: init, then run on a Unix socket, in this process and as a process of its own that SIGTERM
+/// drains; and its systemd readiness datagrams.
+/// </summary>
+public sealed partial class DaemonTests
+{
+  const string Admin = "root";
+  const string AdminPassword = "root-secret";
+
+  DirectoryInfo directory;
+  string root;
+  string socket;
+
+  [SetUp]
+  public void Create()
+  {
+    // Short: a Unix socket path holds at most 107 bytes.
+    directory = Directory.CreateTempSubdirectory("ztd-");
+    root = Path.Combine(directory.FullName, "data");
+    socket = Path.Combine(directory.FullName, "d.sock");
+  }
+
+  [TearDown]
+  public void Delete() => directory.Delete(recursive: true);
+
+  static Func<string, string> Environment(params (string Name, string Value)[] variables) =>
+      name => variables.FirstOrDefault(v => v.Name == name).Value;
+
+  Task<int> Init() => Cli.RunAsync(["init", "--data", root, "--admin", Admin], Environment(("ZTSQLD_ADMIN_PASSWORD", AdminPassword)), default);
+
+  /// <summary>Runs the daemon in this process with the configuration init wrote, on the test's Unix socket.</summary>
+  async Task<Task<int>> Start(CancellationToken stop)
+  {
+    var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var run = Cli.RunAsync(["run", "--config", Path.Combine(root, "ztsqld.json"), "--listen", "unix:" + socket], Environment(), stop, _ => started.TrySetResult());
+    if (await Task.WhenAny(run, started.Task) == run)
+      Assert.Fail($"ztsqld exited with {await run} before it served.");
+    return run;
+  }
+
+  ValueTask<ZoneTreeSqlClient> Connect(string user, string password) =>
+      ZoneTreeSqlClient.ConnectAsync(new ZoneTreeSqlClientOptions { UnixSocket = socket, User = user, Password = password });
+
+  [Test]
+  public async Task InitMakesTheDataRootOnce()
+  {
+    Assert.That(await Init(), Is.Zero);
+    Assert.That(Directory.Exists(Path.Combine(root, "_system")), Is.True);
+    Assert.That(Directory.Exists(Path.Combine(root, "databases")), Is.True);
+    var config = DaemonConfig.Load(new Dictionary<string, List<string>> { ["data"] = [root] }, Environment());
+    Assert.That(config.ConfigFile, Is.EqualTo(Path.Combine(root, "ztsqld.json")), "init wrote the data root's configuration.");
+    Assert.That(config.DataRoot, Is.EqualTo(root));
+    Assert.That(await Init(), Is.EqualTo(1), "A data root is initialized once.");
+    var noAdmin = await Cli.RunAsync(["init", "--data", Path.Combine(directory.FullName, "other")], Environment(), default);
+    Assert.That(noAdmin, Is.EqualTo(2));
+  }
+
+  [Test]
+  public async Task RunWithoutInitFails()
+  {
+    var exit = await Cli.RunAsync(["run", "--data", root, "--listen", "unix:" + socket], Environment(), default);
+    Assert.That(exit, Is.EqualTo(1));
+    Assert.That(File.Exists(socket), Is.False);
+  }
+
+  [Test]
+  public async Task TheAdministratorManagesARunningDaemonAndItKeepsWhatWasMade()
+  {
+    Assert.That(await Init(), Is.Zero);
+    using (var stop = new CancellationTokenSource())
+    {
+      var run = await Start(stop.Token);
+      await using (var admin = await Connect(Admin, AdminPassword))
+      {
+        Assert.That(await admin.Admin.ListDatabasesAsync(), Is.Empty);
+        await admin.Admin.CreateDatabaseAsync("shop");
+        await admin.Admin.CreateDatabaseAsync("files", singleFile: true);
+        Assert.That(Directory.Exists(Path.Combine(root, "databases", "shop")), Is.True);
+        Assert.That(File.Exists(Path.Combine(root, "databases", "files.ztdb")), Is.True);
+        await admin.Admin.SetUserAsync("ada", "ada-secret", isAdmin: false, new Dictionary<string, ZoneTreeSqlClientRole>
+        {
+          ["shop"] = ZoneTreeSqlClientRole.Write,
+          ["files"] = ZoneTreeSqlClientRole.Read,
+        });
+
+        await using (var ada = await Connect("ada", "ada-secret"))
+        await using (var session = await ada.OpenSessionAsync("shop"))
+        {
+          await session.ExecuteAsync("CREATE TABLE products (name TEXT)");
+          await session.ExecuteAsync("INSERT INTO products VALUES ('Keyboard')");
+        }
+
+        // The server keeps an administrator.
+        var last = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await admin.Admin.RemoveUserAsync(Admin));
+        Assert.That(last.Message, Does.Contain("at least one administrator"));
+        last = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await admin.Admin.SetUserAsync(Admin, null, isAdmin: false, null));
+        Assert.That(last.Message, Does.Contain("at least one administrator"));
+        var taken = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await admin.Admin.CreateDatabaseAsync("x.ztdb"));
+        Assert.That(taken.Message, Does.Contain(".ztdb"));
+      }
+      stop.Cancel();
+      Assert.That(await run, Is.Zero);
+      Assert.That(File.Exists(socket), Is.False, "The daemon removed its socket.");
+    }
+
+    // Started again, it serves what it made, to the users it made.
+    using (var stop = new CancellationTokenSource())
+    {
+      var run = await Start(stop.Token);
+      await using var admin = await Connect(Admin, AdminPassword);
+      Assert.That((await admin.Admin.ListDatabasesAsync()).Select(d => d.Name), Is.EqualTo(new[] { "files", "shop" }));
+      await using (var ada = await Connect("ada", "ada-secret"))
+      await using (var session = await ada.OpenSessionAsync("shop"))
+        Assert.That(await session.ExecuteScalarAsync("SELECT name FROM products"), Is.EqualTo("Keyboard"));
+
+      await admin.Admin.DropDatabaseAsync("files");
+      Assert.That(File.Exists(Path.Combine(root, "databases", "files.ztdb")), Is.False);
+      var ada2 = (await admin.Admin.ListUsersAsync()).Single(u => u.Name == "ada");
+      Assert.That(ada2.Roles.Keys, Is.EqualTo(new[] { "shop" }), "A dropped database's roles go with it.");
+
+      // An administrator's drain stops the daemon.
+      await admin.Admin.DrainAsync(TimeSpan.FromSeconds(5));
+      Assert.That(await run.WaitAsync(TimeSpan.FromSeconds(30)), Is.Zero);
+    }
+  }
+
+  [Test]
+  public async Task SigtermDrainsADaemonProcess()
+  {
+    if (OperatingSystem.IsWindows())
+      Assert.Ignore("SIGTERM is a POSIX signal.");
+    Assert.That(await Init(), Is.Zero);
+    var daemon = Path.Combine(AppContext.BaseDirectory, "ztsqld.dll");
+    var start = new ProcessStartInfo(System.Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
+    {
+      RedirectStandardOutput = true,
+      RedirectStandardError = true,
+      UseShellExecute = false,
+    };
+    foreach (var arg in new[] { daemon, "run", "--data", root, "--listen", "unix:" + socket, "--drain-timeout", "1" })
+      start.ArgumentList.Add(arg);
+    using var process = Process.Start(start);
+    var output = new StringBuilder();
+    var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    process.OutputDataReceived += (_, e) =>
+    {
+      if (e.Data == null)
+        return;
+      lock (output)
+        output.AppendLine(e.Data);
+      if (e.Data.Contains(" ready ", StringComparison.Ordinal))
+        ready.TrySetResult();
+    };
+    process.ErrorDataReceived += (_, e) =>
+    {
+      if (e.Data != null)
+      {
+        lock (output)
+          output.AppendLine(e.Data);
+      }
+    };
+    process.BeginOutputReadLine();
+    process.BeginErrorReadLine();
+    try
+    {
+      await ready.Task.WaitAsync(TimeSpan.FromSeconds(30));
+      await using (var admin = await Connect(Admin, AdminPassword))
+      {
+        await admin.Admin.CreateDatabaseAsync("shop");
+        await using var committed = await admin.OpenSessionAsync("shop");
+        await committed.ExecuteAsync("CREATE TABLE t (n INTEGER)");
+        await committed.ExecuteAsync("INSERT INTO t VALUES (1)");
+        // A transaction the drain waits for, then rolls back.
+        await using var open = await admin.OpenSessionAsync("shop");
+        await open.BeginTransactionAsync();
+        await open.ExecuteAsync("INSERT INTO t VALUES (2)");
+
+        Assert.That(Kill(process.Id, SigTerm), Is.Zero);
+        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
+      }
+      Assert.That(process.ExitCode, Is.Zero, output.ToString());
+      var log = output.ToString();
+      Assert.That(log, Does.Contain("draining"));
+      Assert.That(log, Does.Contain("drained interrupted=1"));
+      Assert.That(log, Does.Contain("closed database name=shop"));
+      Assert.That(log, Does.Contain("stopped"));
+      Assert.That(File.Exists(socket), Is.False);
+
+      // Closed cleanly: the committed row is there, the rolled back one is not.
+      using var database = ZoneTreeSqlDatabase.Open(Path.Combine(root, "databases", "shop"));
+      using var session = database.OpenSession();
+      Assert.That(session.ExecuteScalar("SELECT count(*) FROM t WHERE n = 1"), Is.EqualTo(1L));
+      Assert.That(session.ExecuteScalar("SELECT count(*) FROM t WHERE n = 2"), Is.Zero);
+    }
+    finally
+    {
+      if (!process.HasExited)
+        process.Kill();
+    }
+  }
+
+  [TestCase(false)]
+  [TestCase(true)]
+  public async Task TlsComesFromPemOrPfxFiles(bool pfx)
+  {
+    Assert.That(await Init(), Is.Zero);
+    using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+    var request = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256);
+    var names = new SubjectAlternativeNameBuilder();
+    names.AddDnsName("localhost");
+    names.AddIpAddress(IPAddress.Loopback);
+    request.CertificateExtensions.Add(names.Build());
+    request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension([new Oid("1.3.6.1.5.5.7.3.1")], false));
+    using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(1));
+    string[] tls;
+    if (pfx)
+    {
+      var file = Path.Combine(directory.FullName, "server.pfx");
+      File.WriteAllBytes(file, certificate.Export(X509ContentType.Pfx, "pfx-secret"));
+      tls = ["--tls-pfx", file, "--tls-password", "pfx-secret"];
+    }
+    else
+    {
+      var certificateFile = Path.Combine(directory.FullName, "server.crt");
+      var keyFile = Path.Combine(directory.FullName, "server.key");
+      File.WriteAllText(certificateFile, certificate.ExportCertificatePem());
+      File.WriteAllText(keyFile, key.ExportPkcs8PrivateKeyPem());
+      tls = ["--tls-certificate", certificateFile, "--tls-key", keyFile];
+    }
+
+    using var stop = new CancellationTokenSource();
+    var started = new TaskCompletionSource<ZoneTreeSqlServer>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var run = Cli.RunAsync(["run", "--data", root, "--listen", "127.0.0.1:0", .. tls], Environment(), stop.Token, s => started.TrySetResult(s));
+    if (await Task.WhenAny(run, started.Task) == run)
+      Assert.Fail($"ztsqld exited with {await run} before it served.");
+    var port = ((IPEndPoint)(await started.Task).LocalEndPoints[0]).Port;
+    using var trusted = X509CertificateLoader.LoadCertificate(certificate.Export(X509ContentType.Cert));
+    await using (var client = await ZoneTreeSqlClient.ConnectAsync(new ZoneTreeSqlClientOptions
+    {
+      Host = "127.0.0.1",
+      Port = port,
+      User = Admin,
+      Password = AdminPassword,
+      Tls = ZoneTreeSqlTlsMode.VerifyFull,
+      TlsRootCertificate = trusted,
+    }))
+    {
+      Assert.That(await client.Admin.ListDatabasesAsync(), Is.Empty, "A verified TLS connection.");
+    }
+    stop.Cancel();
+    Assert.That(await run, Is.Zero);
+  }
+
+  [Test]
+  public async Task AWrongTlsPasswordStopsTheStart()
+  {
+    Assert.That(await Init(), Is.Zero);
+    var file = Path.Combine(directory.FullName, "server.pfx");
+    using (var key = ECDsa.Create(ECCurve.NamedCurves.nistP256))
+    {
+      using var certificate = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256)
+          .CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(1));
+      File.WriteAllBytes(file, certificate.Export(X509ContentType.Pfx, "right"));
+    }
+    var exit = await Cli.RunAsync(["run", "--data", root, "--listen", "unix:" + socket, "--tls-pfx", file, "--tls-password", "wrong"], Environment(), default);
+    Assert.That(exit, Is.EqualTo(1));
+  }
+
+  const int SigTerm = 15;
+
+  [LibraryImport("libc", EntryPoint = "kill", SetLastError = true)]
+  private static partial int Kill(int pid, int signal);
+
+  [Test]
+  public void ReadinessGoesToTheNotifySocket()
+  {
+    if (OperatingSystem.IsWindows())
+      Assert.Ignore("systemd is Linux's.");
+    var path = Path.Combine(directory.FullName, "n.sock");
+    using (var listener = new Socket(AddressFamily.Unix, SocketType.Dgram, ProtocolType.Unspecified))
+    {
+      listener.Bind(new UnixDomainSocketEndPoint(path));
+      Assert.That(Systemd.Notify(path, "READY=1\nSTATUS=Serving"), Is.True);
+      Assert.That(Receive(listener), Is.EqualTo("READY=1\nSTATUS=Serving"));
+    }
+    if (OperatingSystem.IsLinux())
+    {
+      // The abstract namespace: '@' in NOTIFY_SOCKET stands for the leading NUL.
+      var name = "ztd-" + Guid.NewGuid().ToString("N");
+      using var listener = new Socket(AddressFamily.Unix, SocketType.Dgram, ProtocolType.Unspecified);
+      listener.Bind(new UnixDomainSocketEndPoint("\0" + name));
+      Assert.That(Systemd.Notify("@" + name, "STOPPING=1"), Is.True);
+      Assert.That(Receive(listener), Is.EqualTo("STOPPING=1"));
+    }
+    Assert.That(Systemd.Notify(null, "READY=1"), Is.False, "Outside systemd it does nothing.");
+    Assert.That(Systemd.ListenSockets(Environment()), Is.Empty);
+    Assert.That(Systemd.ListenSockets(Environment(("LISTEN_FDS", "1"), ("LISTEN_PID", "1"))), Is.Empty, "Sockets passed to another process are not ours.");
+  }
+
+  static string Receive(Socket socket)
+  {
+    socket.ReceiveTimeout = 5000;
+    var buffer = new byte[256];
+    var count = socket.Receive(buffer);
+    return Encoding.UTF8.GetString(buffer, 0, count);
+  }
+}

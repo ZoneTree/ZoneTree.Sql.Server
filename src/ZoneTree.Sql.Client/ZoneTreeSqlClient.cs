@@ -25,6 +25,7 @@ public sealed class ZoneTreeSqlClient : IAsyncDisposable
   {
     Options = options;
     this.socket = socket;
+    Admin = new ZoneTreeSqlClientAdmin(this);
   }
 
   /// <summary>The options the client connected with.</summary>
@@ -38,6 +39,9 @@ public sealed class ZoneTreeSqlClient : IAsyncDisposable
 
   /// <summary>The protocol version the client and the server speak.</summary>
   public int ProtocolVersion { get; private set; }
+
+  /// <summary>The server's administration: databases, users, sessions and drain, for an administrator.</summary>
+  public ZoneTreeSqlClientAdmin Admin { get; }
 
   /// <summary>Connects to a server, described by a connection string (see <see cref="ZoneTreeSqlClientOptions.Parse"/>).</summary>
   public static ValueTask<ZoneTreeSqlClient> ConnectAsync(string connectionString, CancellationToken cancellationToken = default) =>

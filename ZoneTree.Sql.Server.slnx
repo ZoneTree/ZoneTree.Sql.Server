@@ -1,6 +1,8 @@
 <Solution>
   <Project Path="src/ZoneTree.Sql.Server/ZoneTree.Sql.Server.csproj" />
   <Project Path="src/ZoneTree.Sql.Client/ZoneTree.Sql.Client.csproj" />
+  <Project Path="tools/ZoneTree.Sql.Server.Daemon/ZoneTree.Sql.Server.Daemon.csproj" />
   <Project Path="tests/ZoneTree.Sql.Server.Tests/ZoneTree.Sql.Server.Tests.csproj" />
+  <Project Path="tests/ZoneTree.Sql.Server.Daemon.Tests/ZoneTree.Sql.Server.Daemon.Tests.csproj" />
   <Project Path="benchmarks/ZoneTree.Sql.Server.Benchmarks/ZoneTree.Sql.Server.Benchmarks.csproj" />
 </Solution>

@@ -34,7 +34,8 @@ public sealed class ZoneTreeSqlClientSession : IAsyncDisposable
 
   internal SocketPeer Peer { get; }
 
-  internal long Id { get; }
+  /// <summary>The session's id on the server, unique across it, as the administrator's session list shows it.</summary>
+  public long Id { get; }
 
   /// <summary>The request buffer, reused request after request.</summary>
   internal WireBuffer Request { get; } = new(1024);
