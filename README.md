@@ -161,13 +161,14 @@ await client.Admin.SetCertificateUserAsync("reports", isAdmin: false,      // lo
 foreach (var s in await client.Admin.ListSessionsAsync())
     Console.WriteLine($"{s.Id} {s.User} {s.Database} {s.Statement} {s.StatementDuration}");
 await client.Admin.KillSessionAsync(id);
+var backup = await client.Admin.BackupDatabaseAsync("shop");             // online; ztsqld: <dataRoot>/backups/
 await client.Admin.DrainAsync(TimeSpan.FromSeconds(30));
 ```
 
 The client derives the user's SCRAM credential from the password, so the password never reaches the server. A
 certificate-only user has no credential; a server that binds no users to certificates refuses to make one. A host
 of the server library gives it `ZoneTreeSqlServerOptions.Administration` (`IZoneTreeSqlServerAdministration`) to
-create and drop databases and keep users; listing and killing sessions and draining are the server's own.
+create, drop and back up databases and keep users; listing and killing sessions and draining are the server's own.
 
 ## Observability
 

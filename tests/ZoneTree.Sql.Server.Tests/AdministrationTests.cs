@@ -362,6 +362,77 @@ public sealed class AdministrationTests
   }
 
   [Test]
+  public async Task ABackupRunsBesideOtherOperationsAndKeepsItsDatabase()
+  {
+    await using var admin = await ConnectAdmin();
+    var refused = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await admin.Admin.BackupDatabaseAsync("main"));
+    Assert.That(refused.Message, Does.Contain("keeps no backups"));
+
+    var release = new TaskCompletionSource();
+    host.Backup = async (database, token) =>
+    {
+      Assert.That(database, Is.SameAs(main));
+      await release.Task.WaitAsync(token);
+      return "/backups/nightly.ztdb";
+    };
+    // By the name the database is served by.
+    var running = admin.Admin.BackupDatabaseAsync("MAIN", "nightly", singleFile: true).AsTask();
+    await Until(() => Task.FromResult(!host.Backups.IsEmpty), "the backup starts");
+    Assert.That(host.Backups.Single(), Is.EqualTo(("main", "nightly", (bool?)true)));
+
+    // Other operations go on meanwhile, and the database is not dropped under the backup.
+    await using var other = await ConnectAdmin();
+    await other.Admin.CreateDatabaseAsync("shop");
+    var busy = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await other.Admin.DropDatabaseAsync("main"));
+    Assert.That(busy.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Busy));
+    Assert.That(running.IsCompleted, Is.False);
+    release.SetResult();
+    Assert.That(await running, Is.EqualTo("/backups/nightly.ztdb"));
+
+    var missing = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await admin.Admin.BackupDatabaseAsync("nowhere"));
+    Assert.That(missing.Code, Is.EqualTo(ZoneTreeSqlErrorCode.CantOpen));
+    var badName = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await admin.Admin.BackupDatabaseAsync("main", "../escape"));
+    Assert.That(badName.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Error));
+    Assert.That(host.Backups, Has.Count.EqualTo(1), "Refused before the host is asked.");
+    // The backup is over: the database can go.
+    await other.Admin.DropDatabaseAsync("main");
+  }
+
+  [Test]
+  public async Task CancellingABackupStopsItOnTheServer()
+  {
+    var stopped = new TaskCompletionSource();
+    host.Backup = async (_, token) =>
+    {
+      try
+      {
+        await Task.Delay(Timeout.Infinite, token);
+      }
+      finally
+      {
+        stopped.TrySetResult();
+      }
+      return null;
+    };
+    await using var admin = await ConnectAdmin();
+    using (var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(200)))
+      Assert.CatchAsync(async () => await admin.Admin.BackupDatabaseAsync("main", cancellationToken: cancel.Token));
+    await stopped.Task.WaitAsync(TimeSpan.FromSeconds(10));
+    await Until(async () =>
+    {
+      try
+      {
+        await admin.Admin.DropDatabaseAsync("main");
+        return true;
+      }
+      catch (ZoneTreeSqlException e) when (e.Code == ZoneTreeSqlErrorCode.Busy)
+      {
+        return false;
+      }
+    }, "the backup lets go of its database");
+  }
+
+  [Test]
   public async Task RemovingAUserEndsItsSessions()
   {
     await using var admin = await ConnectAdmin();
@@ -478,6 +549,20 @@ public sealed class AdministrationTests
 
     public ValueTask<bool> RemoveUserAsync(string name, CancellationToken cancellationToken) =>
         ValueTask.FromResult(Users.TryRemove(name, out _));
+
+    /// <summary>What a backup does; none refuses backups, as a host that keeps none does.</summary>
+    public Func<ZoneTreeSqlDatabase, CancellationToken, Task<string>> Backup { get; set; }
+
+    public ConcurrentQueue<(string Name, string Backup, bool? SingleFile)> Backups { get; } = new();
+
+    public async ValueTask<string> BackupDatabaseAsync(string name, ZoneTreeSqlDatabase database, string backup, bool? singleFile,
+        CancellationToken cancellationToken)
+    {
+      if (Backup == null)
+        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, "The server's host keeps no backups.");
+      Backups.Enqueue((name, backup, singleFile));
+      return await Backup(database, cancellationToken);
+    }
 
     public ValueTask<ZoneTreeSqlServerUser> FindAsync(string name, CancellationToken cancellationToken) =>
         ValueTask.FromResult(name != null && Users.TryGetValue(name, out var user) ? user : null);

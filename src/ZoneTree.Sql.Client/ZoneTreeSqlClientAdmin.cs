@@ -52,6 +52,27 @@ public sealed class ZoneTreeSqlClientAdmin
   }
 
   /// <summary>
+  /// Backs a database up while the server goes on serving it: the copy holds the database at one commit, and
+  /// opens as any database. The server's host places it (ztsqld under its data root's <c>backups/</c>); returns
+  /// where it is. Cancelling stops the backup, which then leaves nothing behind.
+  /// </summary>
+  /// <param name="database">The database to back up.</param>
+  /// <param name="backup">The backup's name, with the rules of a database name; null for one the host makes.</param>
+  /// <param name="singleFile">True for one file, false for a directory, null for the database's own layout.</param>
+  /// <param name="cancellationToken">Stops the backup.</param>
+  public async ValueTask<string> BackupDatabaseAsync(string database, string backup = null, bool? singleFile = null,
+      CancellationToken cancellationToken = default)
+  {
+    ArgumentException.ThrowIfNullOrEmpty(database);
+    var request = new WireBuffer(64);
+    request.WriteString(database);
+    request.WriteString(backup);
+    request.WriteVarint((ulong)(singleFile switch { true => BackupFlags.SingleFile, false => BackupFlags.Directory, null => BackupFlags.None }));
+    var result = await RequestAsync(WireProtocol.Backup, request, cancellationToken).ConfigureAwait(false);
+    return Read(result.Span, static (ref WireReader reader) => reader.ReadString());
+  }
+
+  /// <summary>
   /// Adds a user, or replaces the user of the same name. The client derives the SCRAM-SHA-256 credential (salt,
   /// StoredKey and ServerKey) from the password, so the password never travels; with a null password the user keeps
   /// the credential it has, or its lack of one (<see cref="SetCertificateUserAsync"/>), and only its roles and

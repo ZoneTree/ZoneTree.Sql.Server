@@ -248,6 +248,7 @@ the server's own. Responses start with the status byte; the fields below follow 
 | `admin.databases` | nothing | `count:varint (name:string sessions:varint)*`, by name |
 | `admin.database.create` | `name:string flags:varint` (`1` one file instead of a directory) | nothing |
 | `admin.database.drop` | `name:string` | nothing |
+| `admin.database.backup` | `name:string backup:string flags:varint` (`1` one file, `2` a directory, `0` the database's layout) | `location:string` |
 | `admin.users` | nothing | `count:varint user*`, by name |
 | `admin.user.set` | `name:string flags:varint [credential] roleCount:varint role*` | nothing |
 | `admin.user.remove` | `name:string` | nothing |
@@ -279,11 +280,17 @@ flags      = 1 in an explicit transaction | 2 read-only | 4 running a request
 - **Create** fails with `Error` when a database of the name exists. The server serves the new database once the
   host created it.
 - **Drop** stops serving the database, ends its sessions (their transactions roll back), then asks the host to
-  close and delete it. An unknown name fails with `CantOpen`.
+  close and delete it. An unknown name fails with `CantOpen`; a database with a backup running fails with `Busy`.
+- **Backup** copies a database while the server goes on serving it (ZoneTree.Sql's online backup): the copy holds
+  the database at one commit and opens as any database. The host places it, by `backup`, a name with a
+  database name's rules, or by a name of its own when `backup` is null, and answers where it is (ztsqld:
+  `backups/` under its data root). Other administration operations run meanwhile. Cancelling the request, or the
+  connection closing, stops the backup, which then leaves nothing behind. A host that keeps no backups refuses
+  with `Error`.
 - **Remove** ends the user's sessions; its connections stay and can open no session.
 - **Sessions** are a moment's view, read while requests run. `client` is the client's address, `host:port` over
-  TCP, and null over a Unix socket, where a connecting socket has none; `transactionMs` is 0 outside a transaction; `statement` is the SQL text of the
-  running request (null when idle) and `statementMs` how long that request has run; `cursors` the results whose
+  TCP, and null over a Unix socket, where a connecting socket has none; `transactionMs` is 0 outside a
+  transaction; `statement` is the SQL text of the running request (null when idle) and `statementMs` how long that request has run; `cursors` the results whose
   rows the client has not read to the end.
 - **Kill** ends a session, interrupting its running statement ([sessions the server ends](#sessions-the-server-ends)).
   An unknown id fails with `Error`.

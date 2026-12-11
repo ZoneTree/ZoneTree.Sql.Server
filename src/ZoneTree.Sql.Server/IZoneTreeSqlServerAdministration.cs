@@ -42,4 +42,23 @@ public interface IZoneTreeSqlServerAdministration
   /// connections stay, and can open no session.
   /// </summary>
   ValueTask<bool> RemoveUserAsync(string name, CancellationToken cancellationToken);
+
+  /// <summary>
+  /// Backs a database up while the server goes on serving it (<see cref="ZoneTreeSqlDatabase.BackupAsync"/>), into
+  /// a backup the host places, as it places databases; returns where the backup is, for the administrator. The
+  /// server does not drop the database meanwhile, and runs other administration operations alongside. A host
+  /// that keeps no backups refuses them, as this default does.
+  /// </summary>
+  /// <param name="name">The name the server serves the database by.</param>
+  /// <param name="database">The database, which the host opened.</param>
+  /// <param name="backup">
+  /// The backup's name, which the administrator gave, with the rules of a database name; null for one the host
+  /// makes.
+  /// </param>
+  /// <param name="singleFile">True for one file, false for a directory, null for the database's own layout.</param>
+  /// <param name="cancellationToken">
+  /// Cancelled when the administrator's connection closes, or the server stops: the backup then leaves nothing.
+  /// </param>
+  ValueTask<string> BackupDatabaseAsync(string name, ZoneTreeSqlDatabase database, string backup, bool? singleFile, CancellationToken cancellationToken) =>
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, "The server's host keeps no backups.");
 }

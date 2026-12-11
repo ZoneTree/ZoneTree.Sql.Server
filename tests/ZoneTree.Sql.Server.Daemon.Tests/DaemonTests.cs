@@ -129,6 +129,20 @@ public sealed partial class DaemonTests
       var ada2 = (await admin.Admin.ListUsersAsync()).Single(u => u.Name == "ada");
       Assert.That(ada2.Roles.Keys, Is.EqualTo(new[] { "shop" }), "A dropped database's roles go with it.");
 
+      // A backup of a database the daemon serves opens as a database, under the data root.
+      var backup = await admin.Admin.BackupDatabaseAsync("shop", "shop-copy");
+      Assert.That(backup, Is.EqualTo(Path.Combine(root, "backups", "shop-copy")));
+      var named = await admin.Admin.BackupDatabaseAsync("shop", singleFile: true);
+      Assert.That(Path.GetFileName(named), Does.Match(@"^shop-\d{8}-\d{6}\.ztdb$"));
+      var exists = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await admin.Admin.BackupDatabaseAsync("shop", "shop-copy"));
+      Assert.That(exists.Message, Does.Contain("exists already"));
+      using (var copy = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { DataDirectory = backup }))
+      using (var check = copy.OpenSession())
+        Assert.That(check.ExecuteScalar("SELECT name FROM products"), Is.EqualTo("Keyboard"));
+      using (var copy = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { DataDirectory = named, SingleFile = true }))
+      using (var check = copy.OpenSession())
+        Assert.That(check.ExecuteScalar("SELECT count(*) FROM products"), Is.EqualTo(1L));
+
       // An administrator's drain stops the daemon.
       await admin.Admin.DrainAsync(TimeSpan.FromSeconds(5));
       Assert.That(await run.WaitAsync(TimeSpan.FromSeconds(30)), Is.Zero);

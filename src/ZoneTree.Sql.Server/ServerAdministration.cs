@@ -17,6 +17,11 @@ sealed class ServerAdministration(ServerCore core)
   // The operations that change databases or users run one at a time.
   readonly SemaphoreSlim changes = new(1, 1);
 
+  // The backups running, per database: a backup runs for as long as its database's size takes, beside the other
+  // operations, and the database is not dropped meanwhile. Counted under backupsSync, and begun under changes.
+  readonly Dictionary<ZoneTreeSqlDatabase, int> backups = new(ReferenceEqualityComparer.Instance);
+  readonly Lock backupsSync = new();
+
   public async ValueTask<SocketResponse> HandleAsync(ServerConnection connection, string operation, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken)
   {
     var output = new WireBuffer(256);
@@ -52,6 +57,9 @@ sealed class ServerAdministration(ServerCore core)
           break;
         case WireProtocol.Drain:
           output.WriteVarint((ulong)await DrainAsync(payload).ConfigureAwait(false));
+          break;
+        case WireProtocol.Backup:
+          output.WriteString(await BackupAsync(payload, cancellationToken).ConfigureAwait(false));
           break;
         default:
           return SocketResponse.Failed(SocketProtocolError.UnsupportedOperation, $"Unknown operation {WireProtocol.ControlService}.{operation}.");
@@ -128,6 +136,14 @@ sealed class ServerAdministration(ServerCore core)
     {
       // By the name it is served by, which may differ in case from the request's.
       var (served, database) = core.Options.Databases.FirstOrDefault(d => StringComparer.OrdinalIgnoreCase.Equals(d.Key, name));
+      if (database != null)
+      {
+        lock (backupsSync)
+        {
+          if (backups.ContainsKey(database))
+            throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Busy, $"A backup of the database '{served}' is running: drop it once the backup is done.");
+        }
+      }
       if (database == null || !core.Options.Databases.TryRemove(served, out _))
         throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.CantOpen, $"The server has no database named '{name}'.");
       // No session opens on it from now on (an opening one checks again once registered); those open end, and
@@ -138,6 +154,54 @@ sealed class ServerAdministration(ServerCore core)
     finally
     {
       changes.Release();
+    }
+  }
+
+  /// <summary>Backs a database up through the host; returns where the backup is.</summary>
+  async ValueTask<string> BackupAsync(ReadOnlyMemory<byte> payload, CancellationToken cancellationToken)
+  {
+    var reader = new WireReader(payload.Span);
+    var name = reader.ReadString() ?? string.Empty;
+    var backup = reader.ReadString();
+    var flags = (BackupFlags)reader.ReadCount();
+    if (flags == (BackupFlags.SingleFile | BackupFlags.Directory))
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, "A backup is one file or a directory, not both.");
+    if (backup != null)
+      CheckDatabaseName(backup);
+    bool? singleFile = (flags & BackupFlags.SingleFile) != 0 ? true : (flags & BackupFlags.Directory) != 0 ? false : null;
+    var host = Host();
+    string served;
+    ZoneTreeSqlDatabase database;
+    await changes.WaitAsync(cancellationToken).ConfigureAwait(false);
+    try
+    {
+      if (core.IsDraining)
+        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Connection, "The server is shutting down: it starts no backups.");
+      (served, database) = core.Options.Databases.FirstOrDefault(d => StringComparer.OrdinalIgnoreCase.Equals(d.Key, name));
+      if (database == null)
+        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.CantOpen, $"The server has no database named '{name}'.");
+      lock (backupsSync)
+        backups[database] = backups.GetValueOrDefault(database) + 1;
+    }
+    finally
+    {
+      changes.Release();
+    }
+    try
+    {
+      return await host.BackupDatabaseAsync(served, database, backup, singleFile, cancellationToken).ConfigureAwait(false)
+          ?? throw new InvalidOperationException("The host said nothing of where the backup is.");
+    }
+    finally
+    {
+      lock (backupsSync)
+      {
+        var running = backups[database] - 1;
+        if (running == 0)
+          backups.Remove(database);
+        else
+          backups[database] = running;
+      }
     }
   }
 

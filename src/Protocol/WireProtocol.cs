@@ -40,6 +40,7 @@ static class WireProtocol
   public const string ListSessions = "admin.sessions";
   public const string KillSession = "admin.session.kill";
   public const string Drain = "admin.drain";
+  public const string Backup = "admin.database.backup";
 
   /// <summary>The first-batch byte budget a server uses when a request leaves it to the server.</summary>
   public const int DefaultFirstBatchBytes = 256 * 1024;
@@ -166,6 +167,19 @@ enum CreateDatabaseFlags
 
   /// <summary>The database lives in one file instead of a directory.</summary>
   SingleFile = 1,
+}
+
+/// <summary>Flags of an admin.database.backup request: neither takes the database's own layout.</summary>
+[Flags]
+enum BackupFlags
+{
+  None = 0,
+
+  /// <summary>The backup is one file.</summary>
+  SingleFile = 1,
+
+  /// <summary>The backup is a directory.</summary>
+  Directory = 2,
 }
 
 /// <summary>Flags of an admin.user.set request.</summary>

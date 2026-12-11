@@ -5,6 +5,7 @@ namespace ZoneTree.Sql.Server.Daemon;
 /// <code>
 /// databases/&lt;name&gt;        a database in a directory
 /// databases/&lt;name&gt;.ztdb   a database in one file
+/// backups/&lt;name&gt;[.ztdb]    backups, which open as databases
 /// _system/               users and their roles (a ZoneTree.Sql database)
 /// temp/                  where single-file databases spill
 /// ztsqld.json            the configuration init writes
@@ -22,6 +23,8 @@ sealed class DataRoot(string path)
   public string SystemDatabase => System.IO.Path.Combine(Path, "_system");
 
   public string Temp => System.IO.Path.Combine(Path, "temp");
+
+  public string Backups => System.IO.Path.Combine(Path, "backups");
 
   public string ConfigFile => System.IO.Path.Combine(Path, "ztsqld.json");
 

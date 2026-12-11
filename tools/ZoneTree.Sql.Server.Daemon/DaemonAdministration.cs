@@ -47,6 +47,38 @@ sealed class DaemonAdministration(DataRoot root, SystemDatabase system) : IZoneT
     return ValueTask.CompletedTask;
   }
 
+  /// <summary>
+  /// Backs a database up under the data root's backups/: a directory, or a .ztdb file, as a database is kept. A
+  /// backup without a name is named after its database and the UTC time.
+  /// </summary>
+  public async ValueTask<string> BackupDatabaseAsync(string name, ZoneTreeSqlDatabase database, string backup, bool? singleFile,
+      CancellationToken cancellationToken)
+  {
+    if (!opened.TryGetValue(database, out var entry))
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, $"The daemon did not open the database '{name}'.");
+    if (backup != null && backup.EndsWith(DataRoot.FileExtension, StringComparison.OrdinalIgnoreCase))
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, $"A backup name cannot end with {DataRoot.FileExtension}.");
+    backup ??= $"{name}-{DateTime.UtcNow:yyyyMMdd-HHmmss}";
+    var layout = singleFile ?? entry.SingleFile;
+    var path = Path.Combine(root.Backups, layout ? backup + DataRoot.FileExtension : backup);
+    if (File.Exists(path) || Directory.Exists(path))
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, $"A backup named '{backup}' exists already.");
+    Directory.CreateDirectory(root.Backups);
+    var watch = System.Diagnostics.Stopwatch.StartNew();
+    Log.Info($"backing up database name={name} path={path}");
+    try
+    {
+      await database.BackupAsync(path, layout, cancellationToken).ConfigureAwait(false);
+    }
+    catch (Exception e)
+    {
+      Log.Warn($"backup failed database={name} path={path}: {e.Message}");
+      throw;
+    }
+    Log.Info($"backed up database name={name} path={path} ms={watch.ElapsedMilliseconds}");
+    return path;
+  }
+
   public ValueTask<IReadOnlyList<ZoneTreeSqlServerUser>> ListUsersAsync(CancellationToken cancellationToken) =>
       ValueTask.FromResult(system.ListUsers());
 
