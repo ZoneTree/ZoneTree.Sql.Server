@@ -65,6 +65,9 @@ static class WireProtocol
   /// PureGate.Socket's header. A sender checks it, since a receiver closes the connection on a larger message.
   /// </summary>
   public const int MaxPayloadBytes = MaxMessageBytes - 4096;
+
+  /// <summary>The longest timeout a request may give, in milliseconds: the longest a TimeSpan holds.</summary>
+  public const ulong MaxTimeoutMs = long.MaxValue / TimeSpan.TicksPerMillisecond;
 }
 
 /// <summary>The first byte of every response.</summary>

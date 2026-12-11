@@ -139,10 +139,10 @@ sealed class ServerConnection(ServerCore core, SocketPeer peer)
 
   async ValueTask<SocketResponse> OpenSessionAsync(ReadOnlyMemory<byte> payload, CancellationToken cancellationToken)
   {
-    var (name, flags) = ReadOpen(payload.Span);
     var output = new WireBuffer(32);
     try
     {
+      var (name, flags) = ReadOpen(payload.Span);
       if (Volatile.Read(ref closed) != 0)
         throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Connection, "The connection is closing.");
       if (Core.IsDraining)
@@ -192,7 +192,7 @@ sealed class ServerConnection(ServerCore core, SocketPeer peer)
       output.WriteByte((byte)WireStatus.Ok);
       output.WriteVarint((ulong)session.Id);
     }
-    catch (ZoneTreeSqlException e)
+    catch (Exception e) when (e is ZoneTreeSqlException or WireFormatException)
     {
       output.Truncate(0);
       output.WriteByte((byte)WireStatus.Error);

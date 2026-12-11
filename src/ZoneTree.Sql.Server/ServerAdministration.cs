@@ -306,6 +306,8 @@ sealed class ServerAdministration(ServerCore core)
   Task<int> DrainAsync(ReadOnlyMemory<byte> payload)
   {
     var timeoutMs = ReadNumber(payload.Span);
+    if ((ulong)timeoutMs > WireProtocol.MaxTimeoutMs)
+      throw new WireFormatException("A timeout is out of range.");
     return core.DrainAsync(timeoutMs > 0 ? TimeSpan.FromMilliseconds(timeoutMs) : core.Options.DrainTimeout);
   }
 

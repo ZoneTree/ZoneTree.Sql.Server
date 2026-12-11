@@ -22,7 +22,8 @@ sealed class ServerStatement(ServerSession owner = null) : IDisposable
   string[] keyNames = [];
   int keyCount;
 
-  // plan[s][i]: the index parameter i binds to in statement s, or 0.
+  // plan[s]: pairs of a value's position and the parameter of statement s it binds to, one pair for each parameter
+  // a key reaches, so a plan costs what the statements' parameters cost, whatever the number of keys.
   int[][] plan;
 
   ColumnSignature[] sent;
@@ -79,6 +80,12 @@ sealed class ServerStatement(ServerSession owner = null) : IDisposable
   /// <summary>Reads the parameters' keys; the binding plan follows from them at the next bind.</summary>
   public void ReadKeys(ref WireReader reader, int count)
   {
+    // Each key takes a byte at least: a count past the request's bytes is not one to make room for.
+    if (count > reader.Remaining)
+      throw new WireFormatException("A count is out of range.");
+    // Until every key is read the statement has none, so that keys cut short leave no index without its name.
+    keyCount = 0;
+    plan = null;
     if (keyIndexes.Length < count)
     {
       keyIndexes = new int[count];
@@ -99,6 +106,8 @@ sealed class ServerStatement(ServerSession owner = null) : IDisposable
   {
     if (count != keyCount)
       throw new WireFormatException($"The statement has {keyCount} parameter keys but {count} values came.");
+    if (count > reader.Remaining)
+      throw new WireFormatException("A count is out of range.");
     if (values.Length < count)
       values = new SqlValue[count];
     arena.Reset();
@@ -112,39 +121,96 @@ sealed class ServerStatement(ServerSession owner = null) : IDisposable
   {
     plan ??= BuildPlan();
     var s = Statements[statement];
-    var map = plan[statement];
-    for (var i = 0; i < valueCount; ++i)
-    {
-      var index = map[i];
-      if (index > 0)
-        s.Bind(index, values[i]);
-    }
+    var pairs = plan[statement];
+    for (var i = 0; i < pairs.Length; i += 2)
+      s.Bind(pairs[i + 1], values[pairs[i]]);
   }
 
+  /// <summary>
+  /// Pairs each parameter of each statement with the value that binds it: of the keys that reach the parameter, by
+  /// index or by name, the last, as binding the values in their order would leave it.
+  /// </summary>
   int[][] BuildPlan()
   {
+    // The last key of each index and of each name.
+    Dictionary<int, int> byIndex = null;
+    Dictionary<string, int> byName = null;
+    for (var i = 0; i < keyCount; ++i)
+    {
+      if (keyIndexes[i] != NameKey)
+        (byIndex ??= [])[keyIndexes[i]] = i;
+      else
+        (byName ??= new(StringComparer.OrdinalIgnoreCase))[keyNames[i]] = i;
+    }
     var next = new int[Statements.Count][];
+    var bound = Array.Empty<int>();
     for (var s = 0; s < Statements.Count; ++s)
     {
       var statement = Statements[s];
       // Parameters the client does not send are NULL, as in SQLite, and never a value of an earlier execution.
       statement.ClearBindings();
-      var map = new int[keyCount];
-      for (var i = 0; i < keyCount; ++i)
+      var parameters = statement.ParameterCount;
+      if (parameters == 0 || keyCount == 0)
       {
-        var index = keyIndexes[i];
-        if (index == NameKey)
-        {
-          var name = keyNames[i];
-          index = statement.ParameterIndex(name);
-          if (index == 0 && name.Length > 0 && name[0] is '@' or ':' or '$')
-            index = statement.ParameterIndex(name[1..]);
-        }
-        map[i] = index <= statement.ParameterCount ? index : 0;
+        next[s] = [];
+        continue;
       }
-      next[s] = map;
+      // bound[p]: the last key that reaches parameter p, or -1.
+      if (bound.Length <= parameters)
+        bound = new int[parameters + 1];
+      bound.AsSpan(1, parameters).Fill(-1);
+      if (byIndex != null)
+      {
+        for (var p = 1; p <= parameters; ++p)
+        {
+          if (byIndex.TryGetValue(p, out var key))
+            bound[p] = key;
+        }
+      }
+      if (byName != null)
+      {
+        // A key names a parameter as the SQL writes it (":a"), or without its prefix ("a"), or with another prefix
+        // ("@a") when the SQL has no parameter of that name, as ZoneTree.Sql's ADO.NET command binds names.
+        foreach (var name in statement.ParameterNames)
+        {
+          Reach(bound, byName, name, statement.ParameterIndex(name));
+          var bare = name[1..];
+          var index = statement.ParameterIndex(bare);
+          Reach(bound, byName, bare, index);
+          foreach (var prefix in Prefixes)
+          {
+            var other = prefix + bare;
+            if (statement.ParameterIndex(other) == 0)
+              Reach(bound, byName, other, index);
+          }
+        }
+      }
+      var pairs = 0;
+      for (var p = 1; p <= parameters; ++p)
+      {
+        if (bound[p] >= 0)
+          ++pairs;
+      }
+      var plan = new int[pairs * 2];
+      for (int p = 1, at = 0; p <= parameters; ++p)
+      {
+        if (bound[p] >= 0)
+        {
+          plan[at++] = bound[p];
+          plan[at++] = p;
+        }
+      }
+      next[s] = plan;
     }
     return next;
+  }
+
+  static readonly string[] Prefixes = [":", "@", "$"];
+
+  static void Reach(int[] bound, Dictionary<string, int> byName, string name, int parameter)
+  {
+    if (parameter > 0 && byName.TryGetValue(name, out var key) && key > bound[parameter])
+      bound[parameter] = key;
   }
 
   /// <summary>

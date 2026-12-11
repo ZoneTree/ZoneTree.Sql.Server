@@ -24,7 +24,9 @@ sealed class ServerSession
   static readonly TimeSpan InterruptRetry = TimeSpan.FromMilliseconds(50);
 
   readonly SemaphoreSlim gate = new(1, 1);
-  readonly List<ServerStatement> statements = [];
+  // By number: a number costs only its statement, whatever its value, so a request cannot make the session hold
+  // more than it defines.
+  readonly Dictionary<int, ServerStatement> statements = [];
   readonly WireBuffer response = new(1024);
   readonly BatchWriter batch = new();
   readonly Func<ZoneTreeSqlSession, int> atomicBody;
@@ -99,7 +101,7 @@ sealed class ServerSession
   }
 
   /// <summary>The statements the session holds prepared.</summary>
-  internal int StatementCount => statements.Count(s => s != null && s.Statements.Count > 0);
+  internal int StatementCount => statements.Values.Count(s => s.Statements.Count > 0);
 
   /// <summary>The response of the last execution.</summary>
   internal WireBuffer Response => response;
@@ -132,12 +134,14 @@ sealed class ServerSession
         var flags = (ExecuteFlags)reader.ReadCount();
         var attempts = (flags & ExecuteFlags.Atomic) != 0 ? Math.Max(1, reader.ReadCount()) : 1;
         var timeoutMs = reader.ReadVarint();
+        if (timeoutMs > WireProtocol.MaxTimeoutMs)
+          throw new WireFormatException("A timeout is out of range.");
         var budget = reader.ReadCount();
         if (budget == 0)
           budget = core.Options.FirstBatchBytes;
         var items = reader.ReadCount();
         offset = reader.Position;
-        var timeout = timeoutMs == 0 ? TimeSpan.Zero : TimeSpan.FromMilliseconds(timeoutMs);
+        var timeout = TimeSpan.FromMilliseconds((long)timeoutMs);
 
         if ((flags & ExecuteFlags.Reset) != 0)
           Reset();
@@ -163,8 +167,10 @@ sealed class ServerSession
           transactionSince = runningSince;
         response.WriteByte((byte)(inTransaction ? SessionState.InTransaction : SessionState.None));
       }
-      catch (Exception e) when (e is ZoneTreeSqlException or WireFormatException)
+      catch (Exception e)
       {
+        // Every failure is the response: the protocol's errors as they are, any other exception as an Internal error,
+        // never a request failed in the transport.
         Failed(e);
         ForgetColumnsFrom(0);
         response.Clear();
@@ -231,11 +237,8 @@ sealed class ServerSession
   void Reset()
   {
     Sql.Reset();
-    foreach (var s in statements)
-    {
-      if (s != null)
-        s.Cursor = -1;
-    }
+    foreach (var s in statements.Values)
+      s.Cursor = -1;
     if (readOnly)
       Sql.ReadOnly = true;
   }
@@ -273,20 +276,11 @@ sealed class ServerSession
 
   ServerStatement Entry(int number, bool create)
   {
-    while (statements.Count < number)
-    {
-      if (!create)
-        throw new WireFormatException($"The session has no statement {number}.");
-      statements.Add(null);
-    }
-    var entry = statements[number - 1];
-    if (entry == null)
-    {
-      if (!create)
-        throw new WireFormatException($"The session has no statement {number}.");
-      entry = statements[number - 1] = new ServerStatement(this);
-    }
-    return entry;
+    if (statements.TryGetValue(number, out var entry))
+      return entry;
+    if (!create)
+      throw new WireFormatException($"The session has no statement {number}.");
+    return statements[number] = new ServerStatement(this);
   }
 
   /// <summary>Reads an item's head and values, ready to run; keys were applied by <see cref="Define"/>, and again here.</summary>
@@ -615,6 +609,9 @@ sealed class ServerSession
   [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
   async ValueTask<int> RunAtomicAsync(ReadOnlyMemory<byte> payload, int offset, int items, int attempts, TimeSpan timeout, bool discard)
   {
+    // ZoneTree.Sql runs an atomic body in a transaction of its own, which the session's open one would contain.
+    if (Sql.InTransaction)
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Misuse, "An atomic execution is a transaction of its own: it cannot run in the session's open transaction.");
     atomicDiscard = discard;
     atomicPayload = payload;
     atomicOffset = offset;
@@ -710,8 +707,7 @@ sealed class ServerSession
 
   public CursorStream OpenCursorStream(int number, int batchBytes)
   {
-    var entry = number >= 1 && number <= statements.Count ? statements[number - 1] : null;
-    if (entry == null || entry.Cursor < 0)
+    if (!statements.TryGetValue(number, out var entry) || entry.Cursor < 0)
       throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Misuse, $"Statement {number} has no open cursor.");
     return new CursorStream(this, entry, batchBytes > 0 ? batchBytes : core.Options.StreamBatchBytes);
   }
@@ -821,7 +817,7 @@ sealed class ServerSession
     try
     {
       var number = stream.Number;
-      var entry = number >= 1 && number <= statements.Count ? statements[number - 1] : null;
+      statements.TryGetValue(number, out var entry);
       // Under the gate, the cursor stays where it is while the bytes are read.
       if (closed || entry == null || entry.Cursor < 0 || entry.SentRow == 0 || stream.Row != 0 && stream.Row != entry.SentRow)
         return stream.Fail(destination, new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Misuse,
@@ -852,8 +848,8 @@ sealed class ServerSession
     await gate.WaitAsync().ConfigureAwait(false);
     try
     {
-      if (number >= 1 && number <= statements.Count)
-        statements[number - 1]?.CloseCursor();
+      if (statements.TryGetValue(number, out var entry))
+        entry.CloseCursor();
     }
     finally
     {
@@ -925,8 +921,8 @@ sealed class ServerSession
   /// <summary>What the session holds: its statements and the ZoneTree.Sql session, whose transaction rolls back.</summary>
   void Release()
   {
-    foreach (var s in statements)
-      s?.Dispose();
+    foreach (var s in statements.Values)
+      s.Dispose();
     statements.Clear();
     openCursors = 0;
     Sql.Dispose();

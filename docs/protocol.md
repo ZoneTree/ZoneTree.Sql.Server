@@ -72,7 +72,9 @@ reports `Perm`. The check applies to every login on the socket, a client's SCRAM
 `BOOLEAN` 5, `DECIMAL` 6, `DATE` 7, `TIME` 8, `TIMESTAMP` 9, `UUID` 10), with bit `0x80` for a NULL of that
 type. Then nothing for a NULL; an int64 for `INTEGER`, `BOOLEAN` (0 or 1), `DATE` (day number), `TIME` and
 `TIMESTAMP` (ticks); a double for `REAL`; a decimal; a uuid; bytes for `TEXT` (UTF-8) and `BLOB`. JSON travels
-as `TEXT`.
+as `TEXT`. A `DATE` is from 0 to 3,652,058 (`DateOnly.DayNumber`), a `TIME` from 0 to 863,999,999,999 (ticks of a
+day), a `TIMESTAMP` from 0 to 3,155,378,975,999,999,999 (`DateTime.Ticks`), and a decimal's flags hold its sign and
+a scale of at most 28; another value is malformed, and the request fails with `Protocol`.
 
 **Errors**: `code:varint constraint:u8 message:string syntax:u8`, then, when `syntax` is 1,
 `reason:string position:varint line:varint column:varint`. The code is `ZoneTreeSqlErrorCode`, the constraint
@@ -124,6 +126,7 @@ key    = index:varint (from 1), or 0 then name:string
   statements (a script); each runs in turn, and yields a result. A client may give a text more than one number:
   the server keeps one cursor per number, so an execution that starts while another execution of the same text
   holds its number's cursor open goes out under another number. A client keeps at most 256 numbers per session, as an embedded session caches as many statements: past them, it gives a new text the number of its least recently used text, which the server then replaces, and never a number whose cursor is open or that the same request already uses.
+  A number is from 1 to 2,147,483,647, and the server holds only the numbers the client defined, whatever their values.
 - **Parameter keys** say what each value binds to, by index or by name, the way ZoneTree.Sql's ADO.NET command
   binds a command's parameters to each statement of its text. They are sent with a number's first use and when
   they change; otherwise only the values. Parameters a statement has and the keys do not reach are NULL.
@@ -135,8 +138,10 @@ key    = index:varint (from 1), or 0 then name:string
   rowid, so ADO.NET's `ExecuteNonQuery` and the native `ExecuteAsync` count every change of a statement whose rows
   nobody reads, and raise an error of any of its rows, as embedded.
 - **Atomic** runs every statement in one transaction and runs the whole of it again when it conflicts, up to
-  `attempts` times, on the server. Its results are all in the response.
-- **`timeoutMs`** limits each step of each statement's work, as `ZoneTreeSqlStatement.Timeout`; 0 is none.
+  `attempts` times, on the server. Its results are all in the response. It is a transaction of its own, so in the
+  session's open transaction (after a `BEGIN`) the request fails with `Misuse`, and the open transaction goes on.
+- **`timeoutMs`** limits each step of each statement's work, as `ZoneTreeSqlStatement.Timeout`; 0 is none. It is at
+  most 922,337,203,685,477, the longest `TimeSpan`; a longer one fails the request with `Protocol`.
 - **`firstBatchBytes`** bounds the rows a result carries in the response; 0 leaves it to the server.
 
 Response (after the status):
@@ -264,7 +269,7 @@ the server's own. Responses start with the status byte; the fields below follow 
 | `admin.user.remove` | `name:string` | nothing |
 | `admin.sessions` | nothing | `count:varint session*`, by id |
 | `admin.session.kill` | `session:varint` | nothing |
-| `admin.drain` | `timeoutMs:varint` (`0` the server's default) | `interrupted:varint` |
+| `admin.drain` | `timeoutMs:varint` (`0` the server's default, at most 922,337,203,685,477) | `interrupted:varint` |
 
 ```text
 user       = name:string userFlags:u8 roleCount:varint role*

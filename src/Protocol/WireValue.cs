@@ -87,10 +87,17 @@ static class WireValue
       case SqlType.Integer:
         return SqlValue.Integer(reader.ReadInt64());
       case SqlType.Boolean:
+        return SqlValue.FromInt64(type, reader.ReadInt64());
       case SqlType.Date:
       case SqlType.Time:
       case SqlType.Timestamp:
-        return SqlValue.FromInt64(type, reader.ReadInt64());
+        {
+          // A value its type cannot hold would fail wherever it is converted, as a .NET date or time.
+          var value = reader.ReadInt64();
+          if ((ulong)value > (ulong)MaxOf(type))
+            throw new WireFormatException($"A {type.ToString().ToUpperInvariant()} value is out of range.");
+          return SqlValue.FromInt64(type, value);
+        }
       case SqlType.Real:
         return SqlValue.Real(reader.ReadDouble());
       case SqlType.Decimal:
@@ -109,6 +116,14 @@ static class WireValue
     }
   }
 
+  /// <summary>The largest 64-bit form of a DATE (a day number), a TIME (ticks of the day) or a TIMESTAMP (ticks); the least is 0.</summary>
+  static long MaxOf(SqlType type) => type switch
+  {
+    SqlType.Date => DateOnly.MaxValue.DayNumber,
+    SqlType.Time => TimeOnly.MaxValue.Ticks,
+    _ => DateTime.MaxValue.Ticks,
+  };
+
   public static void WriteDecimal(Span<byte> destination, decimal value)
   {
     Span<int> bits = stackalloc int[4];
@@ -121,19 +136,13 @@ static class WireValue
 
   public static decimal ReadDecimal(ReadOnlySpan<byte> source)
   {
-    Span<int> bits = stackalloc int[4];
-    bits[0] = BinaryPrimitives.ReadInt32LittleEndian(source);
-    bits[1] = BinaryPrimitives.ReadInt32LittleEndian(source[4..]);
-    bits[2] = BinaryPrimitives.ReadInt32LittleEndian(source[8..]);
-    bits[3] = BinaryPrimitives.ReadInt32LittleEndian(source[12..]);
-    try
-    {
-      return new decimal(bits);
-    }
-    catch (ArgumentException)
-    {
+    // The fourth int32 holds the sign and the scale, at most 28, and nothing else, as decimal's constructor checks.
+    var flags = BinaryPrimitives.ReadInt32LittleEndian(source[12..]);
+    var scale = (flags >> 16) & 0xFF;
+    if ((flags & 0x7F00FFFF) != 0 || scale > 28)
       throw new WireFormatException("A DECIMAL value is malformed.");
-    }
+    return new decimal(BinaryPrimitives.ReadInt32LittleEndian(source), BinaryPrimitives.ReadInt32LittleEndian(source[4..]),
+        BinaryPrimitives.ReadInt32LittleEndian(source[8..]), flags < 0, (byte)scale);
   }
 }
 
