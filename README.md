@@ -120,6 +120,8 @@ options.TlsClientCertificateRoots.Add(clientAuthority);
 - **Peer logins** (`UnixPeerLogins`, Linux, as PostgreSQL's `peer`): on Unix sockets the kernel tells the server
   which operating system user runs the client, and a connection logs in only as the user of that name, without a
   password (a password given is checked too). TCP endpoints are not affected.
+- **Failed logins back off** per user name, known or not: after a wrong password, the name's next attempts take
+  turns 250 ms apart, doubling to 2 s, so many connections guess no faster than one; a right password clears it.
 - **Secure by default:** a server without users, or without TLS, refuses network addresses other than loopback
   unless told otherwise (`AllowUnauthenticatedNetworkAccess`, `AllowPlaintextNetworkAccess`).
 

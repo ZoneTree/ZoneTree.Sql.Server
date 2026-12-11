@@ -45,6 +45,11 @@ server accepts that proof only on an endpoint under `VerifyFull`, where the cert
 else, and for a user with a credential, an empty proof fails like a wrong password. A client with a password sends a
 SCRAM proof, which a certificate-only user's login refuses.
 
+**Failed logins back off** per user name, known or not. After a failed proof, the name's next proofs are checked
+in turns, 250 ms apart after one failure, doubling to 2 s; attempts made at once take turns one after another, and
+one whose turn is more than 3 s off fails at once, unchecked, like a wrong password. A proof that passes clears
+the name; a name is forgotten 15 minutes after its last failure. Logins without a proof neither wait nor count.
+
 **Peer logins.** With `UnixPeerLogins` (Linux), a Unix socket accepts an empty proof from any user, and after
 the proof, before ready, the server checks the client process's user id, which the kernel gives it: the
 operating system user of that id must have the user's name, or ready carries `unauthorized` and the client

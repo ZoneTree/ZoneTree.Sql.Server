@@ -65,6 +65,24 @@ public sealed class SecurityTests
   }
 
   [Test]
+  public async Task FailedLoginsBackOffPerUser()
+  {
+    // Two wrong guesses at writer: its next attempt waits its turn, the right password too; reader's does not.
+    for (var i = 0; i < 2; ++i)
+      Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await Connect("writer", "guess" + i));
+    var watch = System.Diagnostics.Stopwatch.StartNew();
+    await using (await Connect("reader", "r-secret"))
+      Assert.That(watch.Elapsed, Is.LessThan(LoginBackoff.FirstDelay), "Another user's login does not wait.");
+    watch.Restart();
+    await using (await Connect("writer", "w-secret"))
+      Assert.That(watch.Elapsed, Is.GreaterThanOrEqualTo(LoginBackoff.Delay(2) * 0.8), "The right password waits its turn too.");
+    // The success cleared writer's failures.
+    watch.Restart();
+    await using (await Connect("writer", "w-secret"))
+      Assert.That(watch.Elapsed, Is.LessThan(LoginBackoff.FirstDelay));
+  }
+
+  [Test]
   public async Task AUserWithoutARoleCannotOpenTheDatabase()
   {
     await using var client = await Connect("writer", "w-secret");
