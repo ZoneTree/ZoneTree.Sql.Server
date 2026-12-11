@@ -84,6 +84,12 @@ enum ExecuteFlags
 
   /// <summary>Reset the session before the statements, as a pooled session is reset for its next user.</summary>
   Reset = 2,
+
+  /// <summary>
+  /// Run every statement to its end and send no rows, as ADO.NET's ExecuteNonQuery does: the changes of a statement
+  /// whose rows nobody reads still count, and an error in a later row is still raised.
+  /// </summary>
+  Discard = 4,
 }
 
 /// <summary>The low bits of an execute item's head; the statement number fills the rest.</summary>

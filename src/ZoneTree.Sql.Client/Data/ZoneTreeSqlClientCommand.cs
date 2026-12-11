@@ -198,9 +198,10 @@ public sealed class ZoneTreeSqlClientCommand : DbCommand
       if (execution.Active)
         await execution.CloseAsync().ConfigureAwait(false);
       execution.Set(s, s.Timeout);
+      execution.Discard = true;
       await execution.StartAsync(token).ConfigureAwait(false);
       long changes = -1;
-      // Rows nobody reads are not fetched: the next result closes the cursor.
+      // The server runs every statement to its end and sends no rows.
       while (await execution.NextResultAsync(token).ConfigureAwait(false))
       {
         if (execution.IsDml)

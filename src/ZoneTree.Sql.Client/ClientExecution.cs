@@ -83,8 +83,15 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
   /// <summary>True between the start and the last result.</summary>
   public bool Active { get; private set; }
 
+  /// <summary>
+  /// The next execution runs every statement to its end and receives no rows (<see cref="ExecuteFlags.Discard"/>),
+  /// as ExecuteNonQuery and the native ExecuteAsync want; Set clears it.
+  /// </summary>
+  public bool Discard { get; set; }
+
   public void Set(ZoneTreeSqlClientStatement statement, TimeSpan timeout)
   {
+    Discard = false;
     items[0] = statement;
     itemCount = 1;
     atomic = false;
@@ -94,6 +101,7 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
 
   public void Set(IReadOnlyList<ZoneTreeSqlClientStatement> statements, bool atomic, int attempts, TimeSpan timeout)
   {
+    Discard = false;
     if (items.Length < statements.Count)
     {
       items = new ZoneTreeSqlClientStatement[statements.Count];
@@ -119,6 +127,8 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
       var executeFlags = atomic ? ExecuteFlags.Atomic : ExecuteFlags.None;
       if (session.ResetPending)
         executeFlags |= ExecuteFlags.Reset;
+      if (Discard)
+        executeFlags |= ExecuteFlags.Discard;
       request.WriteVarint((ulong)executeFlags);
       if (atomic)
         request.WriteVarint((ulong)Math.Max(1, attempts));

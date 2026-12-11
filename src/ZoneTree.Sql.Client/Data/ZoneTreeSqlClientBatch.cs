@@ -244,6 +244,7 @@ public sealed class ZoneTreeSqlClientBatch : DbBatch
   async Task<int> RunNonQueryAsync(CancellationToken cancellationToken)
   {
     var e = await PrepareExecutionAsync().ConfigureAwait(false);
+    e.Discard = true;
     var token = Connection.Begin(cancellationToken, out var registration);
     try
     {

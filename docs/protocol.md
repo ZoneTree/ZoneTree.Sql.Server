@@ -74,7 +74,7 @@ Request:
 
 ```text
 session:varint flags:varint [attempts:varint] timeoutMs:varint firstBatchBytes:varint itemCount:varint item*
-flags  = 1 atomic (attempts follows) | 2 reset the session first
+flags  = 1 atomic (attempts follows) | 2 reset the session first | 4 discard: run each statement to its end, send no rows
 item   = head:varint [sql:string] [start:varint] parameterCount:varint [key*] value*
 head   = number << 3 | 1 text follows | 2 keys follow | 4 start follows
 key    = index:varint (from 1), or 0 then name:string
@@ -92,6 +92,9 @@ key    = index:varint (from 1), or 0 then name:string
   knows what the server holds even when the execution stops early. An item's keys apply again when it runs, so
   one request may repeat a statement with other keys.
 - **`start`** continues a script after the statement whose cursor stopped the previous execution.
+- **Discard** runs every statement to its end and sends no rows: the results carry only changes and the last
+  rowid, so ADO.NET's `ExecuteNonQuery` and the native `ExecuteAsync` count every change of a statement whose rows
+  nobody reads, and raise an error of any of its rows, as embedded.
 - **Atomic** runs every statement in one transaction and runs the whole of it again when it conflicts, up to
   `attempts` times, on the server. Its results are all in the response.
 - **`timeoutMs`** limits each step of each statement's work, as `ZoneTreeSqlStatement.Timeout`; 0 is none.

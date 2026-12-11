@@ -53,6 +53,7 @@ sealed class ServerSession
   int atomicItems;
   int atomicResultsStart;
   TimeSpan atomicTimeout;
+  bool atomicDiscard;
 
   // The client opened the session read-only: a reset keeps it so.
   readonly bool readOnly;
@@ -138,10 +139,11 @@ sealed class ServerSession
 
         var countAt = response.Reserve(4);
         int results;
+        var discard = (flags & ExecuteFlags.Discard) != 0;
         if ((flags & ExecuteFlags.Atomic) != 0)
-          results = await RunAtomicAsync(payload, offset, items, attempts, timeout).ConfigureAwait(false);
+          results = await RunAtomicAsync(payload, offset, items, attempts, timeout, discard).ConfigureAwait(false);
         else
-          results = await RunAsync(payload, offset, items, timeout, budget, cancellationToken).ConfigureAwait(false);
+          results = await RunAsync(payload, offset, items, timeout, budget, discard, cancellationToken).ConfigureAwait(false);
         response.PatchInt32(countAt, results);
         // Ended while it ran: what its statements did may or may not stay, as when a connection is lost.
         if (closed)
@@ -278,7 +280,7 @@ sealed class ServerSession
   }
 
   [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-  async ValueTask<int> RunAsync(ReadOnlyMemory<byte> payload, int offset, int items, TimeSpan timeout, int budget, CancellationToken cancellationToken)
+  async ValueTask<int> RunAsync(ReadOnlyMemory<byte> payload, int offset, int items, TimeSpan timeout, int budget, bool discard, CancellationToken cancellationToken)
   {
     var results = 0;
     for (var i = 0; i < items; ++i)
@@ -288,7 +290,10 @@ sealed class ServerSession
       for (var s = start; s < entry.Statements.Count; ++s)
       {
         ++results;
-        if (!await RunStatementAsync(entry, s, timeout, budget, cancellationToken).ConfigureAwait(false))
+        var run = discard
+            ? await DiscardStatementAsync(entry, s, timeout, cancellationToken).ConfigureAwait(false)
+            : await RunStatementAsync(entry, s, timeout, budget, cancellationToken).ConfigureAwait(false);
+        if (!run)
           return results;
       }
     }
@@ -354,6 +359,41 @@ sealed class ServerSession
       response.Array[flagsAt] = (byte)(ResultFlags.Error | (flags & ResultFlags.LastOfItem));
       WireError.Write(response, e);
       entry.Cursor = -1;
+      ResetQuietly(statement);
+      return false;
+    }
+  }
+
+  /// <summary>
+  /// Runs one statement to its end without sending its rows (<see cref="ExecuteFlags.Discard"/>), and writes its
+  /// result: its changes and the last rowid. Returns false when it failed: the execution stops here.
+  /// </summary>
+  [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+  async ValueTask<bool> DiscardStatementAsync(ServerStatement entry, int index, TimeSpan timeout, CancellationToken cancellationToken)
+  {
+    var statement = entry.Statements[index];
+    var flagsAt = response.Reserve(1);
+    var flags = index == entry.Statements.Count - 1 ? ResultFlags.LastOfItem : ResultFlags.None;
+    try
+    {
+      statement.Reset();
+      entry.Bind(index);
+      if (statement.Timeout != timeout)
+        statement.Timeout = timeout;
+      var run = statement.ExecuteAsync(cancellationToken);
+      var changes = run.IsCompletedSuccessfully ? run.Result : await run.ConfigureAwait(false);
+      if (IsDml(statement))
+        flags |= ResultFlags.IsDml;
+      response.WriteVarint((flags & ResultFlags.IsDml) != 0 ? (ulong)changes : 0);
+      response.WriteZigzag(Sql.LastInsertRowid);
+      response.Array[flagsAt] = (byte)flags;
+      return true;
+    }
+    catch (Exception e) when (e is not WireFormatException)
+    {
+      response.Truncate(flagsAt + 1);
+      response.Array[flagsAt] = (byte)(ResultFlags.Error | (flags & ResultFlags.LastOfItem));
+      WireError.Write(response, e);
       ResetQuietly(statement);
       return false;
     }
@@ -525,8 +565,9 @@ sealed class ServerSession
   // ───────────────────────────── Atomic executions ─────────────────────────────
 
   [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-  async ValueTask<int> RunAtomicAsync(ReadOnlyMemory<byte> payload, int offset, int items, int attempts, TimeSpan timeout)
+  async ValueTask<int> RunAtomicAsync(ReadOnlyMemory<byte> payload, int offset, int items, int attempts, TimeSpan timeout, bool discard)
   {
+    atomicDiscard = discard;
     atomicPayload = payload;
     atomicOffset = offset;
     atomicItems = items;
@@ -584,6 +625,16 @@ sealed class ServerSession
     entry.Bind(index);
     if (statement.Timeout != atomicTimeout)
       statement.Timeout = atomicTimeout;
+    if (atomicDiscard)
+    {
+      var changes = statement.Execute();
+      if (IsDml(statement))
+        flags |= ResultFlags.IsDml;
+      response.WriteVarint((flags & ResultFlags.IsDml) != 0 ? (ulong)changes : 0);
+      response.WriteZigzag(Sql.LastInsertRowid);
+      response.Array[flagsAt] = (byte)flags;
+      return;
+    }
     var hasRow = statement.Step();
     var columns = statement.ColumnCount;
     if (columns > 0 && entry.ColumnsChanged(index, statement, columns))

@@ -58,12 +58,12 @@ public sealed class ZoneTreeSqlClientStatementBatch
   public void Clear() => statements.Clear();
 
   /// <summary>
-  /// Runs the statements; returns the rows their INSERT, UPDATE and DELETE statements changed, summed. Rows they
-  /// return are not fetched. A failing statement throws; in an atomic batch nothing it did stays.
+  /// Runs the statements, each to its end; returns the rows their INSERT, UPDATE and DELETE statements changed,
+  /// summed. Rows they return are not sent. A failing statement throws; in an atomic batch nothing it did stays.
   /// </summary>
   public async ValueTask<long> ExecuteAsync(CancellationToken cancellationToken = default)
   {
-    var e = await StartAsync(cancellationToken).ConfigureAwait(false);
+    var e = await StartAsync(cancellationToken, discard: true).ConfigureAwait(false);
     long changes = 0;
     while (await e.NextResultAsync(cancellationToken).ConfigureAwait(false))
     {
@@ -74,7 +74,7 @@ public sealed class ZoneTreeSqlClientStatementBatch
   }
 
   /// <summary>Starts the batch; the caller reads its results through the execution.</summary>
-  internal async ValueTask<ClientExecution> StartAsync(CancellationToken cancellationToken)
+  internal async ValueTask<ClientExecution> StartAsync(CancellationToken cancellationToken, bool discard = false)
   {
     if (statements.Count == 0)
       throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Misuse, "The batch has no statements.");
@@ -82,6 +82,7 @@ public sealed class ZoneTreeSqlClientStatementBatch
     if (execution.Active)
       await execution.CloseAsync().ConfigureAwait(false);
     execution.Set(statements, Atomic, MaxAttempts, Timeout);
+    execution.Discard = discard;
     await execution.StartAsync(cancellationToken).ConfigureAwait(false);
     return execution;
   }

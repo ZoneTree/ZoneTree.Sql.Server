@@ -442,6 +442,36 @@ public sealed class ClientServerTests : ServerTestBase
   }
 
   [Test]
+  public async Task ExecuteRunsEveryStatementToItsEnd()
+  {
+    await Session.ExecuteAsync("CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)");
+    // Rows far past the first batch: they are not sent, but the statement still runs to its end.
+    Assert.That(await Session.ExecuteAsync("INSERT INTO t (v) SELECT value FROM generate_series(1, 100000) RETURNING id"), Is.EqualTo(100_000));
+    Assert.That(Session.Changes, Is.EqualTo(100_000));
+    Assert.That(Session.LastInsertRowid, Is.EqualTo(100_000));
+    var batch = Session.CreateBatch();
+    batch.Add("UPDATE t SET v = v + 1 WHERE id <= 70000 RETURNING v");
+    batch.Add("DELETE FROM t WHERE id > 90000 RETURNING id");
+    Assert.That(await batch.ExecuteAsync(), Is.EqualTo(80_000));
+
+    await using var connection = new ZoneTreeSqlClientConnection($"Server=127.0.0.1;Port={Port};Database=main");
+    await connection.OpenAsync();
+    using var command = connection.CreateCommand();
+    command.CommandText = "UPDATE t SET v = 0 RETURNING id";
+    Assert.That(await command.ExecuteNonQueryAsync(), Is.EqualTo(90_000));
+  }
+
+  [Test]
+  public async Task ExecuteRaisesAnErrorPastTheFirstBatch()
+  {
+    // The error comes at row 150,000, long after a first batch would have filled.
+    var e = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await Session.ExecuteAsync(
+        "SELECT value * (CASE WHEN value = 150000 THEN 9223372036854775807 ELSE 1 END) FROM generate_series(1, 200000)"));
+    Assert.That(e.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Range).Or.EqualTo(ZoneTreeSqlErrorCode.Error));
+    Assert.That(await Session.ExecuteScalarAsync("SELECT 1"), Is.EqualTo(1L));
+  }
+
+  [Test]
   public async Task ColumnsChangeWithTheSchema()
   {
     await Session.ExecuteAsync("CREATE TABLE t (a INTEGER)");

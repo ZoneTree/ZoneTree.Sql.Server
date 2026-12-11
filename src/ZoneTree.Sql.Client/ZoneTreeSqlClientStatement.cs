@@ -263,11 +263,12 @@ public sealed class ZoneTreeSqlClientStatement : IAsyncDisposable
     if (execution.Active)
       await execution.CloseAsync().ConfigureAwait(false);
     execution.Set(this, Timeout);
+    // The server runs every statement to its end and sends no rows.
+    execution.Discard = true;
     await execution.StartAsync(cancellationToken).ConfigureAwait(false);
     long changes = 0;
     while (await execution.NextResultAsync(cancellationToken).ConfigureAwait(false))
     {
-      // Rows nobody reads are not fetched: the next result closes the cursor.
       if (execution.IsDml)
         changes = execution.Changes;
     }
