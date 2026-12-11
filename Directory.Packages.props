@@ -1,0 +1,22 @@
+<Project>
+
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+
+  <!-- The server and the client: ZoneTree.Sql and PureGate.Socket only. -->
+  <ItemGroup>
+    <PackageVersion Include="ZoneTree.Sql" Version="1.1.0" />
+    <PackageVersion Include="PureGate.Socket" Version="1.1.2" />
+  </ItemGroup>
+
+  <!-- Tests and benchmarks. -->
+  <ItemGroup>
+    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.6.0" />
+    <PackageVersion Include="NUnit" Version="4.6.1" />
+    <PackageVersion Include="NUnit3TestAdapter" Version="6.2.0" />
+    <PackageVersion Include="NUnit.Analyzers" Version="4.14.0" />
+    <PackageVersion Include="Dapper" Version="2.1.100" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,18 @@
+<Project>
+
+  <!-- Projects that set UsesZoneTreeSql or UsesPureGateSocket get the dependency as Directory.Build.props found it. -->
+  <ItemGroup Condition="'$(UsesZoneTreeSql)' == 'true' and '$(ZoneTreeSqlProject)' != ''">
+    <ProjectReference Include="$(ZoneTreeSqlProject)" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(UsesZoneTreeSql)' == 'true' and '$(ZoneTreeSqlProject)' == ''">
+    <PackageReference Include="ZoneTree.Sql" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(UsesPureGateSocket)' == 'true' and '$(PureGateSocketProject)' != ''">
+    <ProjectReference Include="$(PureGateSocketProject)" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(UsesPureGateSocket)' == 'true' and '$(PureGateSocketProject)' == ''">
+    <PackageReference Include="PureGate.Socket" />
+  </ItemGroup>
+
+</Project>

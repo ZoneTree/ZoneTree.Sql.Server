@@ -1,0 +1,159 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Reflection;
+using PureGate.Socket.Handling;
+using PureGate.Socket.Protocol;
+using PureGate.Socket.Transport;
+using ZoneTree.Sql.Protocol;
+
+namespace ZoneTree.Sql.Server;
+
+/// <summary>
+/// Serves ZoneTree.Sql databases to other processes over TCP or Unix sockets, through PureGate.Socket. Each
+/// connection carries any number of sessions; each session is a <see cref="ZoneTreeSqlSession"/> of a database
+/// the server serves.
+/// </summary>
+public sealed class ZoneTreeSqlServer : IAsyncDisposable
+{
+  readonly ServerCore core;
+  readonly List<SocketListener> listeners;
+  int disposed;
+
+  ZoneTreeSqlServer(ServerCore core, List<SocketListener> listeners)
+  {
+    this.core = core;
+    this.listeners = listeners;
+  }
+
+  /// <summary>The addresses the server listens on, with the ports the system chose for port 0.</summary>
+  public IReadOnlyList<EndPoint> LocalEndPoints => listeners.Select(l => l.LocalEndPoint).ToList();
+
+  /// <summary>The connections open now.</summary>
+  public int ConnectionCount => core.Connections.Count;
+
+  /// <summary>The sessions open now, over every connection.</summary>
+  public int SessionCount => core.Sessions.Count;
+
+  /// <summary>Starts a server: it listens on every endpoint of the options before this returns.</summary>
+  public static async ValueTask<ZoneTreeSqlServer> StartAsync(ZoneTreeSqlServerOptions options, CancellationToken cancellationToken = default)
+  {
+    ArgumentNullException.ThrowIfNull(options);
+    if (options.EndPoints.Count == 0)
+      throw new ArgumentException("The server needs at least one endpoint to listen on.", nameof(options));
+    if (options.Databases.Count == 0)
+      throw new ArgumentException("The server needs at least one database to serve.", nameof(options));
+    var core = new ServerCore(options);
+    var fabric = new SocketFabricOptions
+    {
+      NodeId = options.NodeId,
+      Codec = SqlWireCodec.Instance,
+      MaxConnections = options.MaxConnections,
+      MaxConcurrentHandlers = Math.Max(1, options.MaxActiveSessionsPerConnection),
+      HandlerLanes = [new SocketHandlerLane(WireProtocol.ControlService, null, 16)],
+      // A query may compute for minutes between two batches of its cursor, and a client may read slowly; the
+      // session's own limits bound an idle cursor, and the heartbeat finds a dead connection.
+      StreamIdleTimeout = Timeout.InfiniteTimeSpan,
+    };
+    var handler = new ServerHandler(core);
+    var listeners = new List<SocketListener>();
+    try
+    {
+      foreach (var endpoint in options.EndPoints)
+      {
+        var listener = new SocketListener(fabric);
+        listeners.Add(listener);
+        await listener.StartAsync(endpoint, handler, cancellationToken).ConfigureAwait(false);
+      }
+    }
+    catch
+    {
+      foreach (var listener in listeners)
+        await listener.DisposeAsync().ConfigureAwait(false);
+      throw;
+    }
+    return new ZoneTreeSqlServer(core, listeners);
+  }
+
+  /// <summary>
+  /// Stops listening and closes every connection; their sessions roll back what they had not committed. The
+  /// databases stay open: the host owns them.
+  /// </summary>
+  public async ValueTask DisposeAsync()
+  {
+    if (Interlocked.Exchange(ref disposed, 1) != 0)
+      return;
+    foreach (var listener in listeners)
+      await listener.DisposeAsync().ConfigureAwait(false);
+    foreach (var connection in core.Connections.Values)
+    {
+      await connection.Peer.DisposeAsync().ConfigureAwait(false);
+      await connection.Peer.WaitForHandlersAsync().ConfigureAwait(false);
+      await connection.CloseAsync().ConfigureAwait(false);
+    }
+    core.Connections.Clear();
+  }
+}
+
+/// <summary>What every connection of a server shares.</summary>
+sealed class ServerCore(ZoneTreeSqlServerOptions options)
+{
+  long nextSessionId;
+
+  public ZoneTreeSqlServerOptions Options { get; } = options;
+
+  public ConcurrentDictionary<SocketPeer, ServerConnection> Connections { get; } = new();
+
+  public ConcurrentDictionary<long, ServerSession> Sessions { get; } = new();
+
+  public string ServerVersion { get; } =
+      typeof(ZoneTreeSqlServer).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+      ?? typeof(ZoneTreeSqlServer).Assembly.GetName().Version?.ToString() ?? "unknown";
+
+  public string EngineVersion { get; } =
+      typeof(ZoneTreeSqlDatabase).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+      ?? typeof(ZoneTreeSqlDatabase).Assembly.GetName().Version?.ToString() ?? "unknown";
+
+  public long NextSessionId() => Interlocked.Increment(ref nextSessionId);
+
+  /// <summary>The database a session asks for: by name, or the default; null when there is none such.</summary>
+  public ZoneTreeSqlDatabase FindDatabase(string name)
+  {
+    var databases = Options.Databases;
+    if (string.IsNullOrEmpty(name))
+    {
+      name = Options.DefaultDatabase;
+      if (string.IsNullOrEmpty(name))
+        return databases.Count == 1 ? databases.Values.First() : null;
+    }
+    return databases.TryGetValue(name, out var database) ? database : null;
+  }
+}
+
+/// <summary>PureGate.Socket's callbacks, routed to the connection of each peer.</summary>
+sealed class ServerHandler(ServerCore core) : ISocketPeerHandler
+{
+  public ValueTask OnConnectedAsync(SocketPeer peer, CancellationToken cancellationToken)
+  {
+    core.Connections[peer] = new ServerConnection(core, peer);
+    return ValueTask.CompletedTask;
+  }
+
+  public ValueTask<SocketResponse> HandleRequestAsync(SocketPeer peer, SocketRequest request, CancellationToken cancellationToken)
+  {
+    if (!core.Connections.TryGetValue(peer, out var connection))
+      return ValueTask.FromResult(SocketResponse.Failed(SocketProtocolError.ConnectionClosed, "The connection is closing."));
+    return connection.HandleRequestAsync(request, cancellationToken);
+  }
+
+  public ValueTask<SocketStreamResponse> HandleStreamAsync(SocketPeer peer, SocketStreamRequest request, CancellationToken cancellationToken)
+  {
+    if (!core.Connections.TryGetValue(peer, out var connection))
+      return ValueTask.FromResult(SocketStreamResponse.Failed(SocketProtocolError.ConnectionClosed, "The connection is closing."));
+    return connection.HandleStreamAsync(request, cancellationToken);
+  }
+
+  // Requests still running see their tokens cancelled, which interrupts their statements; each session closes
+  // once its running request has let go of it. (Waiting here for every handler would wait for this callback.)
+  public ValueTask OnDisconnectedAsync(SocketPeer peer, Exception exception) =>
+      core.Connections.TryRemove(peer, out var connection) ? connection.CloseAsync() : ValueTask.CompletedTask;
+}

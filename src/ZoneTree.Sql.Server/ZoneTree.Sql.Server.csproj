@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <PackageId>ZoneTree.Sql.Server</PackageId>
+    <RootNamespace>ZoneTree.Sql.Server</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+    <Description>ZoneTree.Sql.Server serves ZoneTree.Sql databases to other processes over TCP and Unix sockets, through PureGate.Socket: many sessions per connection, statements by number, results in columnar batches.</Description>
+    <PackageTags>sql, database, server, zonetree, sqlite, mvcc, puregate</PackageTags>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <UsesZoneTreeSql>true</UsesZoneTreeSql>
+    <UsesPureGateSocket>true</UsesPureGateSocket>
+  </PropertyGroup>
+
+  <!-- The wire format, shared with the client as source. -->
+  <ItemGroup>
+    <Compile Include="../Protocol/**/*.cs" Link="Protocol/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="ZoneTree.Sql.Server.Tests" />
+    <InternalsVisibleTo Include="ZoneTree.Sql.Server.Benchmarks" />
+  </ItemGroup>
+
+</Project>

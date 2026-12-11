@@ -1,0 +1,178 @@
+using System.Collections.Concurrent;
+using PureGate.Socket.Protocol;
+using PureGate.Socket.Transport;
+using ZoneTree.Sql.Protocol;
+
+namespace ZoneTree.Sql.Server;
+
+/// <summary>One client connection: its sessions, and the routing of its requests to them.</summary>
+sealed class ServerConnection(ServerCore core, SocketPeer peer)
+{
+  readonly ConcurrentDictionary<long, ServerSession> sessions = new();
+  int closed;
+
+  public ServerCore Core { get; } = core;
+
+  public SocketPeer Peer { get; } = peer;
+
+  public ValueTask<SocketResponse> HandleRequestAsync(SocketRequest request, CancellationToken cancellationToken)
+  {
+    try
+    {
+      if (request.Service == WireProtocol.Service)
+      {
+        switch (request.Operation)
+        {
+          case WireProtocol.Execute:
+            {
+              var reader = new WireReader(request.Payload.Span);
+              var session = FindSession(reader.ReadVarint());
+              return session.ExecuteAsync(request.Payload, reader.Position, cancellationToken);
+            }
+          case WireProtocol.OpenSession:
+            return ValueTask.FromResult(OpenSession(request.Payload.Span));
+          case WireProtocol.Hello:
+            return ValueTask.FromResult(Hello(request.Payload.Span));
+        }
+      }
+      else if (request.Service == WireProtocol.ControlService)
+      {
+        switch (request.Operation)
+        {
+          case WireProtocol.CloseCursor:
+            {
+              var reader = new WireReader(request.Payload.Span);
+              var session = FindSession(reader.ReadVarint());
+              var number = reader.ReadCount();
+              return session.CloseCursorAsync(number);
+            }
+          case WireProtocol.CloseSession:
+            {
+              var reader = new WireReader(request.Payload.Span);
+              return CloseSessionAsync((long)reader.ReadVarint());
+            }
+        }
+      }
+      return ValueTask.FromResult(SocketResponse.Failed(SocketProtocolError.UnsupportedOperation,
+          $"Unknown operation {request.Service}.{request.Operation}."));
+    }
+    catch (Exception e)
+    {
+      return ValueTask.FromResult(Failure(e));
+    }
+  }
+
+  public ValueTask<SocketStreamResponse> HandleStreamAsync(SocketStreamRequest request, CancellationToken cancellationToken)
+  {
+    if (request.Service != WireProtocol.Service || request.Operation != WireProtocol.CursorStream)
+      return ValueTask.FromResult(SocketStreamResponse.Failed(SocketProtocolError.UnsupportedOperation,
+          $"Unknown stream {request.Service}.{request.Operation}."));
+    try
+    {
+      var reader = new WireReader(request.Payload.Span);
+      var session = FindSession(reader.ReadVarint());
+      var number = reader.ReadCount();
+      var batchBytes = reader.ReadCount();
+      return ValueTask.FromResult(SocketStreamResponse.Success(session.OpenCursorStream(number, batchBytes)));
+    }
+    catch (Exception e)
+    {
+      // A stream cannot carry the error before it starts: the message says what failed.
+      return ValueTask.FromResult(SocketStreamResponse.Failed(SocketProtocolError.HandlerFailed, e.Message));
+    }
+  }
+
+  SocketResponse Hello(ReadOnlySpan<byte> payload)
+  {
+    var reader = new WireReader(payload);
+    var version = reader.ReadCount();
+    var output = new WireBuffer(128);
+    if (version != WireProtocol.Version)
+    {
+      output.WriteByte((byte)WireStatus.Error);
+      WireError.Write(output, new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Protocol,
+          $"The server speaks protocol version {WireProtocol.Version}; the client asked for {version}."));
+      return SocketResponse.Success(SqlWireCodec.Instance, output);
+    }
+    output.WriteByte((byte)WireStatus.Ok);
+    output.WriteVarint((ulong)WireProtocol.Version);
+    output.WriteString(Core.ServerVersion);
+    output.WriteString(Core.EngineVersion);
+    output.WriteVarint((ulong)Math.Max(1, Core.Options.MaxActiveSessionsPerConnection));
+    return SocketResponse.Success(SqlWireCodec.Instance, output);
+  }
+
+  SocketResponse OpenSession(ReadOnlySpan<byte> payload)
+  {
+    var reader = new WireReader(payload);
+    var name = reader.ReadString();
+    var flags = (OpenFlags)reader.ReadCount();
+    var output = new WireBuffer(32);
+    try
+    {
+      if (Volatile.Read(ref closed) != 0)
+        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Connection, "The connection is closing.");
+      if (sessions.Count >= Core.Options.MaxSessionsPerConnection)
+        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Busy,
+            $"The connection holds {Core.Options.MaxSessionsPerConnection} sessions, as many as the server allows.");
+      var database = Core.FindDatabase(name)
+          ?? throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.CantOpen,
+              string.IsNullOrEmpty(name) ? "The server has no default database." : $"The server has no database named '{name}'.");
+      var sql = database.OpenSession();
+      if ((flags & OpenFlags.ReadOnly) != 0)
+        sql.ReadOnly = true;
+      var session = new ServerSession(Core.NextSessionId(), this, sql);
+      sessions[session.Id] = session;
+      Core.Sessions[session.Id] = session;
+      output.WriteByte((byte)WireStatus.Ok);
+      output.WriteVarint((ulong)session.Id);
+    }
+    catch (ZoneTreeSqlException e)
+    {
+      output.Truncate(0);
+      output.WriteByte((byte)WireStatus.Error);
+      WireError.Write(output, e);
+    }
+    return SocketResponse.Success(SqlWireCodec.Instance, output);
+  }
+
+  async ValueTask<SocketResponse> CloseSessionAsync(long id)
+  {
+    if (sessions.TryRemove(id, out var session))
+    {
+      Core.Sessions.TryRemove(id, out _);
+      await session.CloseAsync().ConfigureAwait(false);
+    }
+    return SocketResponse.Success();
+  }
+
+  ServerSession FindSession(ulong id)
+  {
+    if (!sessions.TryGetValue((long)id, out var session))
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Misuse, $"The connection has no session {id}.");
+    return session;
+  }
+
+  /// <summary>Closes every session; idempotent. Their uncommitted work rolls back.</summary>
+  public async ValueTask CloseAsync()
+  {
+    if (Interlocked.Exchange(ref closed, 1) != 0)
+      return;
+    foreach (var id in sessions.Keys)
+    {
+      if (sessions.TryRemove(id, out var session))
+      {
+        Core.Sessions.TryRemove(id, out _);
+        await session.CloseAsync().ConfigureAwait(false);
+      }
+    }
+  }
+
+  static SocketResponse Failure(Exception e)
+  {
+    var output = new WireBuffer(128);
+    output.WriteByte((byte)WireStatus.Error);
+    WireError.Write(output, e);
+    return SocketResponse.Success(SqlWireCodec.Instance, output);
+  }
+}

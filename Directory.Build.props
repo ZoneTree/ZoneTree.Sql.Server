@@ -1,0 +1,41 @@
+<Project>
+
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <LangVersion>15.0</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Deterministic>true</Deterministic>
+    <NeutralLanguage>en-US</NeutralLanguage>
+    <Copyright>Ahmed Yasin Koculu</Copyright>
+    <Authors>Ahmed Yasin Koculu</Authors>
+    <Company>ZoneTree</Company>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://zonetree.dev</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/ZoneTree/ZoneTree.Sql.Server</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <Version>1.0.0</Version>
+    <!-- Packages carry their symbols (.snupkg) and source links to the repository. -->
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+  </PropertyGroup>
+
+  <!-- CI builds map source paths for reproducible packages; local builds keep real paths in stack traces. -->
+  <PropertyGroup Condition="'$(GITHUB_ACTIONS)' == 'true'">
+    <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+  </PropertyGroup>
+
+  <!--
+    ZoneTree.Sql and PureGate.Socket: their source when the repository is cloned next to this one, their
+    package otherwise. The server needs features of theirs that ship before it does, so development builds
+    against the clones; `dotnet build -p:UsePackages=true` builds against the packages instead.
+  -->
+  <PropertyGroup Condition="'$(UsePackages)' != 'true'">
+    <ZoneTreeSqlProject Condition="Exists('$(MSBuildThisFileDirectory)../ZoneTree.Sql/src/ZoneTree.Sql/ZoneTree.Sql.csproj')">$(MSBuildThisFileDirectory)../ZoneTree.Sql/src/ZoneTree.Sql/ZoneTree.Sql.csproj</ZoneTreeSqlProject>
+    <PureGateSocketProject Condition="Exists('$(MSBuildThisFileDirectory)../PureGate.Socket/src/PureGate.Socket/PureGate.Socket.csproj')">$(MSBuildThisFileDirectory)../PureGate.Socket/src/PureGate.Socket/PureGate.Socket.csproj</PureGateSocketProject>
+  </PropertyGroup>
+
+</Project>

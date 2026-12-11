@@ -1,0 +1,554 @@
+using System.Runtime.CompilerServices;
+using PureGate.Socket.Protocol;
+using ZoneTree.Sql.Parsing;
+using ZoneTree.Sql.Protocol;
+
+namespace ZoneTree.Sql.Server;
+
+/// <summary>
+/// A client's session: one <see cref="ZoneTreeSqlSession"/> and its numbered statements. Requests run on the
+/// PureGate.Socket worker that received them, one at a time per session (the gate); only a durable commit's sync
+/// is awaited, through ZoneTree.Sql's asynchronous execution.
+/// </summary>
+sealed class ServerSession
+{
+  /// <summary>The rows of one batch at most, so a scan of narrow rows still streams.</summary>
+  const int MaxBatchRows = 64 * 1024;
+
+  readonly SemaphoreSlim gate = new(1, 1);
+  readonly List<ServerStatement> statements = [];
+  readonly WireBuffer response = new(1024);
+  readonly BatchWriter batch = new();
+  readonly Func<ZoneTreeSqlSession, int> atomicBody;
+  readonly ServerCore core;
+  // The statements whose columns the response being built carries: forgotten again if it is cut back.
+  readonly List<(ServerStatement Entry, int Index)> sentColumns = [];
+  bool closed;
+
+  // The state of the atomic execution in progress, read by atomicBody.
+  ReadOnlyMemory<byte> atomicPayload;
+  int atomicOffset;
+  int atomicItems;
+  int atomicResultsStart;
+  TimeSpan atomicTimeout;
+
+  public ServerSession(long id, ServerConnection connection, ZoneTreeSqlSession sql)
+  {
+    Id = id;
+    Sql = sql;
+    core = connection.Core;
+    atomicBody = RunAtomicBody;
+  }
+
+  public long Id { get; }
+
+  public ZoneTreeSqlSession Sql { get; }
+
+  /// <summary>
+  /// Runs an execute request. Its layout (docs/protocol.md): flags, [attempts], timeout in milliseconds, the
+  /// first batch's byte budget, the item count, then the items.
+  /// </summary>
+  [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+  public async ValueTask<SocketResponse> ExecuteAsync(ReadOnlyMemory<byte> payload, int offset, CancellationToken cancellationToken)
+  {
+    await ExecuteCoreAsync(payload, offset, cancellationToken).ConfigureAwait(false);
+    // The codec copies the response when PureGate.Socket sends it; the client sends this session's next
+    // request only after it has the response, so the buffer is not reused before then.
+    return SocketResponse.Success(SqlWireCodec.Instance, response);
+  }
+
+  /// <summary>The response of the last execution.</summary>
+  internal WireBuffer Response => response;
+
+  /// <summary>Runs an execute request, writing its response into <see cref="Response"/>.</summary>
+  [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+  internal async ValueTask ExecuteCoreAsync(ReadOnlyMemory<byte> payload, int offset, CancellationToken cancellationToken)
+  {
+    await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+    try
+    {
+      response.Clear();
+      sentColumns.Clear();
+      response.WriteByte((byte)WireStatus.Ok);
+      try
+      {
+        if (closed)
+          throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Misuse, "The session is closed.");
+        var reader = new WireReader(payload.Span, offset);
+        var flags = (ExecuteFlags)reader.ReadCount();
+        var attempts = (flags & ExecuteFlags.Atomic) != 0 ? Math.Max(1, reader.ReadCount()) : 1;
+        var timeoutMs = reader.ReadVarint();
+        var budget = reader.ReadCount();
+        if (budget == 0)
+          budget = core.Options.FirstBatchBytes;
+        var items = reader.ReadCount();
+        offset = reader.Position;
+        var timeout = timeoutMs == 0 ? TimeSpan.Zero : TimeSpan.FromMilliseconds(timeoutMs);
+
+        if ((flags & ExecuteFlags.Reset) != 0)
+          Reset();
+        // Every text and key definition takes effect, whether or not the execution reaches its item.
+        Define(payload.Span, offset, items);
+
+        var countAt = response.Reserve(4);
+        int results;
+        if ((flags & ExecuteFlags.Atomic) != 0)
+          results = await RunAtomicAsync(payload, offset, items, attempts, timeout).ConfigureAwait(false);
+        else
+          results = await RunAsync(payload, offset, items, timeout, budget, cancellationToken).ConfigureAwait(false);
+        response.PatchInt32(countAt, results);
+        response.WriteByte((byte)(Sql.InTransaction ? SessionState.InTransaction : SessionState.None));
+      }
+      catch (Exception e) when (e is ZoneTreeSqlException or WireFormatException)
+      {
+        ForgetColumnsFrom(0);
+        response.Clear();
+        response.WriteByte((byte)WireStatus.Error);
+        WireError.Write(response, e);
+      }
+    }
+    finally
+    {
+      gate.Release();
+    }
+  }
+
+  void Reset()
+  {
+    foreach (var s in statements)
+      s?.CloseCursor();
+    if (Sql.InTransaction)
+      Sql.Rollback();
+  }
+
+  /// <summary>The first pass over the items: defines the texts and keys they carry.</summary>
+  void Define(ReadOnlySpan<byte> payload, int offset, int items)
+  {
+    var reader = new WireReader(payload, offset);
+    for (var i = 0; i < items; ++i)
+    {
+      var head = reader.ReadVarint();
+      var itemFlags = (ItemFlags)(head & 7);
+      var number = head >> 3;
+      if (number == 0 || number > int.MaxValue)
+        throw new WireFormatException("A statement number is out of range.");
+      ServerStatement entry;
+      if ((itemFlags & ItemFlags.HasText) != 0)
+      {
+        var sql = reader.ReadString() ?? string.Empty;
+        entry = Entry((int)number, create: true);
+        entry.CloseCursor();
+        entry.Define(Sql, sql);
+      }
+      else
+        entry = Entry((int)number, create: false);
+      if ((itemFlags & ItemFlags.HasStart) != 0)
+        reader.ReadCount();
+      var count = reader.ReadCount();
+      if ((itemFlags & ItemFlags.HasKeys) != 0)
+        entry.ReadKeys(ref reader, count);
+      for (var p = 0; p < count; ++p)
+        SkipValue(ref reader);
+    }
+  }
+
+  ServerStatement Entry(int number, bool create)
+  {
+    while (statements.Count < number)
+    {
+      if (!create)
+        throw new WireFormatException($"The session has no statement {number}.");
+      statements.Add(null);
+    }
+    var entry = statements[number - 1];
+    if (entry == null)
+    {
+      if (!create)
+        throw new WireFormatException($"The session has no statement {number}.");
+      entry = statements[number - 1] = new ServerStatement();
+    }
+    return entry;
+  }
+
+  /// <summary>Reads an item's head and values, ready to run; keys were applied by <see cref="Define"/>, and again here.</summary>
+  ServerStatement ReadItem(ReadOnlySpan<byte> payload, ref int offset, out int start)
+  {
+    var reader = new WireReader(payload, offset);
+    var head = reader.ReadVarint();
+    var itemFlags = (ItemFlags)(head & 7);
+    var entry = Entry((int)(head >> 3), create: false);
+    if ((itemFlags & ItemFlags.HasText) != 0)
+      reader.ReadStringBytes(out _);
+    start = (itemFlags & ItemFlags.HasStart) != 0 ? reader.ReadCount() : 0;
+    var count = reader.ReadCount();
+    // An item may repeat a statement with other keys: the keys in force are the item's own.
+    if ((itemFlags & ItemFlags.HasKeys) != 0)
+      entry.ReadKeys(ref reader, count);
+    entry.ReadValues(ref reader, count);
+    offset = reader.Position;
+    if (start < 0 || start >= entry.Statements.Count)
+      throw new WireFormatException($"The text has no statement {start}.");
+    return entry;
+  }
+
+  static void SkipValue(ref WireReader reader)
+  {
+    var tag = reader.ReadByte();
+    if ((tag & WireValue.NullBit) != 0)
+      return;
+    var type = WireValue.ReadType(tag);
+    var width = WireValue.BatchWidth(type);
+    if (width < 0)
+      reader.ReadLengthPrefixed();
+    else if (width > 0)
+      reader.Skip(type is Types.SqlType.Decimal or Types.SqlType.Uuid ? 16 : 8);
+  }
+
+  [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+  async ValueTask<int> RunAsync(ReadOnlyMemory<byte> payload, int offset, int items, TimeSpan timeout, int budget, CancellationToken cancellationToken)
+  {
+    var results = 0;
+    for (var i = 0; i < items; ++i)
+    {
+      var entry = ReadItem(payload.Span, ref offset, out var start);
+      entry.CloseCursor();
+      for (var s = start; s < entry.Statements.Count; ++s)
+      {
+        ++results;
+        if (!await RunStatementAsync(entry, s, timeout, budget, cancellationToken).ConfigureAwait(false))
+          return results;
+      }
+    }
+    return results;
+  }
+
+  /// <summary>
+  /// Runs one statement and writes its result. Returns false when the execution stops here: the statement
+  /// failed, or its cursor stays open.
+  /// </summary>
+  [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+  async ValueTask<bool> RunStatementAsync(ServerStatement entry, int index, TimeSpan timeout, int budget, CancellationToken cancellationToken)
+  {
+    var statement = entry.Statements[index];
+    var flagsAt = response.Reserve(1);
+    var flags = index == entry.Statements.Count - 1 ? ResultFlags.LastOfItem : ResultFlags.None;
+    var columnsMark = sentColumns.Count;
+    try
+    {
+      statement.Reset();
+      entry.Bind(index);
+      if (statement.Timeout != timeout)
+        statement.Timeout = timeout;
+      var step = statement.StepAsync(cancellationToken);
+      var hasRow = step.IsCompletedSuccessfully ? step.Result : await step.ConfigureAwait(false);
+      var columns = statement.ColumnCount;
+      if (columns > 0 && entry.ColumnsChanged(index, statement, columns))
+      {
+        flags |= ResultFlags.HasColumns;
+        sentColumns.Add((entry, index));
+        WriteColumns(statement, columns);
+      }
+      var more = false;
+      if (hasRow)
+      {
+        flags |= ResultFlags.HasRows;
+        var stage = StageAsync(statement, columns, budget, MaxBatchRows, cancellationToken);
+        more = stage.IsCompletedSuccessfully ? stage.Result : await stage.ConfigureAwait(false);
+        batch.WriteTo(response);
+        if (more)
+        {
+          flags |= ResultFlags.HasMore;
+          entry.Cursor = index;
+        }
+      }
+      if (!more && IsDml(statement))
+        flags |= ResultFlags.IsDml;
+      response.WriteVarint((flags & ResultFlags.IsDml) != 0 ? (ulong)Sql.Changes : 0);
+      response.WriteZigzag(Sql.LastInsertRowid);
+      response.Array[flagsAt] = (byte)flags;
+      return !more;
+    }
+    catch (Exception e) when (e is not WireFormatException)
+    {
+      ForgetColumnsFrom(columnsMark);
+      response.Truncate(flagsAt + 1);
+      response.Array[flagsAt] = (byte)(ResultFlags.Error | (flags & ResultFlags.LastOfItem));
+      WireError.Write(response, e);
+      entry.Cursor = -1;
+      ResetQuietly(statement);
+      return false;
+    }
+  }
+
+  /// <summary>
+  /// Stages the current row and the rows after it into <see cref="batch"/> until the budget fills or the rows
+  /// end. Returns true when rows remain: the statement is then positioned on the next row to send.
+  /// </summary>
+  [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+  internal async ValueTask<bool> StageAsync(ZoneTreeSqlStatement statement, int columns, long budget, int maxRows, CancellationToken cancellationToken)
+  {
+    batch.Begin(columns);
+    while (true)
+    {
+      if (!StageRow(statement, columns))
+        return true;
+      var full = batch.Rows >= maxRows || batch.Bytes >= budget;
+      var step = statement.StepAsync(cancellationToken);
+      var more = step.IsCompletedSuccessfully ? step.Result : await step.ConfigureAwait(false);
+      if (!more)
+        return false;
+      if (full)
+        return true;
+    }
+  }
+
+  /// <summary>Stages every remaining row, for a statement of an atomic execution.</summary>
+  void StageAll(ZoneTreeSqlStatement statement, int columns)
+  {
+    batch.Begin(columns);
+    do
+    {
+      if (!StageRow(statement, columns))
+        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Mismatch,
+            "A result column changed its type between rows, which an atomic execution cannot send in one batch.");
+    }
+    while (statement.Step());
+  }
+
+  /// <summary>Stages the current row; false when one of its values does not fit its column's type in the batch.</summary>
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  bool StageRow(ZoneTreeSqlStatement statement, int columns)
+  {
+    batch.BeginRow();
+    for (var c = 0; c < columns; ++c)
+    {
+      if (!batch.Add(c, statement.GetValue(c)))
+      {
+        batch.RollbackRow();
+        return false;
+      }
+    }
+    batch.CommitRow();
+    return true;
+  }
+
+  /// <summary>Forgets the columns recorded as sent since <paramref name="mark"/>: the response no longer carries them.</summary>
+  void ForgetColumnsFrom(int mark)
+  {
+    for (var i = sentColumns.Count - 1; i >= mark; --i)
+      sentColumns[i].Entry.ForgetColumns(sentColumns[i].Index);
+    sentColumns.RemoveRange(mark, sentColumns.Count - mark);
+  }
+
+  void WriteColumns(ZoneTreeSqlStatement statement, int columns)
+  {
+    response.WriteVarint((ulong)columns);
+    for (var c = 0; c < columns; ++c)
+    {
+      response.WriteString(statement.GetName(c));
+      response.WriteByte((byte)statement.GetColumnType(c));
+      response.WriteString(statement.GetDeclaredType(c));
+    }
+  }
+
+  static bool IsDml(ZoneTreeSqlStatement statement) =>
+      statement.Syntax is InsertStatement or UpdateStatement or DeleteStatement;
+
+  static void ResetQuietly(ZoneTreeSqlStatement statement)
+  {
+    try
+    {
+      statement.Reset();
+    }
+    catch (ZoneTreeSqlException)
+    {
+    }
+  }
+
+  // ───────────────────────────── Atomic executions ─────────────────────────────
+
+  [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+  async ValueTask<int> RunAtomicAsync(ReadOnlyMemory<byte> payload, int offset, int items, int attempts, TimeSpan timeout)
+  {
+    atomicPayload = payload;
+    atomicOffset = offset;
+    atomicItems = items;
+    atomicTimeout = timeout;
+    atomicResultsStart = response.Length;
+    try
+    {
+      return await Sql.ExecuteAsync(atomicBody, attempts).ConfigureAwait(false);
+    }
+    catch (Exception e) when (e is ZoneTreeSqlException)
+    {
+      // The transaction rolled back: one result, the error.
+      ForgetColumnsFrom(0);
+      response.Truncate(atomicResultsStart);
+      response.WriteByte((byte)ResultFlags.Error);
+      WireError.Write(response, e);
+      return 1;
+    }
+    finally
+    {
+      atomicPayload = default;
+    }
+  }
+
+  /// <summary>One attempt of an atomic execution, inside the transaction ZoneTree.Sql runs it in.</summary>
+  int RunAtomicBody(ZoneTreeSqlSession session)
+  {
+    // An attempt after a conflict starts over: what the last attempt wrote is gone, its columns too.
+    ForgetColumnsFrom(0);
+    response.Truncate(atomicResultsStart);
+    var offset = atomicOffset;
+    var results = 0;
+    for (var i = 0; i < atomicItems; ++i)
+    {
+      var entry = ReadItem(atomicPayload.Span, ref offset, out var start);
+      entry.CloseCursor();
+      for (var s = start; s < entry.Statements.Count; ++s)
+      {
+        ++results;
+        RunAtomicStatement(entry, s);
+      }
+    }
+    return results;
+  }
+
+  void RunAtomicStatement(ServerStatement entry, int index)
+  {
+    var statement = entry.Statements[index];
+    var flagsAt = response.Reserve(1);
+    var flags = index == entry.Statements.Count - 1 ? ResultFlags.LastOfItem : ResultFlags.None;
+    statement.Reset();
+    entry.Bind(index);
+    if (statement.Timeout != atomicTimeout)
+      statement.Timeout = atomicTimeout;
+    var hasRow = statement.Step();
+    var columns = statement.ColumnCount;
+    if (columns > 0 && entry.ColumnsChanged(index, statement, columns))
+    {
+      flags |= ResultFlags.HasColumns;
+      sentColumns.Add((entry, index));
+      WriteColumns(statement, columns);
+    }
+    if (hasRow)
+    {
+      flags |= ResultFlags.HasRows;
+      StageAll(statement, columns);
+      batch.WriteTo(response);
+    }
+    if (IsDml(statement))
+      flags |= ResultFlags.IsDml;
+    response.WriteVarint((flags & ResultFlags.IsDml) != 0 ? (ulong)Sql.Changes : 0);
+    response.WriteZigzag(Sql.LastInsertRowid);
+    response.Array[flagsAt] = (byte)flags;
+  }
+
+  // ───────────────────────────── Cursors ─────────────────────────────
+
+  public CursorStream OpenCursorStream(int number, int batchBytes)
+  {
+    var entry = number >= 1 && number <= statements.Count ? statements[number - 1] : null;
+    if (entry == null || entry.Cursor < 0)
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Misuse, $"Statement {number} has no open cursor.");
+    return new CursorStream(this, entry, batchBytes > 0 ? batchBytes : core.Options.StreamBatchBytes);
+  }
+
+  /// <summary>Writes the cursor's next message into <paramref name="output"/>: a batch, then its end or error.</summary>
+  [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+  internal async ValueTask<bool> NextCursorMessageAsync(ServerStatement entry, int batchBytes, WireBuffer output, CancellationToken cancellationToken)
+  {
+    await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+    try
+    {
+      output.Clear();
+      var index = entry.Cursor;
+      if (closed || index < 0)
+      {
+        var at = BeginMessage(output, StreamMessage.Error);
+        WireError.Write(output, new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Misuse, "The cursor was closed."));
+        EndMessage(output, at);
+        return false;
+      }
+      var statement = entry.Statements[index];
+      try
+      {
+        var columns = statement.ColumnCount;
+        var stage = StageAsync(statement, columns, batchBytes, MaxBatchRows, cancellationToken);
+        var more = stage.IsCompletedSuccessfully ? stage.Result : await stage.ConfigureAwait(false);
+        var at = BeginMessage(output, StreamMessage.Batch);
+        batch.WriteTo(output);
+        EndMessage(output, at);
+        if (more)
+          return true;
+        entry.Cursor = -1;
+        var dml = IsDml(statement);
+        at = BeginMessage(output, StreamMessage.End);
+        output.WriteByte((byte)(dml ? ResultFlags.IsDml : ResultFlags.None));
+        output.WriteVarint(dml ? (ulong)Sql.Changes : 0);
+        output.WriteZigzag(Sql.LastInsertRowid);
+        output.WriteByte((byte)(Sql.InTransaction ? SessionState.InTransaction : SessionState.None));
+        EndMessage(output, at);
+        return false;
+      }
+      catch (Exception e)
+      {
+        output.Clear();
+        var at = BeginMessage(output, StreamMessage.Error);
+        WireError.Write(output, e);
+        EndMessage(output, at);
+        entry.Cursor = -1;
+        ResetQuietly(statement);
+        return false;
+      }
+    }
+    finally
+    {
+      gate.Release();
+    }
+  }
+
+  /// <summary>A stream message: its kind, then the length of its body, filled in by <see cref="EndMessage"/>.</summary>
+  static int BeginMessage(WireBuffer output, StreamMessage kind)
+  {
+    output.WriteByte((byte)kind);
+    return output.Reserve(4);
+  }
+
+  static void EndMessage(WireBuffer output, int lengthAt) => output.PatchInt32(lengthAt, output.Length - lengthAt - 4);
+
+  public async ValueTask<SocketResponse> CloseCursorAsync(int number)
+  {
+    await gate.WaitAsync().ConfigureAwait(false);
+    try
+    {
+      if (number >= 1 && number <= statements.Count)
+        statements[number - 1]?.CloseCursor();
+    }
+    finally
+    {
+      gate.Release();
+    }
+    return SocketResponse.Success();
+  }
+
+  /// <summary>Closes the session: a running statement is interrupted, and what it had not committed rolls back.</summary>
+  public async ValueTask CloseAsync()
+  {
+    closed = true;
+    Sql.Interrupt();
+    await gate.WaitAsync().ConfigureAwait(false);
+    try
+    {
+      foreach (var s in statements)
+        s?.Dispose();
+      statements.Clear();
+      Sql.Dispose();
+    }
+    finally
+    {
+      gate.Release();
+    }
+  }
+}

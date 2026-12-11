@@ -1,0 +1,124 @@
+namespace ZoneTree.Sql.Protocol;
+
+/// <summary>
+/// The names and numbers of the ZoneTree.Sql wire protocol, version 1. docs/protocol.md describes the bytes.
+/// </summary>
+static class WireProtocol
+{
+  /// <summary>The protocol version this build speaks.</summary>
+  public const int Version = 1;
+
+  /// <summary>The default TCP port: "ZONE" on a phone keypad; unassigned in IANA's registry.</summary>
+  public const int DefaultPort = 9663;
+
+  /// <summary>The PureGate.Socket service of SQL work, run by the general handlers.</summary>
+  public const string Service = "sql";
+
+  /// <summary>
+  /// The PureGate.Socket service of control operations, run by a handler lane of their own so that they are
+  /// served while SQL holds every general handler.
+  /// </summary>
+  public const string ControlService = "sqlctl";
+
+  public const string Hello = "hello";
+  public const string OpenSession = "session.open";
+  public const string Execute = "execute";
+  public const string CursorStream = "cursor.stream";
+
+  public const string CloseSession = "session.close";
+  public const string CloseCursor = "cursor.close";
+
+  /// <summary>The first-batch byte budget a server uses when a request leaves it to the server.</summary>
+  public const int DefaultFirstBatchBytes = 256 * 1024;
+
+  /// <summary>The byte budget of each batch of a cursor stream.</summary>
+  public const int DefaultStreamBatchBytes = 256 * 1024;
+}
+
+/// <summary>The first byte of every response.</summary>
+enum WireStatus : byte
+{
+  Ok = 0,
+  Error = 1,
+}
+
+/// <summary>Flags of an execute request.</summary>
+[Flags]
+enum ExecuteFlags
+{
+  None = 0,
+
+  /// <summary>Run every statement in one transaction, run again on a conflict; a varint of attempts follows.</summary>
+  Atomic = 1,
+
+  /// <summary>Reset the session before the statements, as a pooled session is reset for its next user.</summary>
+  Reset = 2,
+}
+
+/// <summary>The low bits of an execute item's head; the statement number fills the rest.</summary>
+[Flags]
+enum ItemFlags
+{
+  None = 0,
+
+  /// <summary>The statement's SQL text follows: the number's first use in the session, or a new text for it.</summary>
+  HasText = 1,
+
+  /// <summary>The parameters' keys (names or indexes) follow: the first execution, or keys that changed.</summary>
+  HasKeys = 2,
+
+  /// <summary>A varint follows: the statement of a script to start at, continuing after a cursor.</summary>
+  HasStart = 4,
+}
+
+/// <summary>The flags that open each statement result.</summary>
+[Flags]
+enum ResultFlags
+{
+  None = 0,
+
+  /// <summary>The result columns follow: the statement's first result in the session, or columns that changed.</summary>
+  HasColumns = 1,
+
+  /// <summary>A batch of rows follows.</summary>
+  HasRows = 2,
+
+  /// <summary>Rows remain: the statement's cursor stays open, and the execution stopped after it.</summary>
+  HasMore = 4,
+
+  /// <summary>The statement is an INSERT, UPDATE or DELETE: its changes count.</summary>
+  IsDml = 8,
+
+  /// <summary>The statement failed: an error follows, and the execution stopped at it.</summary>
+  Error = 16,
+
+  /// <summary>The last statement of its item's text: the next result belongs to the next item.</summary>
+  LastOfItem = 32,
+}
+
+/// <summary>The session state that closes an execute response.</summary>
+[Flags]
+enum SessionState : byte
+{
+  None = 0,
+  InTransaction = 1,
+}
+
+/// <summary>The kinds of message in a cursor stream.</summary>
+enum StreamMessage : byte
+{
+  Batch = 1,
+  End = 2,
+  Error = 3,
+}
+
+/// <summary>Flags of a session open request.</summary>
+[Flags]
+enum OpenFlags
+{
+  None = 0,
+  ReadOnly = 1,
+}
+
+/// <summary>A message that does not follow the protocol.</summary>
+sealed class WireFormatException(string message) : Exception(message);

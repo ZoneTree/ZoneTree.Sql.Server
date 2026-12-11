@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <PackageId>ZoneTree.Sql.Client</PackageId>
+    <RootNamespace>ZoneTree.Sql.Client</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+    <Description>The client of ZoneTree.Sql.Server: a native API shaped like ZoneTree.Sql's, and an ADO.NET provider, over PureGate.Socket.</Description>
+    <PackageTags>sql, database, client, ado.net, zonetree, sqlite, puregate</PackageTags>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <UsesZoneTreeSql>true</UsesZoneTreeSql>
+    <UsesPureGateSocket>true</UsesPureGateSocket>
+  </PropertyGroup>
+
+  <!-- The wire format, shared with the server as source. -->
+  <ItemGroup>
+    <Compile Include="../Protocol/**/*.cs" Link="Protocol/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="ZoneTree.Sql.Client.Tests" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,55 @@
+name: Build and Test
+
+on:
+  push:
+    branches: ['main']
+    paths-ignore:
+      - '**.md'
+  pull_request:
+    branches: ['main']
+    paths-ignore:
+      - '**.md'
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  build:
+    name: Build and test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      # The server builds against ZoneTree.Sql and PureGate.Socket cloned next to it, until the releases it needs
+      # ship (Directory.Build.props): the same layout as a developer's machine.
+      - uses: actions/checkout@v7
+        with:
+          path: ZoneTree.Sql.Server
+      - uses: actions/checkout@v7
+        with:
+          repository: ZoneTree/ZoneTree.Sql
+          path: ZoneTree.Sql
+      - uses: actions/checkout@v7
+        with:
+          repository: PureGate/PureGate.Socket
+          path: PureGate.Socket
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            11.0.x
+            10.0.x
+      - name: Restore dependencies
+        working-directory: ZoneTree.Sql.Server
+        run: dotnet restore
+      - name: Build
+        working-directory: ZoneTree.Sql.Server
+        run: dotnet build --configuration Release --no-restore
+      # A test that hangs fails the run with the hanging test's name instead of waiting for the job timeout.
+      - name: Test
+        working-directory: ZoneTree.Sql.Server
+        run: dotnet test --no-build --configuration Release --verbosity normal --blame-hang --blame-hang-timeout 10m

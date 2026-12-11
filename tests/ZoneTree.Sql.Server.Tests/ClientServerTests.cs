@@ -1,0 +1,364 @@
+using ZoneTree.Sql.Client;
+using ZoneTree.Sql.Parsing;
+using ZoneTree.Sql.Types;
+
+namespace ZoneTree.Sql.Server.Tests;
+
+public sealed class ClientServerTests : ServerTestBase
+{
+  [Test]
+  public async Task HelloReportsVersions()
+  {
+    Assert.That(Client.ProtocolVersion, Is.EqualTo(1));
+    Assert.That(Client.ServerVersion, Is.Not.Empty);
+    Assert.That(Client.EngineVersion, Is.Not.Empty);
+    await Task.CompletedTask;
+  }
+
+  [Test]
+  public async Task CreateInsertSelect()
+  {
+    await Session.ExecuteAsync("CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, price DECIMAL(10, 2) NOT NULL)");
+    Assert.That(await Session.ExecuteAsync("INSERT INTO products (name, price) VALUES (?1, ?2)", "Keyboard", 49.90m), Is.EqualTo(1));
+    Assert.That(Session.LastInsertRowid, Is.EqualTo(1));
+    await Session.ExecuteAsync("INSERT INTO products (name, price) VALUES (?1, ?2)", "Mouse", 19.50m);
+    Assert.That(Session.LastInsertRowid, Is.EqualTo(2));
+    Assert.That(Session.Changes, Is.EqualTo(1));
+
+    Assert.That(await Session.ExecuteScalarAsync("SELECT count(*) FROM products"), Is.EqualTo(2L));
+    var query = Session.Prepare("SELECT name, price FROM products WHERE price < ?1 ORDER BY name");
+    query.Bind(1, 30m);
+    Assert.That(await query.StepAsync(), Is.True);
+    Assert.That(query.ColumnCount, Is.EqualTo(2));
+    Assert.That(query.GetName(0), Is.EqualTo("name"));
+    Assert.That(query.GetColumnType(1), Is.EqualTo(SqlType.Decimal));
+    Assert.That(query.GetString(0), Is.EqualTo("Mouse"));
+    Assert.That(query.GetDecimal(1), Is.EqualTo(19.50m));
+    Assert.That(await query.StepAsync(), Is.False);
+    Assert.That(await query.StepAsync(), Is.False, "A finished statement stays finished until it is reset.");
+    await query.ResetAsync();
+    query.Bind(1, 100m);
+    Assert.That(await Rows(query), Has.Count.EqualTo(2));
+  }
+
+  [Test]
+  public async Task EveryTypeRoundTrips()
+  {
+    await Session.ExecuteAsync("""
+        CREATE TABLE t (
+          i INTEGER, r REAL, s TEXT, b BLOB, f BOOLEAN, d DECIMAL(20, 4),
+          day DATE, tod TIME, ts TIMESTAMP, u UUID, j JSON)
+        """);
+    var guid = Guid.NewGuid();
+    var stamp = new DateTime(2026, 12, 11, 13, 14, 15).AddTicks(1234567);
+    var insert = Session.Prepare("INSERT INTO t VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)");
+    insert.Bind(1, long.MinValue);
+    insert.Bind(2, -1.5e300);
+    insert.Bind(3, "héllo wörld ✓");
+    insert.Bind(4, new byte[] { 0, 1, 2, 255 });
+    insert.Bind(5, true);
+    insert.Bind(6, -12345678.9012m);
+    insert.Bind(7, new DateOnly(2026, 12, 11));
+    insert.Bind(8, new TimeOnly(23, 59, 58, 999));
+    insert.Bind(9, stamp);
+    insert.Bind(10, guid);
+    insert.Bind(11, "{\"a\":[1,2]}");
+    Assert.That(await insert.ExecuteAsync(), Is.EqualTo(1));
+    await Session.ExecuteAsync("INSERT INTO t VALUES (NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)");
+
+    var rows = await Query("SELECT * FROM t ORDER BY i NULLS LAST");
+    Assert.That(rows, Has.Count.EqualTo(2));
+    Assert.That(rows[0], Is.EqualTo(new object[]
+    {
+      long.MinValue, -1.5e300, "héllo wörld ✓", new byte[] { 0, 1, 2, 255 }, true, -12345678.9012m,
+      new DateOnly(2026, 12, 11), new TimeOnly(23, 59, 58, 999), stamp, guid, "{\"a\":[1,2]}",
+    }));
+    Assert.That(rows[1], Is.All.EqualTo(DBNull.Value));
+
+    // The same rows as an embedded session of the same database sees them.
+    using var embedded = Database.OpenSession();
+    using var statement = embedded.Prepare("SELECT * FROM t ORDER BY i NULLS LAST");
+    Assert.That(rows, Is.EqualTo(Rows(statement)));
+  }
+
+  [Test]
+  public async Task NamedParametersBindByName()
+  {
+    await Session.ExecuteAsync("CREATE TABLE t (a INTEGER, b TEXT)");
+    var insert = Session.Prepare("INSERT INTO t VALUES (@a, :b)");
+    for (var i = 0; i < 10; ++i)
+    {
+      insert.Bind("@a", i);
+      insert.Bind("b", $"v{i}");
+      await insert.ExecuteAsync();
+    }
+    Assert.That(await Session.ExecuteScalarAsync("SELECT group_concat(b, ',') FROM t WHERE a >= 8"), Is.EqualTo("v8,v9"));
+  }
+
+  [Test]
+  public async Task UnboundParametersAreNull()
+  {
+    var query = Session.Prepare("SELECT ?1 IS NULL, ?2");
+    query.Bind(2, 7);
+    Assert.That(await Rows(query), Is.EqualTo(new[] { new object[] { true, 7L } }));
+    query.ClearBindings();
+    query.Bind(1, 5);
+    Assert.That(await Rows(query), Is.EqualTo(new[] { new object[] { false, DBNull.Value } }));
+  }
+
+  [Test]
+  public async Task SyntaxErrorsAreTheEngines()
+  {
+    using var embedded = Database.OpenSession();
+    var expected = Assert.Throws<SqlSyntaxException>(() => embedded.Execute("SELECT FROM WHERE"));
+    var actual = Assert.ThrowsAsync<SqlSyntaxException>(async () => await Session.ExecuteAsync("SELECT FROM WHERE"));
+    Assert.That(actual.Message, Is.EqualTo(expected.Message));
+    Assert.That(actual.Line, Is.EqualTo(expected.Line));
+    Assert.That(actual.Column, Is.EqualTo(expected.Column));
+    Assert.That(actual.Position, Is.EqualTo(expected.Position));
+    // The session goes on.
+    Assert.That(await Session.ExecuteScalarAsync("SELECT 1"), Is.EqualTo(1L));
+  }
+
+  [Test]
+  public async Task ConstraintErrorsKeepTheirKind()
+  {
+    await Session.ExecuteAsync("CREATE TABLE t (id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL)");
+    await Session.ExecuteAsync("INSERT INTO t (email) VALUES ('a@b')");
+    var e = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await Session.ExecuteAsync("INSERT INTO t (email) VALUES ('a@b')"));
+    Assert.That(e.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Constraint));
+    Assert.That(e.Constraint, Is.EqualTo(ZoneTreeSqlConstraint.Unique));
+    Assert.That(e.Message, Is.EqualTo("UNIQUE constraint failed: t.email"));
+    var n = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await Session.ExecuteAsync("INSERT INTO t (email) VALUES (NULL)"));
+    Assert.That(n.Constraint, Is.EqualTo(ZoneTreeSqlConstraint.NotNull));
+  }
+
+  [Test]
+  public async Task TransactionsCommitAndRollBack()
+  {
+    await Session.ExecuteAsync("CREATE TABLE t (n INTEGER)");
+    await Session.BeginTransactionAsync();
+    Assert.That(Session.InTransaction, Is.True);
+    await Session.ExecuteAsync("INSERT INTO t VALUES (1)");
+    await Session.RollbackAsync();
+    Assert.That(Session.InTransaction, Is.False);
+    Assert.That(await Session.ExecuteScalarAsync("SELECT count(*) FROM t"), Is.EqualTo(0L));
+
+    await Session.ExecuteAsync("BEGIN");
+    Assert.That(Session.InTransaction, Is.True, "SQL text changes the session's state too.");
+    await Session.ExecuteAsync("INSERT INTO t VALUES (2)");
+    // Another session does not see the uncommitted row.
+    await using (var other = await Client.OpenSessionAsync())
+      Assert.That(await other.ExecuteScalarAsync("SELECT count(*) FROM t"), Is.EqualTo(0L));
+    await Session.CommitAsync();
+    await using (var other = await Client.OpenSessionAsync())
+      Assert.That(await other.ExecuteScalarAsync("SELECT count(*) FROM t"), Is.EqualTo(1L));
+  }
+
+  [Test]
+  public async Task LargeResultsStreamThroughTheCursor()
+  {
+    const int count = 200_000;
+    var query = Session.Prepare(
+        "SELECT value, printf('row %d with some text to make it wider', value), value * 0.5 FROM generate_series(1, ?1)");
+    query.Bind(1, count);
+    long sum = 0;
+    var rows = 0;
+    while (await query.StepAsync())
+    {
+      ++rows;
+      sum += query.GetInt64(0);
+      if (rows == 1 || rows == count)
+      {
+        Assert.That(query.GetString(1), Is.EqualTo($"row {rows} with some text to make it wider"));
+        Assert.That(query.GetDouble(2), Is.EqualTo(rows * 0.5));
+      }
+    }
+    Assert.That(rows, Is.EqualTo(count));
+    Assert.That(sum, Is.EqualTo((long)count * (count + 1) / 2));
+  }
+
+  [Test]
+  public async Task AnAbandonedCursorClosesAndTheStatementRunsAgain()
+  {
+    var query = Session.Prepare("SELECT value FROM generate_series(1, 500000)");
+    Assert.That(await query.StepAsync(), Is.True);
+    Assert.That(query.GetInt64(0), Is.EqualTo(1));
+    await query.ResetAsync();
+    Assert.That(await query.StepAsync(), Is.True);
+    Assert.That(query.GetInt64(0), Is.EqualTo(1));
+    await query.ResetAsync();
+    Assert.That(await Session.ExecuteScalarAsync("SELECT 42"), Is.EqualTo(42L));
+  }
+
+  [Test]
+  public async Task AScriptContinuesAfterACursor()
+  {
+    await Session.ExecuteAsync("CREATE TABLE t (n INTEGER)");
+    // The first statement's rows outgrow the first batch; the INSERT after it runs once they are read.
+    var script = Session.Prepare("SELECT value FROM generate_series(1, 300000); INSERT INTO t VALUES (7); SELECT n FROM t");
+    var rows = 0;
+    var last = new List<long>();
+    while (await script.StepAsync())
+    {
+      ++rows;
+      last.Add(script.GetInt64(0));
+    }
+    Assert.That(rows, Is.EqualTo(300_001));
+    Assert.That(last[^1], Is.EqualTo(7));
+    Assert.That(await Session.ExecuteScalarAsync("SELECT count(*) FROM t"), Is.EqualTo(1L));
+  }
+
+  [Test]
+  public async Task BatchesRunInOneRoundTrip()
+  {
+    await Session.ExecuteAsync("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)");
+    var batch = Session.CreateBatch();
+    for (var i = 0; i < 1000; ++i)
+      batch.Add("INSERT INTO t (v) VALUES (?1)", $"value {i}");
+    Assert.That(await batch.ExecuteAsync(), Is.EqualTo(1000));
+    Assert.That(await Session.ExecuteScalarAsync("SELECT count(*) FROM t"), Is.EqualTo(1000L));
+    Assert.That(await Session.ExecuteScalarAsync("SELECT v FROM t WHERE id = 1000"), Is.EqualTo("value 999"));
+  }
+
+  [Test]
+  public async Task AnAtomicBatchRollsBackWhole()
+  {
+    await Session.ExecuteAsync("CREATE TABLE accounts (id INTEGER PRIMARY KEY, balance INTEGER NOT NULL CHECK (balance >= 0))");
+    await Session.ExecuteAsync("INSERT INTO accounts VALUES (1, 100), (2, 0)");
+    var transfer = Session.CreateBatch();
+    transfer.Atomic = true;
+    transfer.Add("UPDATE accounts SET balance = balance + ?1 WHERE id = 2", 150);
+    transfer.Add("UPDATE accounts SET balance = balance - ?1 WHERE id = 1", 150);
+    var e = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await transfer.ExecuteAsync());
+    Assert.That(e.Constraint, Is.EqualTo(ZoneTreeSqlConstraint.Check));
+    Assert.That(await Query("SELECT balance FROM accounts ORDER BY id"), Is.EqualTo(new[] { new object[] { 100L }, new object[] { 0L } }));
+
+    transfer.Statements[0].Bind(1, 60);
+    transfer.Statements[1].Bind(1, 60);
+    Assert.That(await transfer.ExecuteAsync(), Is.EqualTo(2));
+    Assert.That(await Query("SELECT balance FROM accounts ORDER BY id"), Is.EqualTo(new[] { new object[] { 40L }, new object[] { 60L } }));
+  }
+
+  [Test]
+  public async Task AtomicBatchesRetryConflictsOnTheServer()
+  {
+    await Session.ExecuteAsync("CREATE TABLE counter (id INTEGER PRIMARY KEY, n INTEGER NOT NULL)");
+    await Session.ExecuteAsync("INSERT INTO counter VALUES (1, 0)");
+    const int workers = 8;
+    const int increments = 50;
+    var tasks = Enumerable.Range(0, workers).Select(async _ =>
+    {
+      await using var session = await Client.OpenSessionAsync();
+      var batch = session.CreateBatch();
+      batch.Atomic = true;
+      batch.MaxAttempts = 1000;
+      batch.Add("SELECT n FROM counter WHERE id = 1");
+      batch.Add("UPDATE counter SET n = (SELECT n FROM counter WHERE id = 1) + 1 WHERE id = 1");
+      for (var i = 0; i < increments; ++i)
+        await batch.ExecuteAsync();
+    });
+    await Task.WhenAll(tasks);
+    Assert.That(await Session.ExecuteScalarAsync("SELECT n FROM counter WHERE id = 1"), Is.EqualTo((long)workers * increments));
+  }
+
+  [Test]
+  public async Task ManySessionsShareOneConnection()
+  {
+    await Session.ExecuteAsync("CREATE TABLE t (session INTEGER, n INTEGER)");
+    var tasks = Enumerable.Range(0, 32).Select(async s =>
+    {
+      await using var session = await Client.OpenSessionAsync();
+      var insert = session.Prepare("INSERT INTO t VALUES (?1, ?2)");
+      for (var i = 0; i < 100; ++i)
+      {
+        insert.Bind(1, s);
+        insert.Bind(2, i);
+        await insert.ExecuteAsync();
+      }
+    });
+    await Task.WhenAll(tasks);
+    Assert.That(await Session.ExecuteScalarAsync("SELECT count(*) FROM t"), Is.EqualTo(3200L));
+    Assert.That(Server.ConnectionCount, Is.EqualTo(1));
+  }
+
+  [Test]
+  public async Task ASessionRunsOneRequestAtATime()
+  {
+    var slow = Session.Prepare("SELECT count(*) FROM generate_series(1, 3000000)");
+    var running = slow.StepAsync().AsTask();
+    var e = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await Session.ExecuteAsync("SELECT 1"));
+    Assert.That(e.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Misuse));
+    Assert.That(await running, Is.True);
+  }
+
+  [Test]
+  public async Task CancellationInterruptsTheStatement()
+  {
+    var slow = Session.Prepare("SELECT count(*) FROM generate_series(1, 10000000000)");
+    using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+    Assert.CatchAsync(async () => await slow.StepAsync(cancel.Token));
+    await slow.ResetAsync();
+    // The session goes on once the server let go of the statement.
+    Assert.That(await Session.ExecuteScalarAsync("SELECT 5"), Is.EqualTo(5L));
+  }
+
+  [Test]
+  public async Task StatementTimeoutsRunOnTheServer()
+  {
+    var slow = Session.Prepare("SELECT count(*) FROM generate_series(1, 10000000000)");
+    slow.Timeout = TimeSpan.FromMilliseconds(100);
+    var e = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await slow.StepAsync());
+    Assert.That(e.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Interrupt));
+    Assert.That(e.Message, Does.StartWith("timed out"));
+  }
+
+  [Test]
+  public async Task UnknownDatabasesCannotOpen()
+  {
+    var e = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await Client.OpenSessionAsync("nope"));
+    Assert.That(e.Code, Is.EqualTo(ZoneTreeSqlErrorCode.CantOpen));
+    await using var session = await Client.OpenSessionAsync("MAIN");
+    Assert.That(await session.ExecuteScalarAsync("SELECT 1"), Is.EqualTo(1L));
+  }
+
+  [Test]
+  public async Task ReadOnlySessionsRefuseWrites()
+  {
+    await Session.ExecuteAsync("CREATE TABLE t (n INTEGER)");
+    await using var reader = await Client.OpenSessionAsync("main", readOnly: true);
+    var e = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await reader.ExecuteAsync("INSERT INTO t VALUES (1)"));
+    Assert.That(e.Code, Is.EqualTo(ZoneTreeSqlErrorCode.ReadOnly));
+    Assert.That(await reader.ExecuteScalarAsync("SELECT count(*) FROM t"), Is.EqualTo(0L));
+  }
+
+  [Test]
+  public async Task AClosedConnectionRollsBackItsSessions()
+  {
+    await Session.ExecuteAsync("CREATE TABLE t (n INTEGER)");
+    var client = await Connect();
+    var session = await client.OpenSessionAsync();
+    await session.ExecuteAsync("BEGIN");
+    await session.ExecuteAsync("INSERT INTO t VALUES (1)");
+    await client.DisposeAsync();
+    for (var i = 0; i < 100 && Server.SessionCount > 1; ++i)
+      await Task.Delay(20);
+    Assert.That(Server.SessionCount, Is.EqualTo(1));
+    Assert.That(await Session.ExecuteScalarAsync("SELECT count(*) FROM t"), Is.EqualTo(0L));
+    var e = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await session.ExecuteAsync("SELECT 1"));
+    Assert.That(e.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Connection));
+    Assert.That(e.IsTransient, Is.True);
+  }
+
+  [Test]
+  public async Task ColumnsChangeWithTheSchema()
+  {
+    await Session.ExecuteAsync("CREATE TABLE t (a INTEGER)");
+    await Session.ExecuteAsync("INSERT INTO t VALUES (1)");
+    var query = Session.Prepare("SELECT * FROM t");
+    Assert.That(await Rows(query), Is.EqualTo(new[] { new object[] { 1L } }));
+    await Session.ExecuteAsync("ALTER TABLE t ADD COLUMN b TEXT DEFAULT 'x'");
+    Assert.That(await Rows(query), Is.EqualTo(new[] { new object[] { 1L, "x" } }));
+    Assert.That(query.ColumnCount, Is.EqualTo(2));
+  }
+}

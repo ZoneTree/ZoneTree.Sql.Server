@@ -39,6 +39,8 @@ That serves:
 6. **Not a PostgreSQL replacement.** The dialect is ZoneTree.Sql's.
 7. **We compete with ourselves.** Benchmarks compare the server with embedded ZoneTree.Sql and with its own
    earlier runs. Comparisons with other servers come later.
+8. **Benchmarks run on .NET 11 with Native AOT,** the way the daemon ships: the harness, the server and the
+   client are native executables.
 
 ## Goals
 
@@ -300,7 +302,9 @@ reworks a library's internals. No ZoneTree change is needed so far.
 | Id | Change | For | Phase |
 | --- | --- | --- | --- |
 | Z1 | Asynchronous execution: `ExecuteAsync`, `StepAsync` and `CommitAsync` that await durable commits and the writer gate instead of blocking. The ADO.NET async methods use them. | Handlers that never hold a thread while waiting for a sync; without it the server would need a thread pool of its own | 0 |
-| Z5 | Error codes for connection failures | One exception type, remote or embedded | 0 |
+| Z5 | Error codes for connection failures (`Perm`, `Protocol`, `Auth`, `Connection`), and a syntax error's message without its location (`SqlSyntaxException.Reason`) | One exception type, remote or embedded; the client rebuilds a syntax error exactly | 0 |
+| Z9 | `ZoneTreeSqlStatement.Syntax` public | The server tells an INSERT, UPDATE or DELETE from other statements, as the ADO.NET provider does, without parsing the text again | 0 |
+| Z10 | `SqlValue.ToInt64`, `ToDouble` and `ToDecimal`, with the statement getters' conversions | The client's getters convert exactly as the embedded ones | 0 |
 | Z2 | `ZoneTreeSqlSession.Reset()`: roll back, end every statement's iteration, drop TEMP objects, restore settings; prepared statements stay | Pooled sessions | 2 |
 | Z3 | Partial reads of large values in the native API (`GetBytes` at an offset, a stream), as the ADO.NET reader has | Large values without reading them whole | 2 |
 | — | ztsql: server addresses and admin dot commands | ztsql on a server | 2 |
@@ -313,13 +317,14 @@ reworks a library's internals. No ZoneTree change is needed so far.
 
 | Id | Change | For | Phase |
 | --- | --- | --- | --- |
+| G0 | `Timeout.InfiniteTimeSpan` as no deadline for requests and no idle limit for streams; a stream open ended by a closing connection reports `connection_closed` (1.1.2, done) | Statements run as long as they need, and a cursor streams at the pace of the query and the reader; the server bounds idle cursors itself | 0 |
 | G1 | A final authenticator message with `ready` | SCRAM's server proof, so a client authenticates the server | 3 |
 
 ## Phases
 
 | Phase | Content | Exit gate |
 | --- | --- | --- |
-| 0. Foundations | Repository, CI, the benchmark harness; Z1 and Z5; the floor | Floor and protocol budget written down; Z1 and Z5 released |
+| 0. Foundations | Repository, CI, the benchmark harness; Z1, Z5, Z9, Z10 and G0; the floor | Floor and protocol budget written down; Z1, Z5, Z9, Z10 and G0 released |
 | 1. Walking skeleton | The server library with one database; `hello`, sessions, `execute` with numbered statements, batches and atomic batches; results in the response; errors, cancellation and deadlines; the native client; ADO.NET basics, enough for Dapper | R-O1 to R-O7 within the protocol budget; the allocation tests pass; the differential against embedded clean on the SLT smoke subset |
 | 2. Complete | Cursor streams; encoding from result chunks (Z8); large values (Z3); the session pool with reset (Z2); ADO.NET complete; the remote SLT runner; ztsql on a server | The whole SLT corpus passes remotely with embedded's results; chaos runs lose no commit and apply none twice |
 | 3. Security and the daemon | SCRAM (G1), peer credentials, TLS, roles (Z4), parallelism caps (Z7); `ztsqld` with databases, `_system`, administration, configuration, systemd, Docker, native AOT, drain and backup (Z6); metrics, sessions, kill, slow log | A test per threat of the threat model; protocol fuzzing finds no crash in 100 million frames; operations scenarios automated |
@@ -349,7 +354,8 @@ Targets are against the floor and embedded ZoneTree.Sql; phase 0 resets them.
 | N3 | Streaming a large result (10M rows) | At least 80% of the floor's stream throughput |
 
 The benchmark policy is ZoneTree.Sql's: reference runs on a quiet machine with server GC, a fresh process per
-engine, equal checksums between embedded and remote runs, and only curated results committed.
+engine, equal checksums between embedded and remote runs, and only curated results committed. Every process
+runs on .NET 11, compiled with Native AOT in Release.
 
 ## Correctness strategy
 

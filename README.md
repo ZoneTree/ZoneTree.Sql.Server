@@ -1,0 +1,88 @@
+# ZoneTree.Sql.Server
+
+**A server for [ZoneTree.Sql](https://github.com/ZoneTree/ZoneTree.Sql) databases: the same SQL, types and
+transactions, from any number of processes, over TCP or a Unix socket.**
+
+![License](https://img.shields.io/badge/license-MIT-blue.svg)
+![.NET](https://img.shields.io/badge/.NET-10%20%7C%2011-512BD4.svg)
+
+ZoneTree.Sql runs inside one process: the first process to open a database locks it, and the transaction state
+lives in that process's memory. ZoneTree.Sql.Server is that process, serving sessions to others. It runs on
+[PureGate.Socket](https://github.com/PureGate/PureGate.Socket), so one connection carries any number of
+sessions, and the client needs no connection pooler.
+
+- **Embedded semantics:** a statement returns the same rows, types and errors through the server as embedded.
+- **Fast paths:** a repeated statement sends its number and its parameters, not its text; a point query is one
+  frame each way; results travel in columnar batches that the client reads in place; a large result streams at
+  the reader's pace.
+- **Round trips:** a batch of statements runs in one, and an atomic batch runs as one transaction that the server
+  retries on conflicts, so a short transaction costs one round trip.
+- **Serve the database you have open:** the server is a library, so an application can serve its own database,
+  with its own functions and collations, to tools and other processes.
+
+Status: in development; see [docs/plan.md](docs/plan.md).
+
+## Quick start
+
+### Serve a database
+
+```csharp
+using System.Net;
+using ZoneTree.Sql;
+using ZoneTree.Sql.Server;
+
+using var db = ZoneTreeSqlDatabase.Open("data/shop");
+
+var options = new ZoneTreeSqlServerOptions();
+options.EndPoints.Add(new IPEndPoint(IPAddress.Loopback, 9663));
+options.Databases["shop"] = db;
+await using var server = await ZoneTreeSqlServer.StartAsync(options);
+```
+
+### Connect
+
+```csharp
+using ZoneTree.Sql.Client;
+
+await using var client = await ZoneTreeSqlClient.ConnectAsync("Server=localhost;Database=shop");
+await using var session = await client.OpenSessionAsync();
+
+await session.ExecuteAsync("INSERT INTO products (name, price) VALUES (?1, ?2)", "Keyboard", 49.90m);
+
+var query = session.Prepare("SELECT name, price FROM products WHERE price < ?1 ORDER BY name");
+query.Bind(1, 30m);
+while (await query.StepAsync())
+    Console.WriteLine($"{query.GetString(0)}: {query.GetDecimal(1)}");
+```
+
+The client's statements are shaped like ZoneTree.Sql's native ones: typed binders and getters that do not box,
+`GetUtf8` that reads text without making a string, and errors as `ZoneTreeSqlException` with the engine's codes.
+
+### One round trip for a transaction
+
+```csharp
+var transfer = session.CreateBatch();
+transfer.Atomic = true;
+transfer.Add("UPDATE accounts SET balance = balance - ?1 WHERE id = ?2", 25, 1);
+transfer.Add("UPDATE accounts SET balance = balance + ?1 WHERE id = ?2", 25, 2);
+await transfer.ExecuteAsync();   // the server retries it if it conflicts
+```
+
+## Documentation
+
+- [plan.md](docs/plan.md): goals, decisions, features and phases.
+- [protocol.md](docs/protocol.md): the wire protocol.
+
+## Building
+
+The server builds against ZoneTree.Sql and PureGate.Socket cloned next to this repository when they are there
+(`../ZoneTree.Sql`, `../PureGate.Socket`), and against their packages otherwise (`-p:UsePackages=true`).
+
+```bash
+dotnet build -c Release
+dotnet test -c Release
+```
+
+## License
+
+[MIT](LICENSE)
