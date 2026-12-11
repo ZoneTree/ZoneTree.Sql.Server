@@ -20,6 +20,13 @@ namespace ZoneTree.Sql.Server;
 /// </summary>
 public sealed class ZoneTreeSqlServer : IAsyncDisposable
 {
+  /// <summary>
+  /// The name of the server's meter (System.Diagnostics.Metrics): execute durations, statements, errors by code,
+  /// rows sent, connections, sessions, open transactions and the oldest one's age. PureGate.Socket's meter,
+  /// "PureGate.Socket", has the transport's.
+  /// </summary>
+  public const string MeterName = "ZoneTree.Sql.Server";
+
   readonly ServerCore core;
   readonly List<SocketListener> listeners;
   int disposed;
@@ -164,6 +171,7 @@ public sealed class ZoneTreeSqlServer : IAsyncDisposable
     core.Close();
     foreach (var listener in listeners)
       await listener.DisposeAsync().ConfigureAwait(false);
+    core.Metrics.Dispose();
     foreach (var connection in core.Connections.Values)
     {
       await connection.Peer.DisposeAsync().ConfigureAwait(false);
@@ -192,7 +200,11 @@ sealed class ServerCore
     Options = options;
     byRole = RolesOf(options);
     Admin = new ServerAdministration(this);
+    Metrics = new ServerMetrics(this);
   }
+
+  /// <summary>The server's metrics; nothing is measured until a listener subscribes.</summary>
+  public ServerMetrics Metrics { get; }
 
   public ZoneTreeSqlServerOptions Options { get; }
 

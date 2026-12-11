@@ -81,6 +81,15 @@ public sealed class ZoneTreeSqlServerOptions
   /// <summary>The most threads one session's query may use (<see cref="ZoneTreeSqlSession.MaxDegreeOfParallelism"/>); 0 for no cap.</summary>
   public int MaxDegreeOfParallelism { get; set; }
 
+  /// <summary>
+  /// A request that runs at least this long is reported to <see cref="SlowStatementLog"/>; zero, the default,
+  /// reports none.
+  /// </summary>
+  public TimeSpan SlowStatementThreshold { get; set; }
+
+  /// <summary>Receives slow statements; called on the request's thread after its response is ready.</summary>
+  public Action<ZoneTreeSqlSlowStatement> SlowStatementLog { get; set; }
+
   /// <summary>The server's node id in PureGate.Socket's handshake.</summary>
   public string NodeId { get; set; } = "zonetree-sql-server";
 

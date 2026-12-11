@@ -145,6 +145,16 @@ The client derives the user's SCRAM credential from the password, so the passwor
 of the server library gives it `ZoneTreeSqlServerOptions.Administration` (`IZoneTreeSqlServerAdministration`) to
 create and drop databases and keep users; listing and killing sessions and draining are the server's own.
 
+## Observability
+
+The server publishes metrics under the meter `ZoneTree.Sql.Server` (`ZoneTreeSqlServer.MeterName`), beside
+PureGate.Socket's `PureGate.Socket`: execute durations, statements, errors by code (conflicts are `Busy`), rows sent,
+connections, sessions, open transactions and the oldest one's age. Collect them with OpenTelemetry's
+`AddMeter("ZoneTree.Sql.Server")` or `dotnet-counters monitor --counters ZoneTree.Sql.Server`; nothing is measured
+until a listener subscribes. `SlowStatementThreshold` and `SlowStatementLog` report requests that run longer than
+the threshold, with their session, user, database, text, time, rows and error. Administrators list and kill sessions
+through `client.Admin`.
+
 ## Correctness
 
 A statement must return the same through the server as embedded. `tools/ZoneTree.Sql.Server.Slt` runs SQLite's

@@ -45,6 +45,10 @@ sealed class ServerSession
   readonly long opened = Stopwatch.GetTimestamp();
   string runningSql;
   long runningSince;
+  // The request in progress: the rows it sent, and its error, for the metrics and the slow-statement log.
+  long rowsSent;
+  int statementsRun;
+  ZoneTreeSqlErrorCode? failure;
   long transactionSince;
 
   // The state of the atomic execution in progress, read by atomicBody.
@@ -111,6 +115,9 @@ sealed class ServerSession
       sentColumns.Clear();
       response.WriteByte((byte)WireStatus.Ok);
       runningSince = Stopwatch.GetTimestamp();
+      rowsSent = 0;
+      statementsRun = 0;
+      failure = null;
       try
       {
         if (closed)
@@ -145,6 +152,7 @@ sealed class ServerSession
         else
           results = await RunAsync(payload, offset, items, timeout, budget, discard, cancellationToken).ConfigureAwait(false);
         response.PatchInt32(countAt, results);
+        statementsRun = results;
         // Ended while it ran: what its statements did may or may not stay, as when a connection is lost.
         if (closed)
           throw Ended();
@@ -157,6 +165,7 @@ sealed class ServerSession
       }
       catch (Exception e) when (e is ZoneTreeSqlException or WireFormatException)
       {
+        Failed(e);
         ForgetColumnsFrom(0);
         response.Clear();
         response.WriteByte((byte)WireStatus.Error);
@@ -165,8 +174,44 @@ sealed class ServerSession
     }
     finally
     {
+      Report();
       runningSql = null;
       gate.Release();
+    }
+  }
+
+  /// <summary>When the session's explicit transaction began (a Stopwatch timestamp), or 0 outside one.</summary>
+  internal long TransactionSince => transactionSince;
+
+  void Failed(Exception e) => failure ??= e switch
+  {
+    ZoneTreeSqlException z => z.Code,
+    OperationCanceledException => ZoneTreeSqlErrorCode.Interrupt,
+    WireFormatException => ZoneTreeSqlErrorCode.Protocol,
+    _ => ZoneTreeSqlErrorCode.Internal,
+  };
+
+  /// <summary>The request's metrics, and its report when it was slow; nothing when neither is on.</summary>
+  void Report()
+  {
+    var metrics = core.Metrics;
+    if (metrics.Enabled)
+      metrics.Executed(runningSince, statementsRun, rowsSent, failure);
+    var threshold = core.Options.SlowStatementThreshold;
+    if (threshold > TimeSpan.Zero && core.Options.SlowStatementLog is { } log)
+    {
+      var elapsed = Stopwatch.GetElapsedTime(runningSince);
+      if (elapsed >= threshold)
+      {
+        try
+        {
+          log(new ZoneTreeSqlSlowStatement(Id, Connection.User, DatabaseName, runningSql, elapsed, statementsRun, rowsSent, failure));
+        }
+        catch (Exception)
+        {
+          // The host's log must not fail the request.
+        }
+      }
     }
   }
 
@@ -336,6 +381,7 @@ sealed class ServerSession
         var stage = StageAsync(statement, columns, budget, MaxBatchRows, cancellationToken);
         more = stage.IsCompletedSuccessfully ? stage.Result : await stage.ConfigureAwait(false);
         batch.WriteTo(response);
+        rowsSent += batch.Rows;
         if (more)
         {
           flags |= ResultFlags.HasMore;
@@ -355,6 +401,7 @@ sealed class ServerSession
     catch (Exception e) when (e is not WireFormatException)
     {
       ForgetColumnsFrom(columnsMark);
+      Failed(e);
       response.Truncate(flagsAt + 1);
       response.Array[flagsAt] = (byte)(ResultFlags.Error | (flags & ResultFlags.LastOfItem));
       WireError.Write(response, e);
@@ -391,6 +438,7 @@ sealed class ServerSession
     }
     catch (Exception e) when (e is not WireFormatException)
     {
+      Failed(e);
       response.Truncate(flagsAt + 1);
       response.Array[flagsAt] = (byte)(ResultFlags.Error | (flags & ResultFlags.LastOfItem));
       WireError.Write(response, e);
@@ -580,6 +628,7 @@ sealed class ServerSession
     catch (Exception e) when (e is ZoneTreeSqlException)
     {
       // The transaction rolled back: one result, the error.
+      Failed(e);
       ForgetColumnsFrom(0);
       response.Truncate(atomicResultsStart);
       response.WriteByte((byte)ResultFlags.Error);
@@ -648,6 +697,7 @@ sealed class ServerSession
       flags |= ResultFlags.HasRows;
       StageAll(statement, columns);
       batch.WriteTo(response);
+      rowsSent += batch.Rows;
     }
     if (IsDml(statement))
       flags |= ResultFlags.IsDml;
@@ -705,6 +755,8 @@ sealed class ServerSession
           more = stage.IsCompletedSuccessfully ? stage.Result : await stage.ConfigureAwait(false);
           var batchAt = BeginMessage(output, StreamMessage.Batch);
           batch.WriteTo(output);
+          if (core.Metrics.Enabled)
+            core.Metrics.Streamed(batch.Rows);
           EndMessage(output, batchAt);
           if (more)
           {
