@@ -151,7 +151,7 @@ public sealed class AdministrationTests
       () => client.Admin.RemoveUserAsync(Admin),
       async () => await client.Admin.ListSessionsAsync(),
       () => client.Admin.KillSessionAsync(1),
-      () => client.Admin.DrainAsync(),
+      async () => await client.Admin.DrainAsync(),
     };
     foreach (var operation in operations)
     {
@@ -325,7 +325,7 @@ public sealed class AdministrationTests
 
     release.Release();
     Assert.That(await running, Is.EqualTo(42L), "The running statement finished.");
-    await drain;
+    Assert.That(await drain, Is.EqualTo(0), "The server's answer: nothing was interrupted.");
     await server.Drained;
     Assert.That(await server.DrainAsync(), Is.Zero, "Nothing was interrupted.");
     Assert.That(server.SessionCount, Is.Zero);

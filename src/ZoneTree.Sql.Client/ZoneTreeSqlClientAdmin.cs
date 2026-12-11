@@ -197,20 +197,23 @@ public sealed class ZoneTreeSqlClientAdmin
   /// Drains the server: it opens no more sessions, lets running statements, transactions and cursors finish within
   /// <paramref name="timeout"/> (zero for the server's own), then rolls back the rest and ends every session. A host
   /// such as ztsqld then closes its databases and exits, so the server may close this connection right after its
-  /// answer, or before it: either way the drain is complete when this returns.
+  /// answer, or before it: either way the drain is complete when this returns. Returns the sessions the drain
+  /// interrupted, or null when the server closed the connection before its answer.
   /// </summary>
-  public async ValueTask DrainAsync(TimeSpan timeout = default, CancellationToken cancellationToken = default)
+  public async ValueTask<int?> DrainAsync(TimeSpan timeout = default, CancellationToken cancellationToken = default)
   {
     var request = new WireBuffer(16);
     request.WriteVarint(timeout <= TimeSpan.Zero ? 0UL : (ulong)Math.Max(1, (long)timeout.TotalMilliseconds));
     try
     {
-      await RequestAsync(WireProtocol.Drain, request, cancellationToken).ConfigureAwait(false);
+      var result = await RequestAsync(WireProtocol.Drain, request, cancellationToken).ConfigureAwait(false);
+      return Read(result.Span, static (ref WireReader reader) => (int?)reader.ReadCount());
     }
     catch (ZoneTreeSqlException e) when (e.Code == ZoneTreeSqlErrorCode.Connection && e.InnerException == null)
     {
       // The connection closed after the request went out (a connection that could not take the request fails
       // with the transport's exception inside): the server finished the drain and closed it before its answer.
+      return null;
     }
   }
 

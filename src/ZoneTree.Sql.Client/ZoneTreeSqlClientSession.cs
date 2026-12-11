@@ -76,13 +76,27 @@ public sealed class ZoneTreeSqlClientSession : IAsyncDisposable
   public ValueTask<long> ExecuteAsync(string sql, params object[] parameters) =>
       Cached(sql, parameters).ExecuteAsync();
 
+  /// <summary>
+  /// Runs every statement of the text as <see cref="ExecuteAsync(string, object[])"/> does; a token cancelled
+  /// while it runs interrupts it on the server, with <see cref="ZoneTreeSqlErrorCode.Interrupt"/>.
+  /// </summary>
+  public ValueTask<long> ExecuteAsync(string sql, CancellationToken cancellationToken, params object[] parameters) =>
+      Cached(sql, parameters).ExecuteAsync(cancellationToken);
+
   /// <summary>Runs every statement of the text; returns the first column of the first row a statement returns, or null.</summary>
-  public async ValueTask<object> ExecuteScalarAsync(string sql, params object[] parameters)
+  public ValueTask<object> ExecuteScalarAsync(string sql, params object[] parameters) =>
+      ExecuteScalarAsync(sql, CancellationToken.None, parameters);
+
+  /// <summary>
+  /// Runs every statement of the text as <see cref="ExecuteScalarAsync(string, object[])"/> does; a token
+  /// cancelled while it runs interrupts it on the server.
+  /// </summary>
+  public async ValueTask<object> ExecuteScalarAsync(string sql, CancellationToken cancellationToken, params object[] parameters)
   {
     var statement = Cached(sql, parameters);
     try
     {
-      while (await statement.StepAsync().ConfigureAwait(false))
+      while (await statement.StepAsync(cancellationToken).ConfigureAwait(false))
       {
         if (statement.ColumnCount > 0)
           return statement.GetValue(0).ToObject();

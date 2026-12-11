@@ -346,6 +346,14 @@ public sealed class ClientServerTests : ServerTestBase
     await slow.ResetAsync();
     // The session goes on once the server let go of the statement.
     Assert.That(await Session.ExecuteScalarAsync("SELECT 5"), Is.EqualTo(5L));
+
+    // The session's own calls take a token too.
+    const string Slow = "SELECT count(*) FROM generate_series(1, 10000000000) WHERE value > ?1";
+    using (var cancelExecute = new CancellationTokenSource(TimeSpan.FromMilliseconds(200)))
+      Assert.CatchAsync(async () => await Session.ExecuteAsync(Slow, cancelExecute.Token, 0));
+    using (var cancelScalar = new CancellationTokenSource(TimeSpan.FromMilliseconds(200)))
+      Assert.CatchAsync(async () => await Session.ExecuteScalarAsync(Slow, cancelScalar.Token, 0));
+    Assert.That(await Session.ExecuteScalarAsync("SELECT ?1", CancellationToken.None, 6), Is.EqualTo(6L));
   }
 
   [Test]
