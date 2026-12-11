@@ -17,14 +17,20 @@ As of 2026-12-11.
 - **Phase 2** is done but for Z8 and the chaos runs: cursor streams, large values (Z3) with open `GetStream`
   streams kept as embedded's are, the session pool with reset (Z2), ADO.NET complete, the remote SLT runner (the
   whole corpus, 5.9M records, gives embedded's results), and ztsql on a server (in ZoneTree.Sql).
-- **Phase 3** is done but for protocol fuzzing: SCRAM with the server's proof (G1), failed logins backing off per
-  user, peer logins on Unix sockets, TLS, mutual TLS with certificate-only users, roles (Z4), parallelism caps
-  (Z7); ztsqld with databases, `_system`, administration, configuration, systemd, Docker, native AOT, a drain that
-  stops accepting connections (PureGate.Socket's `StopAcceptingAsync`), online backups (Z6); metrics, sessions with
-  client addresses (`SocketPeer.RemoteEndPoint`), kill, and the slow-statement log.
-- **Left for 1.0:** Z8, measured first; the chaos, crash and soak campaigns; protocol fuzzing; a quiet benchmark
-  baseline (.NET 11, Native AOT, Release) and the optimization it leads to; the protocol frozen; the releases in
-  dependency order.
+- **Phase 3** is done: SCRAM with the server's proof (G1), failed logins backing off per user, peer logins on
+  Unix sockets, TLS, mutual TLS with certificate-only users, roles (Z4), parallelism caps (Z7); ztsqld with
+  databases, `_system`, administration, configuration, systemd, Docker, native AOT, a drain that stops accepting
+  connections (PureGate.Socket's `StopAcceptingAsync`), online backups (Z6); metrics, sessions with client
+  addresses (`SocketPeer.RemoteEndPoint`), kill, and the slow-statement log. Protocol fuzzing ran 200 million frames
+  at the handler and 5 million over sockets: the server bugs it found are fixed; the ZoneTree.Sql bugs it found
+  (deep nesting overflows the stack, a re-plan between steps, the parse cache's size, and smaller ones) are being
+  fixed in ZoneTree.Sql.
+- **Correctness campaigns:** connections cut and sessions killed during transfers (7.3 million acknowledged in two
+  minutes), and ztsqld killed with SIGKILL in the middle of commits, twelve rounds: no commit lost, none applied
+  twice or in part. PureGate.Socket gained a fix they led to: a Cancel frame for a request still queued for a
+  handler was lost.
+- **Left for 1.0:** Z8, measured first; soak runs; a quiet benchmark baseline (.NET 11, Native AOT, Release) and
+  the optimization it leads to; the protocol frozen; the releases in dependency order.
 
 ## Why a server
 
