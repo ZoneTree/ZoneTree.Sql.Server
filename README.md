@@ -114,9 +114,12 @@ options.TlsClientCertificateRoots.Add(clientAuthority);
   fails the login with `Perm`. Revocation is not checked: remove the user, or replace the authority. Unix sockets
   carry no TLS and ask for no certificate.
 - **Certificate-only users** (`CreateForCertificate`, as PostgreSQL's `cert`) have no password and log in with the
-  certificate alone, only through a `VerifyFull` endpoint. Anywhere else, as on a Unix socket or a server that does
-  not bind users, their login fails like a wrong password, so no setting lets one be claimed without its
-  certificate; and a user with a password always needs it, whatever the client sends.
+  certificate alone, only through a `VerifyFull` endpoint. Anywhere else, as on a TCP endpoint that does not bind
+  users, their login fails like a wrong password, so no setting lets one be claimed without its certificate; and a
+  user with a password needs it, whatever the client sends, except through peer logins.
+- **Peer logins** (`UnixPeerLogins`, Linux, as PostgreSQL's `peer`): on Unix sockets the kernel tells the server
+  which operating system user runs the client, and a connection logs in only as the user of that name, without a
+  password (a password given is checked too). TCP endpoints are not affected.
 - **Secure by default:** a server without users, or without TLS, refuses network addresses other than loopback
   unless told otherwise (`AllowUnauthenticatedNetworkAccess`, `AllowPlaintextNetworkAccess`).
 

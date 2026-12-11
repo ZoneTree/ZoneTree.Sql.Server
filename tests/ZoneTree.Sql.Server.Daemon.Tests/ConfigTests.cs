@@ -127,6 +127,18 @@ public sealed class ConfigTests
   }
 
   [Test]
+  public void PeerLoginsAreOffUnlessAskedFor()
+  {
+    Assert.That(DaemonConfig.Load(Flags("--data", PathOf("data")), Environment()).UnixPeerLogins, Is.False);
+    if (!OperatingSystem.IsLinux())
+      return;
+    Assert.That(DaemonConfig.Load(Flags("--data", PathOf("data"), "--unix-peer-logins"), Environment()).UnixPeerLogins, Is.True);
+    Assert.That(DaemonConfig.Load(Flags("--data", PathOf("data")), Environment(("ZTSQLD_UNIX_PEER_LOGINS", "true"))).UnixPeerLogins, Is.True);
+    var file = Write($$"""{ "dataRoot": "{{PathOf("data")}}", "unixPeerLogins": true }""");
+    Assert.That(DaemonConfig.Load(Flags("--config", file), Environment()).UnixPeerLogins, Is.True);
+  }
+
+  [Test]
   public void TheSlowStatementLogIsOffUnlessAThresholdIsGiven()
   {
     Assert.That(DaemonConfig.Load(Flags("--data", PathOf("data")), Environment()).SlowStatementThreshold, Is.EqualTo(TimeSpan.Zero));

@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Reflection;
 using PureGate.Socket.Handling;
+using PureGate.Socket.Linux;
 using PureGate.Socket.Protocol;
 using PureGate.Socket.Security;
 using PureGate.Socket.Transport;
@@ -60,6 +61,10 @@ public sealed class ZoneTreeSqlServer : IAsyncDisposable
       throw new ArgumentException("The server needs at least one database to serve.", nameof(options));
     ArgumentOutOfRangeException.ThrowIfNegative(options.LargeValueBytes, nameof(options.LargeValueBytes));
     CheckClientCertificates(options);
+    if (options.UnixPeerLogins && options.Users == null)
+      throw new ArgumentException("UnixPeerLogins log users in by their operating system user's name: set Users.", nameof(options));
+    if (options.UnixPeerLogins && !OperatingSystem.IsLinux())
+      throw new PlatformNotSupportedException("UnixPeerLogins need Linux, whose kernel tells a Unix socket's server who connects.");
     foreach (var endpoint in options.EndPoints)
       CheckExposure(endpoint, options);
     foreach (var socket in options.ListenSockets)
@@ -75,19 +80,22 @@ public sealed class ZoneTreeSqlServer : IAsyncDisposable
         : Fabric(options,
             options.TlsClientCertificateMode == ZoneTreeSqlClientCertificateMode.VerifyFull ? scram.WithCertificateLogins() : fabric.Authenticator,
             TlsFilter(options));
+    // Unix sockets: with peer logins, every connection logs in as its process's operating system user.
+    var unix = options.UnixPeerLogins ? Fabric(options, scram.WithPeerLogins(), NoSocketStreamFilter.Shared) : fabric;
+    var peers = options.UnixPeerLogins ? PeerLogins : null;
     var handler = new ServerHandler(core);
     var listeners = new List<SocketListener>();
     try
     {
       foreach (var endpoint in options.EndPoints)
       {
-        var listener = new SocketListener(endpoint is UnixDomainSocketEndPoint ? fabric : tls);
+        var listener = endpoint is UnixDomainSocketEndPoint ? new SocketListener(unix, peers) : new SocketListener(tls);
         listeners.Add(listener);
         await listener.StartAsync(endpoint, handler, cancellationToken).ConfigureAwait(false);
       }
       foreach (var socket in options.ListenSockets)
       {
-        var listener = new SocketListener(socket.LocalEndPoint is UnixDomainSocketEndPoint ? fabric : tls);
+        var listener = socket.LocalEndPoint is UnixDomainSocketEndPoint ? new SocketListener(unix, peers) : new SocketListener(tls);
         listeners.Add(listener);
         await listener.StartFromListenerAsync(socket, handler, cancellationToken).ConfigureAwait(false);
       }
@@ -120,6 +128,13 @@ public sealed class ZoneTreeSqlServer : IAsyncDisposable
           $"The server would send statements and rows over {endpoint} unencrypted. Set TlsCertificate, listen on loopback or a Unix socket, or set AllowPlaintextNetworkAccess.",
           nameof(options));
   }
+
+  /// <summary>A Unix socket's client logs in only as the user named as its process's operating system user.</summary>
+  static readonly UnixPeerAuthentication PeerLogins = new()
+  {
+    AuthorizePeerAsync = static (credentials, user, _) =>
+        ValueTask.FromResult(UnixUsers.NameOf(credentials.UserId) is { } name && string.Equals(name, user, StringComparison.Ordinal)),
+  };
 
   /// <summary>Refuses client certificate settings that could not hold (secure by default).</summary>
   static void CheckClientCertificates(ZoneTreeSqlServerOptions options)

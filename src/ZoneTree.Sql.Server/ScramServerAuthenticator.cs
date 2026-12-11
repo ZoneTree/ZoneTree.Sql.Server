@@ -13,36 +13,51 @@ namespace ZoneTree.Sql.Server;
 /// not reveal which users exist. The server's signature goes with ready, only after the proof passed.
 /// </summary>
 /// <remarks>
-/// A certificate-only user has no credential: its challenge is an unknown user's, and its client sends an empty
-/// proof. Only the authenticator of a TLS endpoint that requires a client certificate naming the user
-/// (<see cref="WithCertificateLogins"/>) accepts that, and PureGate.Socket checks the certificate against the user
-/// right after the proof, before ready; any other authenticator fails it like a wrong password. A user with a
-/// credential always needs its proof.
+/// A client without a password sends an empty proof. Only an endpoint whose own check of the user follows the
+/// proof, before ready, accepts it: a TLS endpoint that requires a client certificate naming the user accepts it
+/// from a certificate-only user (<see cref="WithCertificateLogins"/>), and a Unix socket that checks the client
+/// process's operating system user accepts it from any user (<see cref="WithPeerLogins"/>). Anywhere else it fails
+/// like a wrong password. A certificate-only user has no credential: its challenge is an unknown user's, and a
+/// proof it sends fails.
 /// </remarks>
 sealed class ScramServerAuthenticator : ISocketAuthenticator
 {
+  /// <summary>Who logs in with an empty proof, as the endpoint's own check stands in for it.</summary>
+  enum WithoutProof
+  {
+    Nobody,
+    CertificateOnlyUsers,
+    Everyone,
+  }
+
   readonly IZoneTreeSqlUserStore users;
   // Salts of unknown users, the same for a name as long as the server runs, on every endpoint.
   readonly byte[] unknownKey;
-  readonly bool certificateLogins;
+  readonly WithoutProof withoutProof;
 
   public ScramServerAuthenticator(IZoneTreeSqlUserStore users)
-      : this(users, RandomNumberGenerator.GetBytes(32), certificateLogins: false)
+      : this(users, RandomNumberGenerator.GetBytes(32), WithoutProof.Nobody)
   {
   }
 
-  ScramServerAuthenticator(IZoneTreeSqlUserStore users, byte[] unknownKey, bool certificateLogins)
+  ScramServerAuthenticator(IZoneTreeSqlUserStore users, byte[] unknownKey, WithoutProof withoutProof)
   {
     this.users = users;
     this.unknownKey = unknownKey;
-    this.certificateLogins = certificateLogins;
+    this.withoutProof = withoutProof;
   }
 
   /// <summary>
   /// This authenticator, which also logs certificate-only users in: for the TLS endpoints only, whose filter
   /// requires a client certificate and checks that it names the user the handshake authenticated.
   /// </summary>
-  public ScramServerAuthenticator WithCertificateLogins() => new(users, unknownKey, certificateLogins: true);
+  public ScramServerAuthenticator WithCertificateLogins() => new(users, unknownKey, WithoutProof.CertificateOnlyUsers);
+
+  /// <summary>
+  /// This authenticator, which also logs in a user without its proof: for the Unix sockets only, whose policy
+  /// checks that the client process runs as the operating system user of the user's name.
+  /// </summary>
+  public ScramServerAuthenticator WithPeerLogins() => new(users, unknownKey, WithoutProof.Everyone);
 
   public ValueTask<SocketHandshakeHello> CreateHelloAsync(string localNodeId, int protocolVersion, CancellationToken cancellationToken) =>
       throw new NotSupportedException("The server authenticator answers handshakes; it does not start them.");
@@ -67,13 +82,17 @@ sealed class ScramServerAuthenticator : ISocketAuthenticator
     var user = await users.FindAsync(remoteHello.NodeId, cancellationToken).ConfigureAwait(false);
     if (user == null || string.IsNullOrEmpty(remoteHello.Nonce))
       return SocketAuthenticationResult.Failed("authentication failed");
-    if (user.IsCertificateOnly)
+    if (string.IsNullOrEmpty(remoteProof?.Signature))
     {
-      // Nothing to prove but the certificate, which the TLS filter checks against the user before ready.
-      return certificateLogins && string.IsNullOrEmpty(remoteProof?.Signature)
+      // Nothing to prove but what the endpoint checks against the user before ready: the client's certificate, or
+      // its process's user.
+      return withoutProof == WithoutProof.Everyone || withoutProof == WithoutProof.CertificateOnlyUsers && user.IsCertificateOnly
           ? SocketAuthenticationResult.Success(user.Name)
           : SocketAuthenticationResult.Failed("authentication failed");
     }
+    // A certificate-only user has no password to prove.
+    if (user.IsCertificateOnly)
+      return SocketAuthenticationResult.Failed("authentication failed");
     var message = Scram.AuthMessage(user.Name, remoteHello.Nonce, localChallenge.Nonce, localChallenge.Signature);
     return Scram.VerifyProof(user.Credential, message, remoteProof?.Signature)
         ? SocketAuthenticationResult.Success(user.Name)

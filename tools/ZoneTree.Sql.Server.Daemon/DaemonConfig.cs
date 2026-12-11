@@ -54,6 +54,9 @@ sealed class DaemonConfig
 
   public bool AllowPlaintextNetworkAccess { get; private init; }
 
+  /// <summary>Unix socket clients log in as the user named as their operating system user (Linux).</summary>
+  public bool UnixPeerLogins { get; private init; }
+
   public TimeSpan DrainTimeout { get; private init; }
 
   /// <summary>Requests that run longer are logged, with their SQL; zero logs none.</summary>
@@ -81,6 +84,7 @@ sealed class DaemonConfig
     new("max-query-memory-limit", "ZTSQLD_MAX_QUERY_MEMORY_LIMIT", static (c, v) => c.MaxQueryMemoryLimit = ByteSize.Parse(v)),
     new("max-degree-of-parallelism", "ZTSQLD_MAX_DEGREE_OF_PARALLELISM", static (c, v) => c.MaxDegreeOfParallelism = Integer(v)),
     new("allow-plaintext-network-access", "ZTSQLD_ALLOW_PLAINTEXT_NETWORK_ACCESS", static (c, v) => c.AllowPlaintextNetworkAccess = Boolean(v), IsSwitch: true),
+    new("unix-peer-logins", "ZTSQLD_UNIX_PEER_LOGINS", static (c, v) => c.UnixPeerLogins = Boolean(v), IsSwitch: true),
     new("drain-timeout", "ZTSQLD_DRAIN_TIMEOUT", static (c, v) => c.DrainTimeoutSeconds = Seconds(v)),
     new("slow-statement-ms", "ZTSQLD_SLOW_STATEMENT_MS", static (c, v) => c.SlowStatementMs = Milliseconds(v)),
   ];
@@ -186,6 +190,9 @@ sealed class DaemonConfig
 
     var tls = model.Tls ?? new TlsModel();
     var plaintext = model.AllowPlaintextNetworkAccess ?? false;
+    var peerLogins = model.UnixPeerLogins ?? false;
+    if (peerLogins && !OperatingSystem.IsLinux())
+      errors.Add("unixPeerLogins: peer logins need Linux, whose kernel tells a Unix socket's server who connects.");
     foreach (var endpoint in endpoints)
     {
       if (ExposureError(endpoint, tls.Pfx != null || tls.Certificate != null, plaintext) is { } exposed)
@@ -250,6 +257,7 @@ sealed class DaemonConfig
       MaxQueryMemoryLimit = memory,
       MaxDegreeOfParallelism = parallelism,
       AllowPlaintextNetworkAccess = plaintext,
+      UnixPeerLogins = peerLogins,
       DrainTimeout = TimeSpan.FromSeconds(drain),
       SlowStatementThreshold = TimeSpan.FromMilliseconds(slow),
     };
@@ -414,6 +422,7 @@ sealed class DaemonConfig
       MaxQueryMemoryLimit = 0,
       MaxDegreeOfParallelism = 0,
       AllowPlaintextNetworkAccess = false,
+      UnixPeerLogins = false,
       DrainTimeoutSeconds = DefaultDrainTimeoutSeconds,
       SlowStatementMs = 0,
     };
@@ -450,6 +459,9 @@ sealed class ConfigFileModel
   public int? MaxDegreeOfParallelism { get; set; }
 
   public bool? AllowPlaintextNetworkAccess { get; set; }
+
+  /// <summary>Unix socket clients log in as the user named as their operating system user, without a password (Linux).</summary>
+  public bool? UnixPeerLogins { get; set; }
 
   public double? DrainTimeoutSeconds { get; set; }
 

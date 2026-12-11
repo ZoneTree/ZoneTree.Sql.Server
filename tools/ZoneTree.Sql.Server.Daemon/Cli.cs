@@ -235,6 +235,7 @@ static class Cli
         maxQueryMemoryLimit            ZTSQLD_MAX_QUERY_MEMORY_LIMIT              --max-query-memory-limit <bytes|64MiB>
         maxDegreeOfParallelism         ZTSQLD_MAX_DEGREE_OF_PARALLELISM           --max-degree-of-parallelism <n>
         allowPlaintextNetworkAccess    ZTSQLD_ALLOW_PLAINTEXT_NETWORK_ACCESS      --allow-plaintext-network-access
+        unixPeerLogins                 ZTSQLD_UNIX_PEER_LOGINS                    --unix-peer-logins
         drainTimeoutSeconds            ZTSQLD_DRAIN_TIMEOUT                       --drain-timeout <seconds>
         slowStatementMs                ZTSQLD_SLOW_STATEMENT_MS                   --slow-statement-ms <ms>
 
@@ -242,6 +243,9 @@ static class Cli
       connection; no memory or parallelism cap; a {DaemonConfig.DefaultDrainTimeoutSeconds:0} s drain; no slow-statement log
       (its lines carry the SQL, with any values written in it). A network address other than loopback needs TLS, or
       allowPlaintextNetworkAccess.
+
+      Peer logins (unixPeerLogins, Linux): a Unix socket's client logs in only as the user named as its operating
+      system user, and needs no password; as PostgreSQL's peer method. Unix sockets take passwords alone without it.
 
       Client certificates (mutual TLS, on TCP endpoints): verify-ca requires one that tls.clientCa's authorities
       signed (clientCa is required); verify-full requires too that it names the user, as a DNS subject

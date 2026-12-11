@@ -47,6 +47,7 @@ static class Daemon
         TlsCertificate = certificate,
         TlsClientCertificateMode = config.TlsClientCertificates,
         AllowPlaintextNetworkAccess = config.AllowPlaintextNetworkAccess,
+        UnixPeerLogins = config.UnixPeerLogins,
         MaxConnections = config.MaxConnections,
         MaxActiveSessionsPerConnection = config.MaxActiveSessionsPerConnection,
         MaxQueryMemoryLimit = config.MaxQueryMemoryLimit,

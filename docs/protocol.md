@@ -45,6 +45,11 @@ server accepts that proof only on an endpoint under `VerifyFull`, where the cert
 else, and for a user with a credential, an empty proof fails like a wrong password. A client with a password sends a
 SCRAM proof, which a certificate-only user's login refuses.
 
+**Peer logins.** With `UnixPeerLogins` (Linux), a Unix socket accepts an empty proof from any user, and after
+the proof, before ready, the server checks the client process's user id, which the kernel gives it: the
+operating system user of that id must have the user's name, or ready carries `unauthorized` and the client
+reports `Perm`. The check applies to every login on the socket, a client's SCRAM proof included.
+
 ## Encoding
 
 | Name | Encoding |
