@@ -14,7 +14,7 @@ As of 2026-12-11.
 
 - **Phases 0 and 1** are done: Z1, Z5, Z9 (as `ZoneTreeSqlStatement.Kind`), Z10 and G0 landed; the server
   library, the protocol, the native client and ADO.NET; allocation tests at 0 B per request on the server.
-- **Phase 2** is done but for Z8 and the chaos runs: cursor streams, large values (Z3) with open `GetStream`
+- **Phase 2** is done but for Z8: cursor streams, large values (Z3) with open `GetStream`
   streams kept as embedded's are, the session pool with reset (Z2), ADO.NET complete, the remote SLT runner (the
   whole corpus, 5.9M records, gives embedded's results), and ztsql on a server (in ZoneTree.Sql).
 - **Phase 3** is done: SCRAM with the server's proof (G1), failed logins backing off per user, peer logins on
@@ -27,8 +27,8 @@ As of 2026-12-11.
   fixed in ZoneTree.Sql.
 - **Correctness campaigns:** connections cut and sessions killed during transfers (7.3 million acknowledged in two
   minutes), and ztsqld killed with SIGKILL in the middle of commits, twelve rounds: no commit lost, none applied
-  twice or in part. PureGate.Socket gained a fix they led to: a Cancel frame for a request still queued for a
-  handler was lost.
+  twice or in part. A test of cancellation under load led to a PureGate.Socket fix: a Cancel frame for a request
+  still queued for a handler was lost.
 - **Left for 1.0:** Z8, measured first; soak runs; a quiet benchmark baseline (.NET 11, Native AOT, Release) and
   the optimization it leads to; the protocol frozen; the releases in dependency order.
 
