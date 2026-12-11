@@ -33,6 +33,15 @@
     package otherwise. The server needs features of theirs that ship before it does, so development builds
     against the clones; `dotnet build -p:UsePackages=true` builds against the packages instead.
   -->
+  <!--
+    A solution build unsets the configuration of project references outside the solution, so ZoneTree.Sql and
+    PureGate.Socket would build in Debug under a Release solution build, and the tests and benchmarks would measure
+    Debug libraries. They build in the configuration of the project that references them.
+  -->
+  <PropertyGroup>
+    <ShouldUnsetParentConfigurationAndPlatform>false</ShouldUnsetParentConfigurationAndPlatform>
+  </PropertyGroup>
+
   <PropertyGroup Condition="'$(UsePackages)' != 'true'">
     <ZoneTreeSqlProject Condition="Exists('$(MSBuildThisFileDirectory)../ZoneTree.Sql/src/ZoneTree.Sql/ZoneTree.Sql.csproj')">$(MSBuildThisFileDirectory)../ZoneTree.Sql/src/ZoneTree.Sql/ZoneTree.Sql.csproj</ZoneTreeSqlProject>
     <PureGateSocketProject Condition="Exists('$(MSBuildThisFileDirectory)../PureGate.Socket/src/PureGate.Socket/PureGate.Socket.csproj')">$(MSBuildThisFileDirectory)../PureGate.Socket/src/PureGate.Socket/PureGate.Socket.csproj</PureGateSocketProject>
