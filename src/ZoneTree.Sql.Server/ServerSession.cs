@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using PureGate.Socket.Protocol;
-using ZoneTree.Sql.Parsing;
 using ZoneTree.Sql.Protocol;
 
 namespace ZoneTree.Sql.Server;
@@ -510,7 +509,7 @@ sealed class ServerSession
   }
 
   static bool IsDml(ZoneTreeSqlStatement statement) =>
-      statement.Syntax is InsertStatement or UpdateStatement or DeleteStatement;
+      statement.Kind is ZoneTreeSqlStatementKind.Insert or ZoneTreeSqlStatementKind.Update or ZoneTreeSqlStatementKind.Delete;
 
   static void ResetQuietly(ZoneTreeSqlStatement statement)
   {
