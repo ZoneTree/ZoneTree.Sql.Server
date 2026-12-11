@@ -83,11 +83,12 @@ sealed class ServerMetrics : IDisposable
 /// <summary>A statement that ran longer than <see cref="ZoneTreeSqlServerOptions.SlowStatementThreshold"/>.</summary>
 /// <param name="SessionId">The session's id, as the administrator's session list shows it.</param>
 /// <param name="User">The connection's user; null without users.</param>
+/// <param name="Client">The client's address, as <c>host:port</c> over TCP; null over a Unix socket.</param>
 /// <param name="Database">The session's database.</param>
 /// <param name="Sql">The text of the request's first statement.</param>
 /// <param name="Duration">The request's time on the server.</param>
 /// <param name="Statements">The statements the request ran.</param>
 /// <param name="Rows">The result rows the request sent.</param>
 /// <param name="Error">The error it ended with, if any.</param>
-public sealed record ZoneTreeSqlSlowStatement(long SessionId, string User, string Database, string Sql, TimeSpan Duration,
+public sealed record ZoneTreeSqlSlowStatement(long SessionId, string User, string Client, string Database, string Sql, TimeSpan Duration,
     int Statements, long Rows, ZoneTreeSqlErrorCode? Error);

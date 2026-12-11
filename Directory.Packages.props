@@ -7,7 +7,7 @@
   <!-- The server and the client: ZoneTree.Sql and PureGate.Socket only. -->
   <ItemGroup>
     <PackageVersion Include="ZoneTree.Sql" Version="1.0.1" />
-    <PackageVersion Include="PureGate.Socket" Version="1.1.2" />
+    <PackageVersion Include="PureGate.Socket" Version="1.1.3" />
   </ItemGroup>
 
   <!-- Tests and benchmarks. -->

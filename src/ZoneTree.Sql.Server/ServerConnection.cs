@@ -21,6 +21,12 @@ sealed class ServerConnection(ServerCore core, SocketPeer peer)
   /// <summary>The name the client's hello gave.</summary>
   public string ApplicationName { get; private set; }
 
+  /// <summary>
+  /// The client's address, as <c>host:port</c> over TCP; null over a Unix socket, where a connecting socket has
+  /// none. Read once, when the connection was established.
+  /// </summary>
+  public string Client { get; } = peer?.RemoteEndPoint?.ToString();
+
   public ValueTask<SocketResponse> HandleRequestAsync(SocketRequest request, CancellationToken cancellationToken)
   {
     try

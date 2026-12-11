@@ -141,7 +141,7 @@ root, the endpoints (`"127.0.0.1:9663"`, `"unix:/run/ztsqld/ztsqld.sock"`), TLS 
 client certificates with `tls.clientCertificates`, `none`, `verify-ca` or `verify-full`, and `tls.clientCa`, the PEM
 file of the authorities that sign them, which they require), connection and session limits, the caps on query memory and parallelism,
 and the drain timeout. Under systemd it reports readiness and takes socket-activated sockets; SIGTERM drains it: no
-new sessions, running statements and transactions finish within the drain timeout, the rest roll back, and the
+new connections or sessions, running statements and transactions finish within the drain timeout, the rest roll back, and the
 databases are checkpointed and closed. `_system` keeps each user's SCRAM keys (never a password), or none for a
 certificate-only user, in a directory only the daemon's user may open (0700).
 Samples of a systemd unit and socket and a Dockerfile are in
@@ -176,7 +176,7 @@ PureGate.Socket's `PureGate.Socket`: execute durations, statements, errors by co
 connections, sessions, open transactions and the oldest one's age. Collect them with OpenTelemetry's
 `AddMeter("ZoneTree.Sql.Server")` or `dotnet-counters monitor --counters ZoneTree.Sql.Server`; nothing is measured
 until a listener subscribes. `SlowStatementThreshold` and `SlowStatementLog` report requests that run longer than
-the threshold, with their session, user, database, text, time, rows and error. Administrators list and kill sessions
+the threshold, with their session, user, client address, database, text, time, rows and error. Administrators list and kill sessions
 through `client.Admin`.
 
 ## Correctness

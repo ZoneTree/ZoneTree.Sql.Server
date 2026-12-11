@@ -272,7 +272,7 @@ public sealed record ZoneTreeSqlClientUserInfo(string Name, bool IsAdmin, IReadO
 /// <param name="User">The user its connection authenticated as.</param>
 /// <param name="Database">The database it opened.</param>
 /// <param name="ApplicationName">The application name its client gave, or null.</param>
-/// <param name="ClientAddress">The client's address, when the server knows it; null otherwise.</param>
+/// <param name="ClientAddress">The client's address, as <c>host:port</c> over TCP; null over a Unix socket.</param>
 /// <param name="InTransaction">An explicit transaction is open.</param>
 /// <param name="ReadOnly">The session is read-only.</param>
 /// <param name="Age">How long the session has been open.</param>

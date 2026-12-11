@@ -97,6 +97,7 @@ public sealed class MetricsTests : ServerTestBase
     slow.TryPeek(out var report);
     Assert.That(report.Sql, Does.Contain("WITH RECURSIVE"));
     Assert.That(report.Database, Is.EqualTo("main"));
+    Assert.That(report.Client, Does.StartWith("127.0.0.1:"));
     Assert.That(report.Duration, Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(50)));
     Assert.That(report.Error, Is.Null);
   }

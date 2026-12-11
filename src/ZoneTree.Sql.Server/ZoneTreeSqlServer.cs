@@ -98,6 +98,7 @@ public sealed class ZoneTreeSqlServer : IAsyncDisposable
         await listener.DisposeAsync().ConfigureAwait(false);
       throw;
     }
+    await core.ListeningAsync(listeners).ConfigureAwait(false);
     return new ZoneTreeSqlServer(core, listeners);
   }
 
@@ -250,9 +251,9 @@ public sealed class ZoneTreeSqlServer : IAsyncDisposable
   public Task Drained => core.Drained;
 
   /// <summary>
-  /// Drains the server: it opens no more sessions; a session ends once nothing of it runs and it holds no
-  /// transaction or cursor, and its next request learns that the server is shutting down. Sessions still busy
-  /// after <paramref name="timeout"/> (null for <see cref="ZoneTreeSqlServerOptions.DrainTimeout"/>) are
+  /// Drains the server: its listening sockets close, so new connections are refused at once, and it opens no
+  /// more sessions; a session ends once nothing of it runs and it holds no transaction or cursor, and its next
+  /// request learns that the server is shutting down. Sessions still busy after <paramref name="timeout"/> (null for <see cref="ZoneTreeSqlServerOptions.DrainTimeout"/>) are
   /// interrupted and roll back. Connections stay open until <see cref="DisposeAsync"/>; nothing new is served on
   /// them. Returns the sessions that were interrupted. A second call returns the first drain's result.
   /// </summary>
@@ -376,12 +377,42 @@ sealed class ServerCore
   public Task<int> DrainAsync(TimeSpan timeout)
   {
     lock (drainSync)
-      return drain ??= RunDrainAsync(timeout);
+    {
+      if (drain != null)
+        return drain;
+      draining = true;
+      return drain = RunDrainAsync(timeout, listeners);
+    }
   }
 
-  async Task<int> RunDrainAsync(TimeSpan timeout)
+  // The server's listeners, once they all listen: a drain stops them taking connections.
+  IReadOnlyList<SocketListener> listeners = [];
+
+  /// <summary>
+  /// The server listens on every endpoint. A drain an administrator started meanwhile, on a listener that was
+  /// already up, could not stop the others: they stop now.
+  /// </summary>
+  public ValueTask ListeningAsync(IReadOnlyList<SocketListener> all)
   {
-    draining = true;
+    bool drained;
+    lock (drainSync)
+    {
+      listeners = all;
+      drained = draining;
+    }
+    return drained ? StopAcceptingAsync(all) : ValueTask.CompletedTask;
+  }
+
+  /// <summary>Closes the listening sockets: new connections are refused at once, so clients go elsewhere.</summary>
+  static async ValueTask StopAcceptingAsync(IReadOnlyList<SocketListener> all)
+  {
+    foreach (var listener in all)
+      await listener.StopAcceptingAsync().ConfigureAwait(false);
+  }
+
+  async Task<int> RunDrainAsync(TimeSpan timeout, IReadOnlyList<SocketListener> all)
+  {
+    await StopAcceptingAsync(all).ConfigureAwait(false);
     // Sessions end as they become idle: an autocommit statement finishes, a transaction commits or rolls back, a
     // cursor is read to its end or closed. Polling keeps the sessions' own paths free of drain checks.
     var deadline = Environment.TickCount64 + (long)Math.Max(0, timeout.TotalMilliseconds);

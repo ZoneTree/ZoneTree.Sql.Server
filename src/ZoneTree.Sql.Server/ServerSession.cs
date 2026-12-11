@@ -205,7 +205,7 @@ sealed class ServerSession
       {
         try
         {
-          log(new ZoneTreeSqlSlowStatement(Id, Connection.User, DatabaseName, runningSql, elapsed, statementsRun, rowsSent, failure));
+          log(new ZoneTreeSqlSlowStatement(Id, Connection.User, Connection.Client, DatabaseName, runningSql, elapsed, statementsRun, rowsSent, failure));
         }
         catch (Exception)
         {
@@ -953,8 +953,7 @@ sealed class ServerSession
     output.WriteString(Connection.User);
     output.WriteString(DatabaseName);
     output.WriteString(Connection.ApplicationName);
-    // The client's address: PureGate.Socket's peer does not expose its remote endpoint yet.
-    output.WriteString(null);
+    output.WriteString(Connection.Client);
     output.WriteByte((byte)flags);
     output.WriteVarint(Milliseconds(opened, now));
     output.WriteVarint(inTransaction && transaction != 0 ? Milliseconds(transaction, now) : 0);

@@ -30,7 +30,6 @@ static class Daemon
     SystemDatabase system = null;
     DaemonAdministration administration = null;
     ZoneTreeSqlServer server = null;
-    var socketFiles = new List<string>();
     try
     {
       certificate = LoadCertificate(config);
@@ -73,8 +72,9 @@ static class Daemon
         {
           if (endpoint is UnixDomainSocketEndPoint unix)
           {
+            // The listener's socket removes its file as it closes: when the server stops accepting, as a drain
+            // starts, so a new ztsqld can bind the path while this one drains, and nothing here deletes it then.
             await ClaimSocketFileAsync(unix.ToString()).ConfigureAwait(false);
-            socketFiles.Add(unix.ToString());
           }
           options.EndPoints.Add(endpoint);
         }
@@ -119,8 +119,6 @@ static class Daemon
         await server.DisposeAsync().ConfigureAwait(false);
       administration?.CloseAll();
       system?.Dispose();
-      foreach (var file in socketFiles)
-        File.Delete(file);
       certificate?.Dispose();
       if (clientRoots != null)
       {

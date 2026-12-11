@@ -228,6 +228,7 @@ public sealed class AdministrationTests
     Assert.That(info.User, Is.EqualTo(Admin));
     Assert.That(info.Database, Is.EqualTo("main"));
     Assert.That(info.ApplicationName, Is.EqualTo("reporting"));
+    Assert.That(info.ClientAddress, Does.StartWith("127.0.0.1:"), "The client's address and port.");
     Assert.That(info.InTransaction, Is.True);
     Assert.That(info.TransactionAge, Is.Not.Null);
     Assert.That(info.ReadOnly, Is.False);
@@ -312,6 +313,9 @@ public sealed class AdministrationTests
     var refused = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await client.OpenSessionAsync("main"));
     Assert.That(refused.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Connection));
     Assert.That(refused.Message, Does.Contain("shutting down"));
+    // The listening socket closed: a new connection is refused at once, and clients can go elsewhere.
+    var notListening = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await ConnectAdmin());
+    Assert.That(notListening.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Connection));
     var ended = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await idle.ExecuteScalarAsync("SELECT 1"));
     Assert.That(ended.Message, Does.Contain("the server is shutting down"));
     // A transaction finishes.

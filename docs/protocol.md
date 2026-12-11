@@ -281,8 +281,8 @@ flags      = 1 in an explicit transaction | 2 read-only | 4 running a request
 - **Drop** stops serving the database, ends its sessions (their transactions roll back), then asks the host to
   close and delete it. An unknown name fails with `CantOpen`.
 - **Remove** ends the user's sessions; its connections stay and can open no session.
-- **Sessions** are a moment's view, read while requests run. `client` is the client's address when the server
-  knows it, null otherwise; `transactionMs` is 0 outside a transaction; `statement` is the SQL text of the
+- **Sessions** are a moment's view, read while requests run. `client` is the client's address, `host:port` over
+  TCP, and null over a Unix socket, where a connecting socket has none; `transactionMs` is 0 outside a transaction; `statement` is the SQL text of the
   running request (null when idle) and `statementMs` how long that request has run; `cursors` the results whose
   rows the client has not read to the end.
 - **Kill** ends a session, interrupting its running statement ([sessions the server ends](#sessions-the-server-ends)).
