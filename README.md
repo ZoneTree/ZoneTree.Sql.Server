@@ -86,6 +86,28 @@ on the server with its next request (`Pooling`, `Max Sessions`). A command made 
 its statement's number and parameters, not its text; a `DbBatch` runs in one round trip, and with `Atomic` as one
 transaction that the server retries on conflicts.
 
+## Security
+
+```csharp
+var users = new ZoneTreeSqlUserList();
+users.Set(ZoneTreeSqlServerUser.Create("app", password, new Dictionary<string, ZoneTreeSqlRole> { ["shop"] = ZoneTreeSqlRole.Write }));
+options.Users = users;
+options.TlsCertificate = certificate;   // TLS on TCP endpoints
+```
+
+- **Users** authenticate with SCRAM-SHA-256 in the connection's handshake: the password never travels, the server
+  stores salted keys only, and the client refuses a server that cannot prove it holds the user's credential.
+- **Roles per database:** `Read` (a read-only session), `Write` (no settings of the whole database, no access to the
+  server's files), `Owner` (the database's settings too); administrators own every database. The server's caps on
+  memory and parallelism hold for every role.
+- **TLS** on TCP endpoints with `TlsCertificate`; the client's `Tls` key is `Auto` (no TLS on loopback and Unix
+  sockets, `VerifyFull` elsewhere), `Disable`, `Require`, `VerifyCA` or `VerifyFull`, with `Tls Root Certificate` for a
+  private authority.
+- **Secure by default:** a server without users, or without TLS, refuses network addresses other than loopback
+  unless told otherwise (`AllowUnauthenticatedNetworkAccess`, `AllowPlaintextNetworkAccess`).
+
+Connection string: `Server=db.example.com;Database=shop;User=app;Password=...;Tls=VerifyFull`.
+
 ## Documentation
 
 - [plan.md](docs/plan.md): goals, decisions, features and phases.

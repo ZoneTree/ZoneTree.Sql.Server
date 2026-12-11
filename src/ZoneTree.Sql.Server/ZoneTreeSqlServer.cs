@@ -1,5 +1,9 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
 using System.Reflection;
 using PureGate.Socket.Handling;
 using PureGate.Socket.Protocol;
@@ -57,6 +61,16 @@ public sealed class ZoneTreeSqlServer : IAsyncDisposable
           throw new ArgumentException("A server without users listens on an IP address or a Unix socket, not a host name.", nameof(options));
       }
     }
+    if (options.TlsCertificate == null && !options.AllowPlaintextNetworkAccess)
+    {
+      foreach (var endpoint in options.EndPoints)
+      {
+        if (endpoint is IPEndPoint ip && !IPAddress.IsLoopback(ip.Address) || endpoint is DnsEndPoint)
+          throw new ArgumentException(
+              $"The server would send statements and rows over {endpoint} unencrypted. Set TlsCertificate, listen on loopback or a Unix socket, or set AllowPlaintextNetworkAccess.",
+              nameof(options));
+      }
+    }
     var core = new ServerCore(options);
     var fabric = new SocketFabricOptions
     {
@@ -71,13 +85,15 @@ public sealed class ZoneTreeSqlServer : IAsyncDisposable
       // Users authenticate in the handshake, so nothing but the handshake reaches the server before.
       Authenticator = options.Users != null ? new ScramServerAuthenticator(options.Users) : NoSocketAuthenticator.Shared,
     };
+    // TLS on TCP endpoints; a Unix socket's permissions decide who connects, and its traffic stays on the machine.
+    var tls = options.TlsCertificate == null ? fabric : WithTls(fabric, options.TlsCertificate);
     var handler = new ServerHandler(core);
     var listeners = new List<SocketListener>();
     try
     {
       foreach (var endpoint in options.EndPoints)
       {
-        var listener = new SocketListener(fabric);
+        var listener = new SocketListener(endpoint is UnixDomainSocketEndPoint ? fabric : tls);
         listeners.Add(listener);
         await listener.StartAsync(endpoint, handler, cancellationToken).ConfigureAwait(false);
       }
@@ -90,6 +106,25 @@ public sealed class ZoneTreeSqlServer : IAsyncDisposable
     }
     return new ZoneTreeSqlServer(core, listeners);
   }
+
+  static SocketFabricOptions WithTls(SocketFabricOptions fabric, X509Certificate2 certificate) => new()
+  {
+    NodeId = fabric.NodeId,
+    Codec = fabric.Codec,
+    MaxConnections = fabric.MaxConnections,
+    MaxConcurrentHandlers = fabric.MaxConcurrentHandlers,
+    HandlerLanes = fabric.HandlerLanes,
+    StreamIdleTimeout = fabric.StreamIdleTimeout,
+    Authenticator = fabric.Authenticator,
+    StreamFilter = new TlsSocketStreamFilter(
+        _ => throw new NotSupportedException("A server's TLS answers connections; it does not make them."),
+        _ => new SslServerAuthenticationOptions
+        {
+          ServerCertificate = certificate,
+          EnabledSslProtocols = SslProtocols.None,
+          CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
+        }),
+  };
 
   /// <summary>
   /// Stops listening and closes every connection; their sessions roll back what they had not committed. The

@@ -102,10 +102,10 @@ sealed class ServerConnection(ServerCore core, SocketPeer peer)
     return SocketResponse.Success(SqlWireCodec.Instance, output);
   }
 
-  static (string Name, OpenFlags Flags) ReadOpen(ReadOnlySpan<byte> payload)
+  static (string Name, SessionOpenFlags Flags) ReadOpen(ReadOnlySpan<byte> payload)
   {
     var reader = new WireReader(payload);
-    return (reader.ReadString(), (OpenFlags)reader.ReadCount());
+    return (reader.ReadString(), (SessionOpenFlags)reader.ReadCount());
   }
 
   async ValueTask<SocketResponse> OpenSessionAsync(ReadOnlyMemory<byte> payload, CancellationToken cancellationToken)
@@ -135,7 +135,7 @@ sealed class ServerConnection(ServerCore core, SocketPeer peer)
       }
       var sql = database.OpenSession();
       sql.Restrictions = restrictions;
-      var readOnly = (flags & OpenFlags.ReadOnly) != 0;
+      var readOnly = (flags & SessionOpenFlags.ReadOnly) != 0;
       if (readOnly)
         sql.ReadOnly = true;
       var session = new ServerSession(Core.NextSessionId(), this, sql, readOnly);

@@ -39,6 +39,18 @@ public sealed class ZoneTreeSqlServerOptions
   public bool AllowUnauthenticatedNetworkAccess { get; set; }
 
   /// <summary>
+  /// The certificate of TLS on the server's TCP endpoints; null for none. Unix sockets carry no TLS: the socket's
+  /// file permissions decide who connects, and the traffic stays on the machine.
+  /// </summary>
+  public System.Security.Cryptography.X509Certificates.X509Certificate2 TlsCertificate { get; set; }
+
+  /// <summary>
+  /// Lets the server listen without TLS on a network address other than loopback. Off by default: passwords never
+  /// travel (SCRAM), but statements and rows would.
+  /// </summary>
+  public bool AllowPlaintextNetworkAccess { get; set; }
+
+  /// <summary>
   /// The most memory a session's statement may hold before it spills (<see cref="ZoneTreeSqlSession.QueryMemoryLimit"/>),
   /// which a session cannot raise; 0 for no cap.
   /// </summary>

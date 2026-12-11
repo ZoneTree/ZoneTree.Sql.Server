@@ -1,5 +1,8 @@
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
 using System.Runtime.CompilerServices;
 using PureGate.Socket.Fabric;
 using PureGate.Socket.Protocol;
@@ -59,6 +62,13 @@ public sealed class ZoneTreeSqlClient : IAsyncDisposable
           ? PureGate.Socket.Security.NoSocketAuthenticator.Shared
           : new ScramClientAuthenticator(options.User ?? string.Empty, options.Password),
     };
+    var tls = options.Tls;
+    if (tls == ZoneTreeSqlTlsMode.Auto)
+      tls = endpoint is UnixDomainSocketEndPoint || endpoint is IPEndPoint ip && IPAddress.IsLoopback(ip.Address) || options.Host == "localhost"
+          ? ZoneTreeSqlTlsMode.Disable
+          : ZoneTreeSqlTlsMode.VerifyFull;
+    if (tls != ZoneTreeSqlTlsMode.Disable)
+      fabric = WithTls(fabric, options, tls);
     var socket = new SocketClient(endpoint, handler: null, fabric);
     var client = new ZoneTreeSqlClient(options, socket);
     try
@@ -71,6 +81,50 @@ public sealed class ZoneTreeSqlClient : IAsyncDisposable
       throw;
     }
     return client;
+  }
+
+  static SocketFabricOptions WithTls(SocketFabricOptions fabric, ZoneTreeSqlClientOptions options, ZoneTreeSqlTlsMode mode) => new()
+  {
+    NodeId = fabric.NodeId,
+    Codec = fabric.Codec,
+    RequestTimeout = fabric.RequestTimeout,
+    HandshakeTimeout = fabric.HandshakeTimeout,
+    Authenticator = fabric.Authenticator,
+    StreamFilter = new TlsSocketStreamFilter(
+        _ => new SslClientAuthenticationOptions
+        {
+          TargetHost = options.Host,
+          EnabledSslProtocols = SslProtocols.None,
+          CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
+          RemoteCertificateValidationCallback = (_, certificate, chain, errors) => Accept(mode, options.TlsRootCertificate, certificate, chain, errors),
+        },
+        _ => throw new NotSupportedException("A client's TLS makes connections; it does not answer them.")),
+  };
+
+  /// <summary>Checks the server's certificate as the mode asks, trusting the extra root too.</summary>
+  static bool Accept(ZoneTreeSqlTlsMode mode, X509Certificate2 root, X509Certificate certificate, X509Chain chain, SslPolicyErrors errors)
+  {
+    if (mode == ZoneTreeSqlTlsMode.Require)
+      return true;
+    if (certificate == null)
+      return false;
+    var nameOk = mode == ZoneTreeSqlTlsMode.VerifyCA || (errors & SslPolicyErrors.RemoteCertificateNameMismatch) == 0;
+    if ((errors & SslPolicyErrors.RemoteCertificateChainErrors) == 0)
+      return nameOk && (errors & SslPolicyErrors.RemoteCertificateNotAvailable) == 0;
+    if (root == null)
+      return false;
+    // The system did not trust the chain: build it again with the extra root as the only trust anchor.
+    using var custom = new X509Chain();
+    custom.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+    custom.ChainPolicy.CustomTrustStore.Add(root);
+    custom.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+    if (chain != null)
+    {
+      foreach (var element in chain.ChainElements)
+        custom.ChainPolicy.ExtraStore.Add(element.Certificate);
+    }
+    using var server = new X509Certificate2(certificate);
+    return nameOk && custom.Build(server);
   }
 
   async ValueTask HelloAsync(CancellationToken cancellationToken)
@@ -97,7 +151,7 @@ public sealed class ZoneTreeSqlClient : IAsyncDisposable
     var peer = await PeerAsync(cancellationToken).ConfigureAwait(false);
     var request = new WireBuffer(64);
     request.WriteString(database);
-    request.WriteVarint((ulong)(readOnly ? OpenFlags.ReadOnly : OpenFlags.None));
+    request.WriteVarint((ulong)(readOnly ? SessionOpenFlags.ReadOnly : SessionOpenFlags.None));
     var result = await RequestAsync(peer, WireProtocol.Service, WireProtocol.OpenSession, request, cancellationToken).ConfigureAwait(false);
     var reader = OpenResponse(result.Payload.Span);
     var id = (long)reader.ReadVarint();

@@ -114,7 +114,7 @@ enum StreamMessage : byte
 
 /// <summary>Flags of a session open request.</summary>
 [Flags]
-enum OpenFlags
+enum SessionOpenFlags
 {
   None = 0,
   ReadOnly = 1,

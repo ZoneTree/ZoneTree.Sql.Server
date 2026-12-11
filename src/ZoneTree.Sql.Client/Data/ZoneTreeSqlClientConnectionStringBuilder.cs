@@ -1,3 +1,4 @@
+using System.Security.Cryptography.X509Certificates;
 using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
@@ -36,6 +37,9 @@ public sealed class ZoneTreeSqlClientConnectionStringBuilder : DbConnectionStrin
     ["password"] = ("Password", Kind.Text),
     ["pwd"] = ("Password", Kind.Text),
     ["commandtimeout"] = ("Command Timeout", Kind.Integer),
+    ["tls"] = ("Tls", Kind.Text),
+    ["sslmode"] = ("Tls", Kind.Text),
+    ["tlsrootcertificate"] = ("Tls Root Certificate", Kind.Text),
     ["applicationname"] = ("Application Name", Kind.Text),
     ["readonly"] = ("Read Only", Kind.Flag),
     ["fetchsize"] = ("Fetch Size", Kind.Integer),
@@ -173,6 +177,20 @@ public sealed class ZoneTreeSqlClientConnectionStringBuilder : DbConnectionStrin
     set => this["Command Timeout"] = value;
   }
 
+  /// <summary>Tls: Auto (the default), Disable, Require, VerifyCA or VerifyFull (<see cref="ZoneTreeSqlTlsMode"/>).</summary>
+  public string Tls
+  {
+    get => Get("Tls");
+    set => this["Tls"] = value;
+  }
+
+  /// <summary>Tls Root Certificate: the path of a certificate file (PEM or DER) the client trusts as a root, besides the system's.</summary>
+  public string TlsRootCertificate
+  {
+    get => Get("Tls Root Certificate");
+    set => this["Tls Root Certificate"] = value;
+  }
+
   /// <summary>Application Name: a name the server shows for the connection's sessions.</summary>
   public string ApplicationName
   {
@@ -233,6 +251,8 @@ public sealed class ZoneTreeSqlClientConnectionStringBuilder : DbConnectionStrin
       User = User,
       Password = Password,
       CommandTimeout = CommandTimeout,
+      Tls = string.IsNullOrEmpty(Tls) ? ZoneTreeSqlTlsMode.Auto : Enum.Parse<ZoneTreeSqlTlsMode>(Tls.Replace("-", string.Empty, StringComparison.Ordinal), ignoreCase: true),
+      TlsRootCertificate = string.IsNullOrEmpty(TlsRootCertificate) ? null : X509CertificateLoader.LoadCertificateFromFile(TlsRootCertificate),
       ApplicationName = ApplicationName,
       ReadOnly = ReadOnly,
       FetchBytes = FetchSize,

@@ -26,6 +26,15 @@ public sealed class ZoneTreeSqlClientOptions
   /// </summary>
   public string Password { get; set; }
 
+  /// <summary>Whether and how the connection uses TLS; <see cref="ZoneTreeSqlTlsMode.Auto"/> by default.</summary>
+  public ZoneTreeSqlTlsMode Tls { get; set; } = ZoneTreeSqlTlsMode.Auto;
+
+  /// <summary>
+  /// A root certificate the client trusts for the server's certificate, besides the system's, as a private
+  /// certificate authority's or a self-signed server's.
+  /// </summary>
+  public System.Security.Cryptography.X509Certificates.X509Certificate2 TlsRootCertificate { get; set; }
+
   /// <summary>The seconds each step of a command's work may take on the server, for ADO.NET commands; 0 for no limit.</summary>
   public int CommandTimeout { get; set; } = 30;
 
@@ -51,4 +60,26 @@ public sealed class ZoneTreeSqlClientOptions
   /// </summary>
   public static ZoneTreeSqlClientOptions Parse(string connectionString) =>
       new ZoneTreeSqlClientConnectionStringBuilder(connectionString).ToOptions();
+}
+
+/// <summary>Whether a connection uses TLS, and what it checks of the server's certificate.</summary>
+public enum ZoneTreeSqlTlsMode
+{
+  /// <summary>
+  /// No TLS on loopback and Unix sockets; <see cref="VerifyFull"/> on every other address, as a server requires TLS
+  /// there unless it allows plaintext.
+  /// </summary>
+  Auto,
+
+  /// <summary>No TLS.</summary>
+  Disable,
+
+  /// <summary>TLS, without checking the server's certificate: encryption only.</summary>
+  Require,
+
+  /// <summary>TLS, with a certificate a trusted authority signed, for any name.</summary>
+  VerifyCA,
+
+  /// <summary>TLS, with a certificate a trusted authority signed for the host the client connects to.</summary>
+  VerifyFull,
 }
