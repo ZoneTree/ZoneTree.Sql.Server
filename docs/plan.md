@@ -294,8 +294,9 @@ operations become dot commands (`.databases`, `.users`, `.sessions`, `.kill`, `.
 ## Work in the other repositories
 
 Features the server needs and the libraries lack, and additions that make the server's paths faster. Each lands in
-its own repository with its own tests, and ships in a release of that repository before the server uses it. None
-reworks a library's internals. No ZoneTree change is needed so far.
+its own repository with its own tests. The server builds against the repositories cloned next to it, from source,
+so it uses a change as soon as it lands, never waiting for a release; the releases follow before the server's.
+None reworks a library's internals. No ZoneTree change is needed so far.
 
 ### ZoneTree.Sql
 
@@ -324,7 +325,7 @@ reworks a library's internals. No ZoneTree change is needed so far.
 
 | Phase | Content | Exit gate |
 | --- | --- | --- |
-| 0. Foundations | Repository, CI, the benchmark harness; Z1, Z5, Z9, Z10 and G0; the floor | Floor and protocol budget written down; Z1, Z5, Z9, Z10 and G0 released |
+| 0. Foundations | Repository, CI, the benchmark harness; Z1, Z5, Z9, Z10 and G0; the floor | Floor and protocol budget written down; Z1, Z5, Z9, Z10 and G0 landed |
 | 1. Walking skeleton | The server library with one database; `hello`, sessions, `execute` with numbered statements, batches and atomic batches; results in the response; errors, cancellation and deadlines; the native client; ADO.NET basics, enough for Dapper | R-O1 to R-O7 within the protocol budget; the allocation tests pass; the differential against embedded clean on the SLT smoke subset |
 | 2. Complete | Cursor streams; encoding from result chunks (Z8); large values (Z3); the session pool with reset (Z2); ADO.NET complete; the remote SLT runner; ztsql on a server | The whole SLT corpus passes remotely with embedded's results; chaos runs lose no commit and apply none twice |
 | 3. Security and the daemon | SCRAM (G1), peer credentials, TLS, roles (Z4), parallelism caps (Z7); `ztsqld` with databases, `_system`, administration, configuration, systemd, Docker, native AOT, drain and backup (Z6); metrics, sessions, kill, slow log | A test per threat of the threat model; protocol fuzzing finds no crash in 100 million frames; operations scenarios automated |
@@ -383,7 +384,7 @@ runs on .NET 11, compiled with Native AOT in Release.
 | Allocations creep back into our own paths | Allocation tests in CI on both sides |
 | An expensive query slows the others | Statement timeouts, memory limits and parallelism caps per session (Z7) |
 | The protocol needs to change after release | Versions and feature bits from the first release; tests of each server against the previous client |
-| Changes span several repositories | Each lands with its tests and a release in its own repository first, in dependency order: ZoneTree.Sql and PureGate.Socket, then the server and the client, then ztsql |
+| Changes span several repositories | Each lands with its tests in its own repository, and the server builds against it from source at once; releases go in dependency order: ZoneTree.Sql and PureGate.Socket, then the server and the client, then ztsql |
 
 ## Later
 

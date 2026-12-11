@@ -1,7 +1,9 @@
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text;
 using ZoneTree.Sql.Protocol;
+using ZoneTree.Sql.Types;
 
 namespace ZoneTree.Sql.Client;
 
@@ -17,6 +19,9 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
 
   readonly byte[] header = new byte[5];
   ZoneTreeSqlClientStatement[] items = new ZoneTreeSqlClientStatement[1];
+  // The number each item went out under in the last request: its text's, or another of the same text when an
+  // execution still open holds that number's cursor (see ZoneTreeSqlClientSession.Free).
+  StatementText[] texts = new StatementText[1];
   int itemCount;
   bool atomic;
   int attempts;
@@ -35,7 +40,7 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
   // The cursor of the current result, when it has more rows than its response carried.
   bool cursorOpen;
   Stream stream;
-  int cursorNumber;
+  StatementText cursorText;
 
   ResultFlags flags;
   bool hasRows;
@@ -44,6 +49,9 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
 
   /// <summary>The statement whose result is current.</summary>
   public ZoneTreeSqlClientStatement Statement { get; private set; }
+
+  /// <summary>The index of the item (a statement of the execution) whose result is current.</summary>
+  public int Item { get; private set; }
 
   /// <summary>The index, in its statement's text, of the statement whose result is current.</summary>
   public int StatementIndex { get; private set; }
@@ -55,6 +63,9 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
   public int Row { get; private set; } = -1;
 
   public bool IsDml => (flags & ResultFlags.IsDml) != 0;
+
+  /// <summary>The current result has at least one row.</summary>
+  public bool ResultHasRows => (flags & ResultFlags.HasRows) != 0;
 
   public long Changes { get; private set; }
 
@@ -75,7 +86,10 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
   public void Set(IReadOnlyList<ZoneTreeSqlClientStatement> statements, bool atomic, int attempts, TimeSpan timeout)
   {
     if (items.Length < statements.Count)
+    {
       items = new ZoneTreeSqlClientStatement[statements.Count];
+      texts = new StatementText[statements.Count];
+    }
     for (var i = 0; i < statements.Count; ++i)
       items[i] = statements[i];
     itemCount = statements.Count;
@@ -103,16 +117,19 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
       request.WriteVarint((ulong)Math.Max(0, session.FetchBytes));
       request.WriteVarint((ulong)(itemCount - startItem));
       for (var i = startItem; i < itemCount; ++i)
-        items[i].WriteItem(request, i == startItem ? startStatement : 0);
+      {
+        var text = texts[i] = session.Free(items[i].Text, this);
+        items[i].WriteItem(request, i == startItem ? startStatement : 0, text);
+      }
       var result = await ZoneTreeSqlClient.RequestAsync(session.Peer, WireProtocol.Service, WireProtocol.Execute, request, cancellationToken)
           .ConfigureAwait(false);
       session.ResetPending = false;
       Load(result.Payload);
     }
-    catch
+    catch (Exception e)
     {
       // The server may not hold what the request defined: define it again next time.
-      session.ForgetServerState();
+      session.Failed(e);
       Active = false;
       throw;
     }
@@ -176,8 +193,10 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
     --resultsLeft;
     var reader = new WireReader(payload.AsSpan(position, end - position));
     var statement = items[nextItem];
+    var text = texts[nextItem];
     var index = nextStatement;
     Statement = statement;
+    Item = nextItem;
     StatementIndex = index;
     try
     {
@@ -207,9 +226,10 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
           var type = WireValue.ReadType(reader.ReadByte());
           columns[c] = new ClientColumn(name, type, reader.ReadString());
         }
-        statement.SetColumns(index, columns);
+        // The server sends a statement's columns once per number of the session, whatever statement object ran it.
+        text.SetColumns(index, columns);
       }
-      Columns = statement.GetColumns(index) ?? NoColumns;
+      Columns = text.GetColumns(index) ?? NoColumns;
       if ((flags & ResultFlags.HasRows) != 0)
       {
         var at = position + reader.Position;
@@ -233,7 +253,8 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
     if ((flags & ResultFlags.HasMore) != 0)
     {
       cursorOpen = true;
-      cursorNumber = statement.Number;
+      cursorText = text;
+      session.CursorOpened(text, this);
       stopped = true;
       resultsLeft = 0;
     }
@@ -270,7 +291,16 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
   {
     try
     {
-      stream ??= await OpenStreamAsync(cancellationToken).ConfigureAwait(false);
+      if (stream == null)
+      {
+        // The pool's reset of the session closed every cursor of its last user.
+        if (cursorText.CursorOwner != this)
+        {
+          await AbandonAsync().ConfigureAwait(false);
+          throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Misuse, "The result's cursor was closed with its connection.");
+        }
+        stream = await OpenStreamAsync(cancellationToken).ConfigureAwait(false);
+      }
       while (true)
       {
         await stream.ReadExactlyAsync(header, cancellationToken).ConfigureAwait(false);
@@ -299,7 +329,8 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
               LastInsertRowid = reader.ReadZigzag();
               session.InTransaction = (reader.ReadByte() & (byte)SessionState.InTransaction) != 0;
               Publish();
-              await EndStreamAsync().ConfigureAwait(false);
+              // The server ended the statement's iteration itself.
+              await ReleaseCursorAsync().ConfigureAwait(false);
               hasRows = false;
               return false;
             }
@@ -307,7 +338,7 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
             {
               var reader = new WireReader(body);
               var error = WireError.Read(ref reader);
-              await EndStreamAsync().ConfigureAwait(false);
+              await ReleaseCursorAsync().ConfigureAwait(false);
               hasRows = false;
               stopped = false;
               Active = false;
@@ -325,6 +356,7 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
     }
     catch (Exception e) when (e is not ZoneTreeSqlException and not OperationCanceledException)
     {
+      session.Broken = true;
       await AbandonAsync().ConfigureAwait(false);
       throw ZoneTreeSqlClient.Lost(e.Message, e);
     }
@@ -335,14 +367,22 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
     var request = cursorRequest ??= new WireBuffer(32);
     request.Clear();
     request.WriteVarint((ulong)session.Id);
-    request.WriteVarint((ulong)cursorNumber);
+    request.WriteVarint((ulong)cursorText.Number);
     request.WriteVarint((ulong)Math.Max(0, session.FetchBytes));
     return await session.Peer.OpenStreamAsync(WireProtocol.Service, WireProtocol.CursorStream, request, cancellationToken).ConfigureAwait(false);
   }
 
-  async ValueTask EndStreamAsync()
+  /// <summary>The server ended the cursor: its stream closes, and its number is free for other executions.</summary>
+  async ValueTask ReleaseCursorAsync()
   {
     cursorOpen = false;
+    session.CursorClosed(cursorText, this);
+    cursorText = null;
+    await DisposeStreamAsync().ConfigureAwait(false);
+  }
+
+  async ValueTask DisposeStreamAsync()
+  {
     var s = stream;
     stream = null;
     if (s != null)
@@ -362,11 +402,17 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
   {
     if (!cursorOpen)
       return;
-    await EndStreamAsync().ConfigureAwait(false);
+    cursorOpen = false;
+    var text = cursorText;
+    cursorText = null;
+    await DisposeStreamAsync().ConfigureAwait(false);
+    // The pool's reset of the session closed it already.
+    if (text.CursorOwner != this)
+      return;
     var request = cursorRequest ??= new WireBuffer(32);
     request.Clear();
     request.WriteVarint((ulong)session.Id);
-    request.WriteVarint((ulong)cursorNumber);
+    request.WriteVarint((ulong)text.Number);
     try
     {
       await ZoneTreeSqlClient.RequestAsync(session.Peer, WireProtocol.ControlService, WireProtocol.CloseCursor, request, default)
@@ -376,6 +422,8 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
     {
       // A lost connection took the cursor with it.
     }
+    // Only now, with the server done with it, may another execution take the number.
+    session.CursorClosed(text, this);
   }
 
   /// <summary>Ends the execution: an open cursor closes; statements the server had not reached do not run.</summary>
@@ -388,5 +436,91 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
     stopped = false;
     Active = false;
     Row = -1;
+  }
+
+  // ───────────────────────────── Values of the current row ─────────────────────────────
+  //
+  // The getters of the native statement and of the ADO.NET reader, converting as ZoneTreeSqlStatement's do. The
+  // caller checks that there is a current row.
+
+  /// <summary>True when the current row's value is NULL.</summary>
+  public bool IsNull(int column) => Batch.IsNull(column, Row);
+
+  /// <summary>The current row's value. TEXT and BLOB values point into the response: no copy.</summary>
+  public SqlValue GetValue(int column) => Batch.GetValue(column, Row);
+
+  /// <summary>The value as an integer, converted as <see cref="ZoneTreeSqlStatement.GetInt64"/> converts it; NULL reads as 0.</summary>
+  public long GetInt64(int column)
+  {
+    var batch = Batch;
+    var row = Row;
+    if (batch.IsNull(column, row))
+      return 0;
+    return batch.ColumnType(column) switch
+    {
+      SqlType.Integer or SqlType.Boolean or SqlType.Date or SqlType.Time or SqlType.Timestamp => batch.GetInt64(column, row),
+      _ => batch.GetValue(column, row).ToInt64(),
+    };
+  }
+
+  /// <summary>The value as a double, converted as <see cref="ZoneTreeSqlStatement.GetDouble"/> converts it; NULL reads as 0.</summary>
+  public double GetDouble(int column)
+  {
+    var batch = Batch;
+    var row = Row;
+    if (batch.IsNull(column, row))
+      return 0;
+    return batch.ColumnType(column) switch
+    {
+      SqlType.Real => batch.GetDouble(column, row),
+      SqlType.Integer or SqlType.Boolean or SqlType.Date or SqlType.Time or SqlType.Timestamp => batch.GetInt64(column, row),
+      _ => batch.GetValue(column, row).ToDouble(),
+    };
+  }
+
+  /// <summary>The value as a decimal, converted as <see cref="ZoneTreeSqlStatement.GetDecimal"/> converts it; NULL reads as 0.</summary>
+  public decimal GetDecimal(int column)
+  {
+    var batch = Batch;
+    var row = Row;
+    if (batch.IsNull(column, row))
+      return 0;
+    return batch.ColumnType(column) == SqlType.Decimal ? batch.GetDecimal(column, row) : batch.GetValue(column, row).ToDecimal();
+  }
+
+  /// <summary>The value's UTF-8 text, without making a string: TEXT and BLOB as they are, other types as text.</summary>
+  public ReadOnlySpan<byte> GetUtf8(int column)
+  {
+    var batch = Batch;
+    var row = Row;
+    if (batch.IsNull(column, row))
+      return default;
+    if (batch.ColumnType(column) is SqlType.Text or SqlType.Blob)
+      return batch.GetSpan(column, row);
+    return Encoding.UTF8.GetBytes(batch.GetValue(column, row).ToString());
+  }
+
+  /// <summary>The value as a string: TEXT as it is, other types as text; null for NULL.</summary>
+  public string GetString(int column)
+  {
+    var batch = Batch;
+    var row = Row;
+    if (batch.IsNull(column, row))
+      return null;
+    if (batch.ColumnType(column) == SqlType.Text)
+      return Encoding.UTF8.GetString(batch.GetSpan(column, row));
+    return batch.GetValue(column, row).ToString();
+  }
+
+  /// <summary>A copy of the value's bytes: BLOB and TEXT as they are, other types as UTF-8 text; null for NULL.</summary>
+  public byte[] GetBlob(int column)
+  {
+    var batch = Batch;
+    var row = Row;
+    if (batch.IsNull(column, row))
+      return null;
+    if (batch.ColumnType(column) is SqlType.Text or SqlType.Blob)
+      return batch.GetSpan(column, row).ToArray();
+    return Encoding.UTF8.GetBytes(batch.GetValue(column, row).ToString());
   }
 }

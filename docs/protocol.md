@@ -72,7 +72,9 @@ key    = index:varint (from 1), or 0 then name:string
 
 - **Statements by number.** The client numbers each distinct text of a session from 1, and sends the text only
   with the number's first use. The server keeps a prepared statement per number. A text may hold several
-  statements (a script); each runs in turn, and yields a result.
+  statements (a script); each runs in turn, and yields a result. A client may give a text more than one number:
+  the server keeps one cursor per number, so an execution that starts while another execution of the same text
+  holds its number's cursor open goes out under another number.
 - **Parameter keys** say what each value binds to, by index or by name, the way ZoneTree.Sql's ADO.NET command
   binds a command's parameters to each statement of its text. They are sent with a number's first use and when
   they change; otherwise only the values. Parameters a statement has and the keys do not reach are NULL.

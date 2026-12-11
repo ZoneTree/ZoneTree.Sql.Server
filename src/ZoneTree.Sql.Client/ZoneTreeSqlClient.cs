@@ -55,6 +55,9 @@ public sealed class ZoneTreeSqlClient : IAsyncDisposable
       // through the token, and the heartbeat finds a dead connection.
       RequestTimeout = Timeout.InfiniteTimeSpan,
       HandshakeTimeout = options.ConnectTimeout,
+      Authenticator = string.IsNullOrEmpty(options.Password)
+          ? PureGate.Socket.Security.NoSocketAuthenticator.Shared
+          : new ScramClientAuthenticator(options.User ?? string.Empty, options.Password),
     };
     var socket = new SocketClient(endpoint, handler: null, fabric);
     var client = new ZoneTreeSqlClient(options, socket);
@@ -115,6 +118,9 @@ public sealed class ZoneTreeSqlClient : IAsyncDisposable
     catch (Exception e)
     {
       var where = string.IsNullOrEmpty(Options.UnixSocket) ? $"{Options.Host}:{Options.Port}" : Options.UnixSocket;
+      // The server refused the credentials, or the client refused the server's proof: not a transient failure.
+      if (e is SocketProtocolException { ErrorCode: SocketProtocolError.Unauthorized })
+        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Perm, $"authentication failed for user '{Options.User}' at {where}: {e.Message}", e);
       throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Connection, $"cannot connect to {where}: {e.Message}", e);
     }
   }

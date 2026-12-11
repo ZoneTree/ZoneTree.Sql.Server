@@ -3,6 +3,7 @@ using System.Net;
 using System.Reflection;
 using PureGate.Socket.Handling;
 using PureGate.Socket.Protocol;
+using PureGate.Socket.Security;
 using PureGate.Socket.Transport;
 using ZoneTree.Sql.Protocol;
 
@@ -42,6 +43,18 @@ public sealed class ZoneTreeSqlServer : IAsyncDisposable
       throw new ArgumentException("The server needs at least one endpoint to listen on.", nameof(options));
     if (options.Databases.Count == 0)
       throw new ArgumentException("The server needs at least one database to serve.", nameof(options));
+    if (options.Users == null && !options.AllowUnauthenticatedNetworkAccess)
+    {
+      foreach (var endpoint in options.EndPoints)
+      {
+        if (endpoint is IPEndPoint ip && !IPAddress.IsLoopback(ip.Address))
+          throw new ArgumentException(
+              $"The server has no users, so anyone who reaches {ip} would have full access. Set Users, listen on loopback or a Unix socket, or set AllowUnauthenticatedNetworkAccess.",
+              nameof(options));
+        if (endpoint is DnsEndPoint)
+          throw new ArgumentException("A server without users listens on an IP address or a Unix socket, not a host name.", nameof(options));
+      }
+    }
     var core = new ServerCore(options);
     var fabric = new SocketFabricOptions
     {
@@ -53,6 +66,8 @@ public sealed class ZoneTreeSqlServer : IAsyncDisposable
       // A query may compute for minutes between two batches of its cursor, and a client may read slowly; the
       // session's own limits bound an idle cursor, and the heartbeat finds a dead connection.
       StreamIdleTimeout = Timeout.InfiniteTimeSpan,
+      // Users authenticate in the handshake, so nothing but the handshake reaches the server before.
+      Authenticator = options.Users != null ? new ScramServerAuthenticator(options.Users) : NoSocketAuthenticator.Shared,
     };
     var handler = new ServerHandler(core);
     var listeners = new List<SocketListener>();
@@ -116,17 +131,69 @@ sealed class ServerCore(ZoneTreeSqlServerOptions options)
   public long NextSessionId() => Interlocked.Increment(ref nextSessionId);
 
   /// <summary>The database a session asks for: by name, or the default; null when there is none such.</summary>
-  public ZoneTreeSqlDatabase FindDatabase(string name)
+  public ZoneTreeSqlDatabase FindDatabase(string name, out string databaseName)
   {
     var databases = Options.Databases;
     if (string.IsNullOrEmpty(name))
     {
       name = Options.DefaultDatabase;
       if (string.IsNullOrEmpty(name))
-        return databases.Count == 1 ? databases.Values.First() : null;
+      {
+        if (databases.Count == 1)
+        {
+          var only = databases.First();
+          databaseName = only.Key;
+          return only.Value;
+        }
+        databaseName = null;
+        return null;
+      }
     }
+    databaseName = name;
     return databases.TryGetValue(name, out var database) ? database : null;
   }
+
+  // The restrictions of each role, made once: sessions share them, and the session's SQL cannot change them.
+  readonly ZoneTreeSqlRestrictions[] byRole = RolesOf(options);
+
+  /// <summary>The restrictions of a session with full access: the caps only, or none.</summary>
+  public ZoneTreeSqlRestrictions Unrestricted => byRole[0];
+
+  public ZoneTreeSqlRestrictions RestrictionsOf(ZoneTreeSqlRole role, bool isAdmin) => byRole[isAdmin ? 0 : (int)role];
+
+  /// <summary>By role, with full access (the caps only) at index 0.</summary>
+  static ZoneTreeSqlRestrictions[] RolesOf(ZoneTreeSqlServerOptions options)
+  {
+    var memory = options.MaxQueryMemoryLimit;
+    var threads = options.MaxDegreeOfParallelism;
+    var roles = new ZoneTreeSqlRestrictions[4];
+    roles[0] = memory > 0 || threads > 0
+        ? new ZoneTreeSqlRestrictions { MaxQueryMemoryLimit = memory, MaxDegreeOfParallelism = threads }
+        : null;
+    roles[(int)ZoneTreeSqlRole.Read] = new ZoneTreeSqlRestrictions
+    {
+      ReadOnly = true,
+      NoFileAccess = true,
+      NoDatabaseSettings = true,
+      MaxQueryMemoryLimit = memory,
+      MaxDegreeOfParallelism = threads,
+    };
+    roles[(int)ZoneTreeSqlRole.Write] = new ZoneTreeSqlRestrictions
+    {
+      NoFileAccess = true,
+      NoDatabaseSettings = true,
+      MaxQueryMemoryLimit = memory,
+      MaxDegreeOfParallelism = threads,
+    };
+    roles[(int)ZoneTreeSqlRole.Owner] = new ZoneTreeSqlRestrictions
+    {
+      NoFileAccess = true,
+      MaxQueryMemoryLimit = memory,
+      MaxDegreeOfParallelism = threads,
+    };
+    return roles;
+  }
+
 }
 
 /// <summary>PureGate.Socket's callbacks, routed to the connection of each peer.</summary>

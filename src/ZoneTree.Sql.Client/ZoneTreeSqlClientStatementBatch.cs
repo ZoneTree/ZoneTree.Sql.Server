@@ -6,12 +6,12 @@ namespace ZoneTree.Sql.Client;
 /// values. When <see cref="Atomic"/> is set, the statements run as one transaction, which the server runs again
 /// when it conflicts with another, up to <see cref="MaxAttempts"/> times, with no round trip per attempt.
 /// </summary>
-public sealed class ZoneTreeSqlClientBatch
+public sealed class ZoneTreeSqlClientStatementBatch
 {
   readonly List<ZoneTreeSqlClientStatement> statements = [];
   ClientExecution execution;
 
-  internal ZoneTreeSqlClientBatch(ZoneTreeSqlClientSession session) => Session = session;
+  internal ZoneTreeSqlClientStatementBatch(ZoneTreeSqlClientSession session) => Session = session;
 
   /// <summary>The session the batch runs in.</summary>
   public ZoneTreeSqlClientSession Session { get; }

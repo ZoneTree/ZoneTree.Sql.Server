@@ -38,6 +38,12 @@ public sealed class ZoneTreeSqlClientStatement : IAsyncDisposable
 
   internal int Number => text.Number;
 
+  /// <summary>The session's record of the statement's text.</summary>
+  internal StatementText Text => text;
+
+  /// <summary>The statement's execution, which the ADO.NET command and reader run through too.</summary>
+  internal ClientExecution Execution => execution ??= new ClientExecution(Session);
+
   // ───────────────────────────── Parameters ─────────────────────────────
 
   /// <summary>Binds a value to a parameter, numbered from 1 (<c>?</c>, <c>?NNN</c>, or a named parameter's number).</summary>
@@ -129,27 +135,37 @@ public sealed class ZoneTreeSqlClientStatement : IAsyncDisposable
         return;
       }
     }
-    if (slotCount == slots.Length)
-      Array.Resize(ref slots, Math.Max(4, slots.Length * 2));
-    slots[slotCount++] = new ParameterSlot { Index = name == null ? index : 0, Name = name, Value = value, Text = textValue };
+    AddBinding(name == null ? index : 0, name, value, textValue);
   }
 
-  /// <summary>Writes the statement as an item of an execute request (docs/protocol.md).</summary>
-  internal void WriteItem(WireBuffer request, int start)
+  /// <summary>
+  /// Binds a value by index (from 1) or, with <paramref name="index"/> 0, by name, after the bindings made so far,
+  /// replacing none: the server binds the keys in order, so a later key of the same parameter wins, as
+  /// ZoneTree.Sql's ADO.NET command binds a command's parameters. A string is encoded when sent.
+  /// </summary>
+  internal void AddBinding(int index, string name, in SqlValue value, string textValue)
+  {
+    if (slotCount == slots.Length)
+      Array.Resize(ref slots, Math.Max(4, slots.Length * 2));
+    slots[slotCount++] = new ParameterSlot { Index = index, Name = name, Value = value, Text = textValue };
+  }
+
+  /// <summary>Writes the statement as an item of an execute request (docs/protocol.md), under the number of <paramref name="number"/>.</summary>
+  internal void WriteItem(WireBuffer request, int start, StatementText number)
   {
     var bound = slots.AsSpan(0, slotCount);
     var flags = ItemFlags.None;
-    if (!text.Defined)
+    if (!number.Defined)
       flags |= ItemFlags.HasText;
-    if (!text.KeysMatch(bound))
+    if (!number.KeysMatch(bound))
       flags |= ItemFlags.HasKeys;
     if (start > 0)
       flags |= ItemFlags.HasStart;
-    request.WriteVarint(((ulong)text.Number << 3) | (ulong)flags);
+    request.WriteVarint(((ulong)number.Number << 3) | (ulong)flags);
     if ((flags & ItemFlags.HasText) != 0)
     {
       request.WriteString(Sql);
-      text.Defined = true;
+      number.Defined = true;
     }
     if (start > 0)
       request.WriteVarint((ulong)start);
@@ -162,7 +178,7 @@ public sealed class ZoneTreeSqlClientStatement : IAsyncDisposable
         if (slot.Index == 0)
           request.WriteString(slot.Name);
       }
-      text.SetKeys(bound);
+      number.SetKeys(bound);
     }
     foreach (ref readonly var slot in bound)
     {
@@ -178,11 +194,6 @@ public sealed class ZoneTreeSqlClientStatement : IAsyncDisposable
         WireValue.Write(request, slot.Value);
     }
   }
-
-  // The server sends a statement's columns once per number of the session, whatever statement object ran it.
-  internal ClientColumn[] GetColumns(int statement) => text.GetColumns(statement);
-
-  internal void SetColumns(int statement, ClientColumn[] value) => text.SetColumns(statement, value);
 
   // ───────────────────────────── Execution ─────────────────────────────
 
@@ -223,7 +234,7 @@ public sealed class ZoneTreeSqlClientStatement : IAsyncDisposable
   [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
   async ValueTask<bool> StartAsync(CancellationToken cancellationToken)
   {
-    execution ??= new ClientExecution(Session);
+    var execution = Execution;
     execution.Set(this, Timeout);
     await execution.StartAsync(cancellationToken).ConfigureAwait(false);
     while (await execution.NextResultAsync(cancellationToken).ConfigureAwait(false))
@@ -243,9 +254,9 @@ public sealed class ZoneTreeSqlClientStatement : IAsyncDisposable
   public async ValueTask<long> ExecuteAsync(CancellationToken cancellationToken = default)
   {
     done = false;
-    if (execution != null && execution.Active)
+    var execution = Execution;
+    if (execution.Active)
       await execution.CloseAsync().ConfigureAwait(false);
-    execution ??= new ClientExecution(Session);
     execution.Set(this, Timeout);
     await execution.StartAsync(cancellationToken).ConfigureAwait(false);
     long changes = 0;
@@ -292,99 +303,34 @@ public sealed class ZoneTreeSqlClientStatement : IAsyncDisposable
   public string GetDeclaredType(int column) => execution.Columns[column].DeclaredType;
 
   /// <summary>True when the current row's value is NULL.</summary>
-  public bool IsNull(int column)
-  {
-    var e = Current;
-    return e.Batch.IsNull(column, e.Row);
-  }
+  public bool IsNull(int column) => Current.IsNull(column);
 
   /// <summary>The current row's value. TEXT and BLOB values point into the response: no copy.</summary>
-  public SqlValue GetValue(int column)
-  {
-    var e = Current;
-    return e.Batch.GetValue(column, e.Row);
-  }
+  public SqlValue GetValue(int column) => Current.GetValue(column);
 
   /// <summary>The value as an integer, converted as <see cref="ZoneTreeSqlStatement.GetInt64"/> converts it; NULL reads as 0.</summary>
-  public long GetInt64(int column)
-  {
-    var e = Current;
-    var batch = e.Batch;
-    if (batch.IsNull(column, e.Row))
-      return 0;
-    return batch.ColumnType(column) switch
-    {
-      SqlType.Integer or SqlType.Boolean or SqlType.Date or SqlType.Time or SqlType.Timestamp => batch.GetInt64(column, e.Row),
-      _ => batch.GetValue(column, e.Row).ToInt64(),
-    };
-  }
+  public long GetInt64(int column) => Current.GetInt64(column);
 
   /// <summary>The value as <see cref="GetInt64"/> reads it, which must fit an int.</summary>
   public int GetInt32(int column) => checked((int)GetInt64(column));
 
   /// <summary>The value as a double, converted as <see cref="ZoneTreeSqlStatement.GetDouble"/> converts it; NULL reads as 0.</summary>
-  public double GetDouble(int column)
-  {
-    var e = Current;
-    var batch = e.Batch;
-    if (batch.IsNull(column, e.Row))
-      return 0;
-    return batch.ColumnType(column) switch
-    {
-      SqlType.Real => batch.GetDouble(column, e.Row),
-      SqlType.Integer or SqlType.Boolean or SqlType.Date or SqlType.Time or SqlType.Timestamp => batch.GetInt64(column, e.Row),
-      _ => batch.GetValue(column, e.Row).ToDouble(),
-    };
-  }
+  public double GetDouble(int column) => Current.GetDouble(column);
 
   /// <summary>The value as a decimal, converted as <see cref="ZoneTreeSqlStatement.GetDecimal"/> converts it; NULL reads as 0.</summary>
-  public decimal GetDecimal(int column)
-  {
-    var e = Current;
-    var batch = e.Batch;
-    if (batch.IsNull(column, e.Row))
-      return 0;
-    return batch.ColumnType(column) == SqlType.Decimal ? batch.GetDecimal(column, e.Row) : batch.GetValue(column, e.Row).ToDecimal();
-  }
+  public decimal GetDecimal(int column) => Current.GetDecimal(column);
 
   /// <summary>True when <see cref="GetInt64"/> is not 0.</summary>
   public bool GetBoolean(int column) => GetInt64(column) != 0;
 
   /// <summary>The value's UTF-8 text, without making a string: TEXT and BLOB as they are, other types as text.</summary>
-  public ReadOnlySpan<byte> GetUtf8(int column)
-  {
-    var e = Current;
-    var batch = e.Batch;
-    if (batch.IsNull(column, e.Row))
-      return default;
-    if (batch.ColumnType(column) is SqlType.Text or SqlType.Blob)
-      return batch.GetSpan(column, e.Row);
-    return Encoding.UTF8.GetBytes(batch.GetValue(column, e.Row).ToString());
-  }
+  public ReadOnlySpan<byte> GetUtf8(int column) => Current.GetUtf8(column);
 
   /// <summary>The value as a string: TEXT as it is, other types as text; null for NULL.</summary>
-  public string GetString(int column)
-  {
-    var e = Current;
-    var batch = e.Batch;
-    if (batch.IsNull(column, e.Row))
-      return null;
-    if (batch.ColumnType(column) == SqlType.Text)
-      return Encoding.UTF8.GetString(batch.GetSpan(column, e.Row));
-    return batch.GetValue(column, e.Row).ToString();
-  }
+  public string GetString(int column) => Current.GetString(column);
 
   /// <summary>A copy of the value's bytes: BLOB and TEXT as they are, other types as UTF-8 text; null for NULL.</summary>
-  public byte[] GetBlob(int column)
-  {
-    var e = Current;
-    var batch = e.Batch;
-    if (batch.IsNull(column, e.Row))
-      return null;
-    if (batch.ColumnType(column) is SqlType.Text or SqlType.Blob)
-      return batch.GetSpan(column, e.Row).ToArray();
-    return Encoding.UTF8.GetBytes(batch.GetValue(column, e.Row).ToString());
-  }
+  public byte[] GetBlob(int column) => Current.GetBlob(column);
 
   /// <summary>Ends the current execution. The session keeps the statement's text for its next use.</summary>
   public ValueTask DisposeAsync() => ResetAsync();

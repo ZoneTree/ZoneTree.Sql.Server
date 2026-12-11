@@ -24,6 +24,29 @@ public sealed class ZoneTreeSqlServerOptions
   /// </summary>
   public string DefaultDatabase { get; set; }
 
+  /// <summary>
+  /// The users the server accepts, who authenticate with SCRAM-SHA-256 and get the roles of their user in each
+  /// database. Null accepts every connection without authentication, with full access: only for a server that
+  /// listens on loopback or on a Unix socket whose permissions decide who connects (see
+  /// <see cref="AllowUnauthenticatedNetworkAccess"/>).
+  /// </summary>
+  public IZoneTreeSqlUserStore Users { get; set; }
+
+  /// <summary>
+  /// Lets a server without <see cref="Users"/> listen on a network address other than loopback. Off by default:
+  /// anyone who reaches such an address would have full access.
+  /// </summary>
+  public bool AllowUnauthenticatedNetworkAccess { get; set; }
+
+  /// <summary>
+  /// The most memory a session's statement may hold before it spills (<see cref="ZoneTreeSqlSession.QueryMemoryLimit"/>),
+  /// which a session cannot raise; 0 for no cap.
+  /// </summary>
+  public long MaxQueryMemoryLimit { get; set; }
+
+  /// <summary>The most threads one session's query may use (<see cref="ZoneTreeSqlSession.MaxDegreeOfParallelism"/>); 0 for no cap.</summary>
+  public int MaxDegreeOfParallelism { get; set; }
+
   /// <summary>The server's node id in PureGate.Socket's handshake.</summary>
   public string NodeId { get; set; } = "zonetree-sql-server";
 

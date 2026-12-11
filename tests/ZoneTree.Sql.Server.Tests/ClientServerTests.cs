@@ -192,6 +192,50 @@ public sealed class ClientServerTests : ServerTestBase
   }
 
   [Test]
+  public async Task StatementsOfTheSameSqlKeepTheirOwnCursors()
+  {
+    // Each statement's result outgrows its first batch and what its stream sends ahead: both cursors stay open on
+    // the server at once, as two embedded statements of one SQL iterate at once.
+    Session.FetchBytes = 1024;
+    const string Sql = "SELECT value FROM generate_series(?1, ?2)";
+    var a = Session.Prepare(Sql);
+    a.Bind(1, 1);
+    a.Bind(2, 400_000);
+    var b = Session.Prepare(Sql);
+    b.Bind(1, 1_000_001);
+    b.Bind(2, 1_400_000);
+    long sumA = 0, sumB = 0, rowsA = 0, rowsB = 0;
+    while (true)
+    {
+      var moreA = await a.StepAsync();
+      if (moreA)
+      {
+        ++rowsA;
+        sumA += a.GetInt64(0);
+      }
+      var moreB = await b.StepAsync();
+      if (moreB)
+      {
+        ++rowsB;
+        sumB += b.GetInt64(0);
+      }
+      if (!moreA && !moreB)
+        break;
+    }
+    Assert.That((rowsA, rowsB), Is.EqualTo((400_000L, 400_000L)));
+    Assert.That(sumA, Is.EqualTo(400_000L * 400_001 / 2));
+    Assert.That(sumB, Is.EqualTo(Enumerable.Range(1_000_001, 400_000).Sum(x => (long)x)));
+    // A third execution of the SQL while one cursor is open, from the session's convenience method.
+    await a.ResetAsync();
+    Assert.That(await a.StepAsync(), Is.True);
+    Assert.That(await Session.ExecuteScalarAsync("SELECT value FROM generate_series(?1, ?2)", 7, 8), Is.EqualTo(7L));
+    var rest = 1L;
+    while (await a.StepAsync())
+      ++rest;
+    Assert.That(rest, Is.EqualTo(400_000));
+  }
+
+  [Test]
   public async Task AScriptContinuesAfterACursor()
   {
     await Session.ExecuteAsync("CREATE TABLE t (n INTEGER)");

@@ -11,9 +11,14 @@ namespace ZoneTree.Sql.Client;
 /// </summary>
 public sealed class ZoneTreeSqlClientSession : IAsyncDisposable
 {
+  /// <summary>The statements an ADO.NET command takes for a text, at most this many kept idle.</summary>
+  const int MaxIdleStatements = 256;
+
   readonly Dictionary<string, StatementText> texts = new(StringComparer.Ordinal);
   readonly Dictionary<string, ZoneTreeSqlClientStatement> cache = new(StringComparer.Ordinal);
+  readonly Dictionary<string, ZoneTreeSqlClientStatement> idleStatements = new(StringComparer.Ordinal);
   int nextNumber;
+  int openCursors;
   int inFlight;
   int disposed;
 
@@ -36,6 +41,12 @@ public sealed class ZoneTreeSqlClientSession : IAsyncDisposable
 
   /// <summary>The session is reset on the server with its next request, as a pooled session is for its next user.</summary>
   internal bool ResetPending { get; set; }
+
+  /// <summary>A request of the session failed because the connection was lost: the session is gone with it.</summary>
+  internal bool Broken { get; set; }
+
+  /// <summary>The session can take no more requests: it was disposed, or its connection was lost or has closed.</summary>
+  internal bool IsDead => Broken || Volatile.Read(ref disposed) != 0 || Peer.State == SocketPeerState.Closed;
 
   /// <summary>The bytes of rows a statement's response carries at most; 0 leaves it to the server.</summary>
   public int FetchBytes { get; set; }
@@ -96,7 +107,7 @@ public sealed class ZoneTreeSqlClientSession : IAsyncDisposable
   /// A batch of statements that runs in one round trip; optionally as one transaction that the server runs again
   /// when it conflicts.
   /// </summary>
-  public ZoneTreeSqlClientBatch CreateBatch() => new(this);
+  public ZoneTreeSqlClientStatementBatch CreateBatch() => new(this);
 
   async ValueTask Run(string sql, CancellationToken cancellationToken)
   {
@@ -126,6 +137,87 @@ public sealed class ZoneTreeSqlClientSession : IAsyncDisposable
     return text;
   }
 
+  /// <summary>
+  /// The number an execution sends a text under: the text's first number whose cursor no other execution holds,
+  /// or a new number for the same text. The server keeps one cursor per number, so two executions of one text
+  /// open at once, as two readers of the same SQL, each keep their own, as two embedded statements do.
+  /// </summary>
+  internal StatementText Free(StatementText text, ClientExecution execution)
+  {
+    while (true)
+    {
+      var owner = text.CursorOwner;
+      if (owner == null || ReferenceEquals(owner, execution))
+        return text;
+      text = text.Next ??= new StatementText(++nextNumber);
+    }
+  }
+
+  /// <summary>An execution's result left the number's cursor open on the server.</summary>
+  internal void CursorOpened(StatementText text, ClientExecution execution)
+  {
+    text.CursorOwner = execution;
+    ++openCursors;
+  }
+
+  /// <summary>The number's cursor, if the execution still holds it, is closed on the server.</summary>
+  internal void CursorClosed(StatementText text, ClientExecution execution)
+  {
+    if (text == null || !ReferenceEquals(text.CursorOwner, execution))
+      return;
+    text.CursorOwner = null;
+    --openCursors;
+  }
+
+  /// <summary>Closes every cursor the session's executions hold open, as a closing ADO.NET connection does.</summary>
+  internal async ValueTask CloseCursorsAsync()
+  {
+    if (openCursors == 0)
+      return;
+    foreach (var first in texts.Values)
+    {
+      for (var text = first; text != null; text = text.Next)
+      {
+        if (text.CursorOwner is { } owner)
+          await owner.CloseAsync().ConfigureAwait(false);
+      }
+    }
+  }
+
+  /// <summary>A statement of the text that no ADO.NET command uses, or a new one, so commands made per call reuse one.</summary>
+  internal ZoneTreeSqlClientStatement RentStatement(string sql) =>
+      idleStatements.Remove(sql, out var statement) ? statement : Prepare(sql);
+
+  /// <summary>Takes back a statement a command used: its bindings and timeout go, the statement stays for the next command.</summary>
+  internal void ReturnStatement(ZoneTreeSqlClientStatement statement)
+  {
+    statement.ClearBindings();
+    statement.Timeout = TimeSpan.Zero;
+    if (idleStatements.Count < MaxIdleStatements)
+      idleStatements.TryAdd(statement.Sql, statement);
+  }
+
+  /// <summary>
+  /// Readies the session for the pool's next user: the server resets it with its next request (rolls back, ends
+  /// every cursor), and the client forgets the last user's state. Prepared statements stay.
+  /// </summary>
+  internal void Recycle()
+  {
+    ResetPending = true;
+    InTransaction = false;
+    Changes = 0;
+    LastInsertRowid = 0;
+    FetchBytes = Client.Options.FetchBytes;
+    if (openCursors == 0)
+      return;
+    foreach (var first in texts.Values)
+    {
+      for (var text = first; text != null; text = text.Next)
+        text.CursorOwner = null;
+    }
+    openCursors = 0;
+  }
+
   /// <summary>Starts a request: one at a time per session. Returns the cleared request buffer, its session id written.</summary>
   internal WireBuffer BeginRequest()
   {
@@ -136,6 +228,7 @@ public sealed class ZoneTreeSqlClientSession : IAsyncDisposable
     if (Peer.State == SocketPeerState.Closed)
     {
       Volatile.Write(ref inFlight, 0);
+      Broken = true;
       throw ZoneTreeSqlClient.Lost("the session's connection is closed");
     }
     Request.Clear();
@@ -145,11 +238,19 @@ public sealed class ZoneTreeSqlClientSession : IAsyncDisposable
 
   internal void EndRequest() => Volatile.Write(ref inFlight, 0);
 
-  /// <summary>After a failed request, the server may hold less than the client thinks: send texts and keys again.</summary>
-  internal void ForgetServerState()
+  /// <summary>
+  /// A request failed: the server may hold less than the client thinks, so texts and keys go again; a lost
+  /// connection took the session with it.
+  /// </summary>
+  internal void Failed(Exception exception)
   {
-    foreach (var text in texts.Values)
-      text.Forget();
+    if (exception is ZoneTreeSqlException { Code: ZoneTreeSqlErrorCode.Connection })
+      Broken = true;
+    foreach (var first in texts.Values)
+    {
+      for (var text = first; text != null; text = text.Next)
+        text.Forget();
+    }
   }
 
   /// <summary>Ends the session on the server; it rolls back an open transaction.</summary>
@@ -186,6 +287,12 @@ sealed class StatementText(int number)
   public int Number { get; } = number;
 
   public bool Defined { get; set; }
+
+  /// <summary>The execution whose result holds this number's cursor open on the server; null when none does.</summary>
+  public ClientExecution CursorOwner { get; set; }
+
+  /// <summary>Another number of the same text, for executions that start while this number's cursor is held.</summary>
+  public StatementText Next { get; set; }
 
   public void Forget()
   {

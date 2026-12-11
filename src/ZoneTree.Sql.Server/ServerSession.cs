@@ -32,10 +32,14 @@ sealed class ServerSession
   int atomicResultsStart;
   TimeSpan atomicTimeout;
 
-  public ServerSession(long id, ServerConnection connection, ZoneTreeSqlSession sql)
+  // The client opened the session read-only: a reset keeps it so.
+  readonly bool readOnly;
+
+  public ServerSession(long id, ServerConnection connection, ZoneTreeSqlSession sql, bool readOnly = false)
   {
     Id = id;
     Sql = sql;
+    this.readOnly = readOnly;
     core = connection.Core;
     atomicBody = RunAtomicBody;
   }
@@ -113,12 +117,21 @@ sealed class ServerSession
     }
   }
 
+  /// <summary>
+  /// Returns the session to the state of a new one, as for a pooled session's next user: ZoneTree.Sql ends every
+  /// iteration, rolls back, drops TEMP objects and restores settings; prepared statements and the restrictions
+  /// of the user's role stay.
+  /// </summary>
   void Reset()
   {
+    Sql.Reset();
     foreach (var s in statements)
-      s?.CloseCursor();
-    if (Sql.InTransaction)
-      Sql.Rollback();
+    {
+      if (s != null)
+        s.Cursor = -1;
+    }
+    if (readOnly)
+      Sql.ReadOnly = true;
   }
 
   /// <summary>The first pass over the items: defines the texts and keys they carry.</summary>
@@ -186,7 +199,8 @@ sealed class ServerSession
       entry.ReadKeys(ref reader, count);
     entry.ReadValues(ref reader, count);
     offset = reader.Position;
-    if (start < 0 || start >= entry.Statements.Count)
+    // A text of no statements (empty, or only comments) runs nothing, as embedded; a start continues past one.
+    if (start < 0 || start > 0 && start >= entry.Statements.Count)
       throw new WireFormatException($"The text has no statement {start}.");
     return entry;
   }

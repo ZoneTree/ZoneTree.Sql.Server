@@ -30,7 +30,7 @@ sealed class ServerConnection(ServerCore core, SocketPeer peer)
               return session.ExecuteAsync(request.Payload, reader.Position, cancellationToken);
             }
           case WireProtocol.OpenSession:
-            return ValueTask.FromResult(OpenSession(request.Payload.Span));
+            return OpenSessionAsync(request.Payload, cancellationToken);
           case WireProtocol.Hello:
             return ValueTask.FromResult(Hello(request.Payload.Span));
         }
@@ -102,11 +102,15 @@ sealed class ServerConnection(ServerCore core, SocketPeer peer)
     return SocketResponse.Success(SqlWireCodec.Instance, output);
   }
 
-  SocketResponse OpenSession(ReadOnlySpan<byte> payload)
+  static (string Name, OpenFlags Flags) ReadOpen(ReadOnlySpan<byte> payload)
   {
     var reader = new WireReader(payload);
-    var name = reader.ReadString();
-    var flags = (OpenFlags)reader.ReadCount();
+    return (reader.ReadString(), (OpenFlags)reader.ReadCount());
+  }
+
+  async ValueTask<SocketResponse> OpenSessionAsync(ReadOnlyMemory<byte> payload, CancellationToken cancellationToken)
+  {
+    var (name, flags) = ReadOpen(payload.Span);
     var output = new WireBuffer(32);
     try
     {
@@ -115,13 +119,26 @@ sealed class ServerConnection(ServerCore core, SocketPeer peer)
       if (sessions.Count >= Core.Options.MaxSessionsPerConnection)
         throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Busy,
             $"The connection holds {Core.Options.MaxSessionsPerConnection} sessions, as many as the server allows.");
-      var database = Core.FindDatabase(name)
+      var database = Core.FindDatabase(name, out var databaseName)
           ?? throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.CantOpen,
               string.IsNullOrEmpty(name) ? "The server has no default database." : $"The server has no database named '{name}'.");
+      // Without users every connection has full access; with them, the user's role decides.
+      var restrictions = Core.Unrestricted;
+      var users = Core.Options.Users;
+      if (users != null)
+      {
+        var user = await users.FindAsync(Peer.RemoteNodeId, cancellationToken).ConfigureAwait(false);
+        var role = user?.RoleIn(databaseName) ?? ZoneTreeSqlRole.None;
+        if (role == ZoneTreeSqlRole.None)
+          throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Perm, $"user '{Peer.RemoteNodeId}' has no access to database '{databaseName}'");
+        restrictions = Core.RestrictionsOf(role, user.IsAdmin);
+      }
       var sql = database.OpenSession();
-      if ((flags & OpenFlags.ReadOnly) != 0)
+      sql.Restrictions = restrictions;
+      var readOnly = (flags & OpenFlags.ReadOnly) != 0;
+      if (readOnly)
         sql.ReadOnly = true;
-      var session = new ServerSession(Core.NextSessionId(), this, sql);
+      var session = new ServerSession(Core.NextSessionId(), this, sql, readOnly);
       sessions[session.Id] = session;
       Core.Sessions[session.Id] = session;
       output.WriteByte((byte)WireStatus.Ok);

@@ -1,5 +1,3 @@
-using System.Data.Common;
-using System.Globalization;
 using ZoneTree.Sql.Protocol;
 
 namespace ZoneTree.Sql.Client;
@@ -22,6 +20,15 @@ public sealed class ZoneTreeSqlClientOptions
   /// <summary>The user the connection authenticates as.</summary>
   public string User { get; set; }
 
+  /// <summary>
+  /// The user's password. With one, the connection authenticates with SCRAM-SHA-256: the password never travels,
+  /// and the client refuses a server that cannot prove it holds the user's credential.
+  /// </summary>
+  public string Password { get; set; }
+
+  /// <summary>The seconds each step of a command's work may take on the server, for ADO.NET commands; 0 for no limit.</summary>
+  public int CommandTimeout { get; set; } = 30;
+
   /// <summary>A name the server shows for the connection's sessions.</summary>
   public string ApplicationName { get; set; }
 
@@ -35,76 +42,13 @@ public sealed class ZoneTreeSqlClientOptions
   public TimeSpan ConnectTimeout { get; set; } = TimeSpan.FromSeconds(15);
 
   /// <summary>
-  /// Reads a connection string: <c>Server</c> (or <c>Host</c>, <c>Data Source</c>), <c>Port</c>,
-  /// <c>Unix Socket</c>, <c>Database</c>, <c>User</c>, <c>Application Name</c>, <c>Read Only</c>,
-  /// <c>Fetch Size</c> (bytes) and <c>Connect Timeout</c> (seconds). A server of the form <c>host:port</c> sets
-  /// the port too; a server that starts with <c>/</c> is a Unix socket path.
+  /// Reads a connection string, as <see cref="ZoneTreeSqlClientConnectionStringBuilder"/> lists its keys:
+  /// <c>Server</c> (or <c>Host</c>, <c>Data Source</c>), <c>Port</c>, <c>Unix Socket</c>, <c>Database</c>,
+  /// <c>User</c>, <c>Application Name</c>, <c>Read Only</c>, <c>Fetch Size</c> (bytes) and <c>Connect Timeout</c>
+  /// (seconds); <c>Pooling</c> and <c>Max Sessions</c> are the ADO.NET pool's, and ignored here. A server of the
+  /// form <c>host:port</c> sets the port too; a server that starts with <c>/</c> is a Unix socket path. An unknown
+  /// key throws <see cref="ArgumentException"/>.
   /// </summary>
-  public static ZoneTreeSqlClientOptions Parse(string connectionString)
-  {
-    var builder = new DbConnectionStringBuilder { ConnectionString = connectionString ?? string.Empty };
-    var options = new ZoneTreeSqlClientOptions();
-    foreach (string key in builder.Keys)
-    {
-      var value = Convert.ToString(builder[key], CultureInfo.InvariantCulture);
-      switch (key.Replace(" ", string.Empty, StringComparison.Ordinal).ToLowerInvariant())
-      {
-        case "server":
-        case "host":
-        case "datasource":
-          SetServer(options, value);
-          break;
-        case "port":
-          options.Port = int.Parse(value, CultureInfo.InvariantCulture);
-          break;
-        case "unixsocket":
-          options.UnixSocket = value;
-          break;
-        case "database":
-        case "initialcatalog":
-          options.Database = value;
-          break;
-        case "user":
-        case "userid":
-        case "username":
-          options.User = value;
-          break;
-        case "applicationname":
-          options.ApplicationName = value;
-          break;
-        case "readonly":
-          options.ReadOnly = bool.Parse(value);
-          break;
-        case "fetchsize":
-          options.FetchBytes = int.Parse(value, CultureInfo.InvariantCulture);
-          break;
-        case "connecttimeout":
-        case "timeout":
-          options.ConnectTimeout = TimeSpan.FromSeconds(int.Parse(value, CultureInfo.InvariantCulture));
-          break;
-        default:
-          throw new ArgumentException($"Unknown connection string key '{key}'.", nameof(connectionString));
-      }
-    }
-    return options;
-  }
-
-  static void SetServer(ZoneTreeSqlClientOptions options, string value)
-  {
-    if (string.IsNullOrEmpty(value))
-      return;
-    if (value[0] == '/')
-    {
-      options.UnixSocket = value;
-      return;
-    }
-    var colon = value.LastIndexOf(':');
-    if (colon > 0 && value.IndexOf(']', StringComparison.Ordinal) < colon && int.TryParse(value.AsSpan(colon + 1), NumberStyles.None, CultureInfo.InvariantCulture, out var port))
-    {
-      options.Host = value[..colon].Trim('[', ']');
-      options.Port = port;
-    }
-    else
-      options.Host = value.Trim('[', ']');
-  }
+  public static ZoneTreeSqlClientOptions Parse(string connectionString) =>
+      new ZoneTreeSqlClientConnectionStringBuilder(connectionString).ToOptions();
 }

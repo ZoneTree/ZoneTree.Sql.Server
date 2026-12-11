@@ -68,6 +68,24 @@ transfer.Add("UPDATE accounts SET balance = balance + ?1 WHERE id = ?2", 25, 2);
 await transfer.ExecuteAsync();   // the server retries it if it conflicts
 ```
 
+### ADO.NET and Dapper
+
+```csharp
+using Dapper;
+using ZoneTree.Sql.Client;
+
+await using var connection = new ZoneTreeSqlClientConnection("Server=localhost;Database=shop");
+await connection.OpenAsync();
+var cheap = await connection.QueryAsync<Product>("SELECT name, price FROM products WHERE price < @max", new { max = 30m });
+```
+
+`ZoneTreeSqlClientConnection`, `ZoneTreeSqlClientCommand`, `ZoneTreeSqlClientDataReader` and the rest behave as
+ZoneTree.Sql's own ADO.NET provider: the same parameters, values, transactions and errors. Connections with the same
+connection string share one connection to the server; a closed connection's session goes back to a pool and is reset
+on the server with its next request (`Pooling`, `Max Sessions`). A command made per call, as Dapper makes them, sends
+its statement's number and parameters, not its text; a `DbBatch` runs in one round trip, and with `Atomic` as one
+transaction that the server retries on conflicts.
+
 ## Documentation
 
 - [plan.md](docs/plan.md): goals, decisions, features and phases.
