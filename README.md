@@ -209,6 +209,15 @@ The whole corpus, 5,939,794 records, gives the embedded results through the serv
 out of row and a row per batch: the same 82 records fail both ways, the `COALESCE` and `CASE` typing difference of
 ZoneTree.Sql's [differences.md](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/differences.md).
 
+Two campaigns check that commits are kept, and kept once. In both, clients transfer money between accounts, each
+transfer an atomic batch with a ledger row of its own; afterwards every acknowledged transfer must be in the
+ledger, every ledger row must be a transfer a client made, and each balance must be what the ledger says, so no
+transfer is lost, applied twice or applied in part. `ChaosTests` runs them through a proxy that cuts connections
+at random while an administrator kills sessions, and checks that the server lets go of every session
+(`ZTSQL_CHAOS_SECONDS`, `ZTSQL_CHAOS_SEED`). `AKilledDaemonKeepsEveryAcknowledgedCommit` kills ztsqld with
+SIGKILL in the middle of commits and starts it again, round after round (`ZTSQL_CRASH_ROUNDS`,
+`ZTSQL_CRASH_SEED`). The test runs keep them short; longer runs go by the variables.
+
 ## Documentation
 
 - [plan.md](docs/plan.md): goals, decisions, features and phases.
