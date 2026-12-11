@@ -13,7 +13,7 @@ namespace ZoneTree.Sql.Client;
 /// </summary>
 public sealed class ZoneTreeSqlClientStatement : IAsyncDisposable
 {
-  readonly StatementText text;
+  StatementText text;
   ParameterSlot[] slots = [];
   int slotCount;
   ClientExecution execution;
@@ -36,10 +36,13 @@ public sealed class ZoneTreeSqlClientStatement : IAsyncDisposable
   /// <summary>Limits each step of the statement's work on the server, as <see cref="ZoneTreeSqlStatement.Timeout"/>; zero for none.</summary>
   public TimeSpan Timeout { get; set; }
 
-  internal int Number => text.Number;
+  internal int Number => Text.Number;
 
-  /// <summary>The session's record of the statement's text.</summary>
-  internal StatementText Text => text;
+  /// <summary>
+  /// The session's record of the statement's text. The session may have evicted it to make room for other texts;
+  /// the statement then takes its text's current record, with a number again.
+  /// </summary>
+  internal StatementText Text => text.Number != 0 ? text : text = Session.Text(Sql);
 
   /// <summary>The statement's execution, which the ADO.NET command and reader run through too.</summary>
   internal ClientExecution Execution => execution ??= new ClientExecution(Session);

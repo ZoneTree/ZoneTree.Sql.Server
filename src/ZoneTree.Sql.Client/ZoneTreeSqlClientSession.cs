@@ -133,8 +133,68 @@ public sealed class ZoneTreeSqlClientSession : IAsyncDisposable
   internal StatementText Text(string sql)
   {
     if (!texts.TryGetValue(sql, out var text))
-      texts[sql] = text = new StatementText(++nextNumber);
+      texts[sql] = text = new StatementText(AcquireNumber());
     return text;
+  }
+
+  /// <summary>
+  /// The prepared statements a session keeps on the server, as an embedded session caches as many: past them, a
+  /// new text takes the number of the text least recently used, and the server replaces that statement.
+  /// </summary>
+  internal const int MaxStatements = 256;
+
+  readonly Stack<int> freeNumbers = new();
+  int liveNumbers;
+  long requests;
+  long clock;
+
+  /// <summary>A number for a new text: a new one under the cap, else the least recently used text's.</summary>
+  int AcquireNumber()
+  {
+    if (liveNumbers >= MaxStatements)
+      Evict();
+    ++liveNumbers;
+    return freeNumbers.Count > 0 ? freeNumbers.Pop() : ++nextNumber;
+  }
+
+  /// <summary>
+  /// Takes the numbers of the least recently used text that no open cursor holds and the request being written
+  /// does not use (the server applies a request's definitions before it runs any item, so a number cannot change
+  /// texts within one request). When every text is held, nothing is evicted: the cap is exceeded for a while.
+  /// </summary>
+  void Evict()
+  {
+    string victimSql = null;
+    StatementText victim = null;
+    var oldest = long.MaxValue;
+    foreach (var (sql, head) in texts)
+    {
+      if (head.LastUsed >= oldest || !Evictable(head))
+        continue;
+      victim = head;
+      victimSql = sql;
+      oldest = head.LastUsed;
+    }
+    if (victim == null)
+      return;
+    texts.Remove(victimSql);
+    for (var t = victim; t != null; t = t.Next)
+    {
+      freeNumbers.Push(t.Number);
+      t.Number = 0;
+      t.Forget();
+      --liveNumbers;
+    }
+  }
+
+  bool Evictable(StatementText head)
+  {
+    for (var t = head; t != null; t = t.Next)
+    {
+      if (t.CursorOwner != null || t.Request == requests)
+        return false;
+    }
+    return true;
   }
 
   /// <summary>
@@ -144,12 +204,18 @@ public sealed class ZoneTreeSqlClientSession : IAsyncDisposable
   /// </summary>
   internal StatementText Free(StatementText text, ClientExecution execution)
   {
+    // The text is in this request, and it was just used.
+    text.LastUsed = ++clock;
+    text.Request = requests;
     while (true)
     {
       var owner = text.CursorOwner;
       if (owner == null || ReferenceEquals(owner, execution))
+      {
+        text.Request = requests;
         return text;
-      text = text.Next ??= new StatementText(++nextNumber);
+      }
+      text = text.Next ??= new StatementText(AcquireNumber());
     }
   }
 
@@ -231,6 +297,7 @@ public sealed class ZoneTreeSqlClientSession : IAsyncDisposable
       Broken = true;
       throw ZoneTreeSqlClient.Lost("the session's connection is closed");
     }
+    ++requests;
     Request.Clear();
     Request.WriteVarint((ulong)Id);
     return Request;
@@ -284,7 +351,14 @@ sealed class StatementText(int number)
   int keyCount = -1;
   ClientColumn[][] columns = [];
 
-  public int Number { get; } = number;
+  /// <summary>The number on the server; 0 once the session evicted the text, whose statements then take a new record.</summary>
+  public int Number { get; set; } = number;
+
+  /// <summary>When the text was last used, by the session's clock: the least recently used text is evicted first.</summary>
+  public long LastUsed { get; set; }
+
+  /// <summary>The last request that used this number.</summary>
+  public long Request { get; set; }
 
   public bool Defined { get; set; }
 

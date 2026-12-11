@@ -26,6 +26,8 @@ public sealed class ZoneTreeSqlServer : IAsyncDisposable
     this.listeners = listeners;
   }
 
+  internal ServerCore Core => core;
+
   /// <summary>The addresses the server listens on, with the ports the system chose for port 0.</summary>
   public IReadOnlyList<EndPoint> LocalEndPoints => listeners.Select(l => l.LocalEndPoint).ToList();
 

@@ -61,6 +61,9 @@ sealed class ServerSession
     return SocketResponse.Success(SqlWireCodec.Instance, response);
   }
 
+  /// <summary>The statements the session holds prepared.</summary>
+  internal int StatementCount => statements.Count(s => s != null && s.Statements.Count > 0);
+
   /// <summary>The response of the last execution.</summary>
   internal WireBuffer Response => response;
 

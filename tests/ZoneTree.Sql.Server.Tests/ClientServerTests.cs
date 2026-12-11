@@ -395,6 +395,38 @@ public sealed class ClientServerTests : ServerTestBase
   }
 
   [Test]
+  public async Task ASessionKeepsABoundedNumberOfStatements()
+  {
+    // An application that builds its SQL with literal values: each text is new.
+    for (var i = 0; i < 600; ++i)
+      Assert.That(await Session.ExecuteScalarAsync($"SELECT {i} + 1"), Is.EqualTo(i + 1L));
+    var held = Server.Core.Sessions.Values.Single().StatementCount;
+    Assert.That(held, Is.LessThanOrEqualTo(256), "The client reuses the numbers of its least recently used texts.");
+    // An evicted text runs again, prepared again.
+    Assert.That(await Session.ExecuteScalarAsync("SELECT 0 + 1"), Is.EqualTo(1L));
+    // A statement object whose text was evicted takes it again.
+    var kept = Session.Prepare("SELECT 'kept'");
+    Assert.That(await Rows(kept), Is.EqualTo(new[] { new object[] { "kept" } }));
+    for (var i = 0; i < 300; ++i)
+      await Session.ExecuteScalarAsync($"SELECT {i} * 2");
+    Assert.That(await Rows(kept), Is.EqualTo(new[] { new object[] { "kept" } }));
+  }
+
+  [Test]
+  public async Task EvictionLeavesAnOpenCursorAlone()
+  {
+    var big = Session.Prepare("SELECT value FROM generate_series(1, 400000)");
+    Assert.That(await big.StepAsync(), Is.True);
+    // Hundreds of other texts while the cursor stays open on the server.
+    for (var i = 0; i < 400; ++i)
+      await Session.ExecuteScalarAsync($"SELECT {i} - 1");
+    long count = 1;
+    while (await big.StepAsync())
+      ++count;
+    Assert.That(count, Is.EqualTo(400_000));
+  }
+
+  [Test]
   public async Task ColumnsChangeWithTheSchema()
   {
     await Session.ExecuteAsync("CREATE TABLE t (a INTEGER)");
