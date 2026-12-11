@@ -18,6 +18,11 @@
     <PackageReference Include="NUnit.Analyzers" />
   </ItemGroup>
 
+  <!-- The certificates the server's tests make, for mutual TLS. -->
+  <ItemGroup>
+    <Compile Include="../ZoneTree.Sql.Server.Tests/TestCertificates.cs" Link="TestCertificates.cs" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="../../tools/ZoneTree.Sql.Server.Daemon/ZoneTree.Sql.Server.Daemon.csproj" />
     <ProjectReference Include="../../src/ZoneTree.Sql.Client/ZoneTree.Sql.Client.csproj" />

@@ -3,22 +3,24 @@ using System.Collections.Concurrent;
 namespace ZoneTree.Sql.Server.Daemon;
 
 /// <summary>
-/// The <c>_system</c> database of a data root: the users, with their SCRAM-SHA-256 credentials (never a password),
-/// and their roles per database. The server finds users in memory; a change is written in one transaction, synced
-/// to disk, before memory follows it, so users and roles change without a restart and survive a crash.
+/// The <c>_system</c> database of a data root: the users, with their SCRAM-SHA-256 credentials (never a password)
+/// or none for a user who logs in with a client certificate alone, and their roles per database. The server finds
+/// users in memory; a change is written in one transaction, synced to disk, before memory follows it, so users and
+/// roles change without a restart and survive a crash. Its directory is the daemon's user's alone (0700).
 /// </summary>
 sealed class SystemDatabase : IZoneTreeSqlUserStore, IDisposable
 {
   const string Format = "1";
 
+  // A user's credential columns are all NULL for a certificate-only user, or none is.
   const string Schema = """
       CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE users (
         name TEXT PRIMARY KEY,
-        salt BLOB NOT NULL,
-        iterations INTEGER NOT NULL,
-        stored_key BLOB NOT NULL,
-        server_key BLOB NOT NULL,
+        salt BLOB,
+        iterations INTEGER,
+        stored_key BLOB,
+        server_key BLOB,
         admin BOOLEAN NOT NULL
       );
       CREATE TABLE roles (
@@ -40,6 +42,10 @@ sealed class SystemDatabase : IZoneTreeSqlUserStore, IDisposable
   {
     if (Directory.Exists(path))
       throw new IOException($"'{path}' exists already.");
+    if (OperatingSystem.IsWindows())
+      Directory.CreateDirectory(path);
+    else
+      Directory.CreateDirectory(path, OwnerOnly);
     var system = new SystemDatabase(ZoneTreeSqlDatabase.Open(path));
     try
     {
@@ -64,6 +70,9 @@ sealed class SystemDatabase : IZoneTreeSqlUserStore, IDisposable
   /// <summary>Opens the database and reads its users.</summary>
   public static SystemDatabase Open(string path)
   {
+    // The users' keys are the daemon's user's alone, even in a data root copied or restored with looser modes.
+    if (!OperatingSystem.IsWindows() && Directory.Exists(path) && (File.GetUnixFileMode(path) & ~OwnerOnly) != 0)
+      File.SetUnixFileMode(path, OwnerOnly);
     var system = new SystemDatabase(ZoneTreeSqlDatabase.Open(path));
     try
     {
@@ -84,6 +93,9 @@ sealed class SystemDatabase : IZoneTreeSqlUserStore, IDisposable
     session.Synchronous = SynchronousMode.Full;
     return session;
   }
+
+  /// <summary>The directory's mode: the users' keys are for the daemon's user alone.</summary>
+  const UnixFileMode OwnerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
 
   void Load()
   {
@@ -106,8 +118,15 @@ sealed class SystemDatabase : IZoneTreeSqlUserStore, IDisposable
       while (query.Step())
       {
         var name = query.GetString(0);
-        users[name] = ZoneTreeSqlServerUser.FromCredential(name, query.GetBlob(1), (int)query.GetInt64(2), query.GetBlob(3), query.GetBlob(4),
-            roles.GetValueOrDefault(name), query.GetBoolean(5));
+        var nulls = 0;
+        for (var c = 1; c <= 4; ++c)
+          nulls += query.IsNull(c) ? 1 : 0;
+        if (nulls is not (0 or 4))
+          throw new InvalidDataException($"The _system database's user '{name}' has part of a credential.");
+        users[name] = nulls == 4
+            ? ZoneTreeSqlServerUser.CreateForCertificate(name, roles.GetValueOrDefault(name), query.GetBoolean(5))
+            : ZoneTreeSqlServerUser.FromCredential(name, query.GetBlob(1), (int)query.GetInt64(2), query.GetBlob(3), query.GetBlob(4),
+                roles.GetValueOrDefault(name), query.GetBoolean(5));
       }
     }
   }
@@ -132,8 +151,10 @@ sealed class SystemDatabase : IZoneTreeSqlUserStore, IDisposable
       {
         s.Execute("DELETE FROM users WHERE name = ?1", user.Name);
         s.Execute("DELETE FROM roles WHERE user_name = ?1", user.Name);
-        s.Execute("INSERT INTO users VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            user.Name, user.Salt.ToArray(), user.Iterations, user.StoredKey.ToArray(), user.ServerKey.ToArray(), user.IsAdmin);
+        // A certificate-only user's credential is NULL.
+        var password = !user.IsCertificateOnly;
+        s.Execute("INSERT INTO users VALUES (?1, ?2, ?3, ?4, ?5, ?6)", user.Name, password ? user.Salt.ToArray() : null,
+            password ? user.Iterations : null, password ? user.StoredKey.ToArray() : null, password ? user.ServerKey.ToArray() : null, user.IsAdmin);
         foreach (var (name, role) in user.Roles)
           s.Execute("INSERT INTO roles VALUES (?1, ?2, ?3)", user.Name, name, RoleName(role));
       });
@@ -182,8 +203,7 @@ sealed class SystemDatabase : IZoneTreeSqlUserStore, IDisposable
       {
         var roles = user.Roles.Where(r => !string.Equals(r.Key, databaseName, StringComparison.OrdinalIgnoreCase))
             .ToDictionary(r => r.Key, r => r.Value, StringComparer.OrdinalIgnoreCase);
-        users[user.Name] = ZoneTreeSqlServerUser.FromCredential(user.Name, user.Salt.Span, user.Iterations, user.StoredKey.Span, user.ServerKey.Span,
-            roles, user.IsAdmin);
+        users[user.Name] = user.WithRoles(roles, user.IsAdmin);
       }
     }
   }

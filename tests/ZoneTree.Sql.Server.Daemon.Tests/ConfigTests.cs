@@ -112,12 +112,43 @@ public sealed class ConfigTests
   [TestCase("""{ "dataRoot": "x", "tls": { "pfx": "a.pfx", "certificate": "a.pem", "key": "a.key" } }""", "not both")]
   [TestCase("""{ "dataRoot": "x", "tls": { "certificate": "a.pem" } }""", "both the certificate and the key")]
   [TestCase("""{ "dataRoot": "x", "tls": { "pfx": "missing.pfx" } }""", "the pfx file 'missing.pfx' does not exist")]
+  [TestCase("""{ "dataRoot": "x", "tls": { "clientCertificates": "maybe" } }""", "'maybe' is none, verify-ca or verify-full")]
+  [TestCase("""{ "dataRoot": "x", "tls": { "clientCertificates": "verify-ca" } }""", "client certificates need TLS")]
+  [TestCase("""{ "dataRoot": "x", "tls": { "clientCa": "missing-ca.pem" } }""", "the clientCa file 'missing-ca.pem' does not exist")]
+  [TestCase("""{ "dataRoot": "x", "tls": { "clientCa": "missing-ca.pem" } }""", "set clientCertificates to verify-ca or verify-full")]
+  [TestCase("""{ "dataRoot": "x", "tls": { "pfx": "missing.pfx", "clientCertificates": "verify-ca" } }""", "give clientCa")]
   [TestCase("""{ "listen": [] }""", "No data root")]
   public void AFileThatDoesNotHoldIsRefused(string json, string expected)
   {
     var file = Write(json);
     var e = Assert.Throws<DaemonConfigException>(() => DaemonConfig.Load(Flags("--config", file), Environment()));
     Assert.That(e.Message, Does.Contain(expected));
+  }
+
+  [Test]
+  public void ClientCertificatesComeWithTheServersCertificate()
+  {
+    var pfx = PathOf("server.pfx");
+    var ca = PathOf("clients.pem");
+    File.WriteAllText(pfx, "");
+    File.WriteAllText(ca, "");
+    var file = Write($$"""{ "dataRoot": "{{PathOf("data")}}", "tls": { "pfx": "{{pfx}}", "clientCertificates": "verify-ca" } }""");
+    // The system's store is not trusted for clients: the authorities are required.
+    var e = Assert.Throws<DaemonConfigException>(() => DaemonConfig.Load(Flags("--config", file), Environment()));
+    Assert.That(e.Message, Does.Contain("give clientCa"));
+    var config = DaemonConfig.Load(Flags("--config", file, "--tls-client-ca", ca), Environment());
+    Assert.That(config.TlsClientCertificates, Is.EqualTo(ZoneTreeSqlClientCertificateMode.VerifyCA));
+    Assert.That(config.TlsClientCa, Is.EqualTo(ca));
+    config = DaemonConfig.Load(Flags("--config", file, "--tls-client-ca", ca), Environment(("ZTSQLD_TLS_CLIENT_CERTIFICATES", "Verify-Full")));
+    Assert.That(config.TlsClientCertificates, Is.EqualTo(ZoneTreeSqlClientCertificateMode.VerifyFull), "The environment overrides the file.");
+    Assert.That(config.TlsClientCa, Is.EqualTo(ca));
+    config = DaemonConfig.Load(Flags("--config", file, "--tls-client-certificates", "none"), Environment(("ZTSQLD_TLS_CLIENT_CERTIFICATES", "verify-full")));
+    Assert.That(config.TlsClientCertificates, Is.EqualTo(ZoneTreeSqlClientCertificateMode.None), "A flag overrides the environment.");
+    e = Assert.Throws<DaemonConfigException>(() => DaemonConfig.Load(Flags("--data", PathOf("data"), "--tls-client-certificates", "verify-full"), Environment()));
+    Assert.That(e.Message, Does.Contain("client certificates need TLS"));
+    config = DaemonConfig.Load(Flags("--data", PathOf("data")), Environment());
+    Assert.That(config.TlsClientCertificates, Is.EqualTo(ZoneTreeSqlClientCertificateMode.None), "None by default.");
+    Assert.That(config.TlsClientCa, Is.Null);
   }
 
   [Test]

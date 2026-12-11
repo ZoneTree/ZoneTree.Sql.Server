@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography.X509Certificates;
 using ZoneTree.Sql.Protocol;
 
 namespace ZoneTree.Sql.Server;
@@ -64,7 +65,24 @@ public sealed class ZoneTreeSqlServerOptions
   /// The certificate of TLS on the server's TCP endpoints; null for none. Unix sockets carry no TLS: the socket's
   /// file permissions decide who connects, and the traffic stays on the machine.
   /// </summary>
-  public System.Security.Cryptography.X509Certificates.X509Certificate2 TlsCertificate { get; set; }
+  public X509Certificate2 TlsCertificate { get; set; }
+
+  /// <summary>
+  /// Whether TLS endpoints require a client certificate, and what it must name (mutual TLS);
+  /// <see cref="ZoneTreeSqlClientCertificateMode.None"/> by default. It needs <see cref="TlsCertificate"/>, and
+  /// <see cref="ZoneTreeSqlClientCertificateMode.VerifyFull"/> needs <see cref="Users"/>; either needs
+  /// <see cref="TlsClientCertificateRoots"/>. A client without a certificate the roots trust fails in the TLS
+  /// handshake, before anything else reaches the server. Unix sockets carry no TLS, so they ask for no certificate.
+  /// </summary>
+  public ZoneTreeSqlClientCertificateMode TlsClientCertificateMode { get; set; }
+
+  /// <summary>
+  /// The certificate authorities whose client certificates the server trusts, as its only trust anchors: a
+  /// private authority's root, or several while one replaces another. Required with a client certificate mode:
+  /// the system's store is not trusted for clients, as its public authorities sign names for whoever holds a
+  /// domain. Read when the server starts; revocation is not checked (remove the user, or replace the authority).
+  /// </summary>
+  public X509Certificate2Collection TlsClientCertificateRoots { get; } = new();
 
   /// <summary>
   /// Lets the server listen without TLS on a network address other than loopback. Off by default: passwords never
@@ -122,4 +140,25 @@ public sealed class ZoneTreeSqlServerOptions
   /// execution sends every value with its row, since its rows must be read inside its transaction.
   /// </summary>
   public int LargeValueBytes { get; set; } = WireProtocol.DefaultLargeValueBytes;
+}
+
+/// <summary>Whether a server's TLS endpoints require a client certificate, and what it must name.</summary>
+public enum ZoneTreeSqlClientCertificateMode
+{
+  /// <summary>No client certificate is asked for.</summary>
+  None,
+
+  /// <summary>
+  /// A client certificate that <see cref="ZoneTreeSqlServerOptions.TlsClientCertificateRoots"/> signed, unexpired,
+  /// for client authentication; users log in as they would without it.
+  /// </summary>
+  VerifyCA,
+
+  /// <summary>
+  /// <see cref="VerifyCA"/>, and the certificate names the user the connection logs in as: one of its DNS subject
+  /// alternative names is the user's name, or, when it has none, its subject's common name is, compared exactly.
+  /// A user with a password then needs both; a certificate-only user
+  /// (<see cref="ZoneTreeSqlServerUser.CreateForCertificate"/>) logs in with the certificate alone, and only here.
+  /// </summary>
+  VerifyFull,
 }

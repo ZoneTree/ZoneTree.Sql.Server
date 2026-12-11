@@ -151,7 +151,7 @@ sealed class ServerAdministration(ServerCore core)
     foreach (var user in users)
     {
       output.WriteString(user.Name);
-      output.WriteByte(user.IsAdmin ? (byte)1 : (byte)0);
+      output.WriteByte((byte)((user.IsAdmin ? UserInfoFlags.Admin : UserInfoFlags.None) | (user.IsCertificateOnly ? UserInfoFlags.CertificateOnly : UserInfoFlags.None)));
       var roles = user.Roles.ToArray();
       Array.Sort(roles, static (a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.Key, b.Key));
       output.WriteVarint((ulong)roles.Length);
@@ -176,15 +176,22 @@ sealed class ServerAdministration(ServerCore core)
         user = ZoneTreeSqlServerUser.FromCredential(request.Name, request.Salt, request.Iterations, request.StoredKey, request.ServerKey,
             request.Roles, request.IsAdmin);
       }
+      else if (request.CertificateOnly)
+      {
+        // Such a user could log in nowhere: refused, so the mistake shows now.
+        if (core.Options.TlsClientCertificateMode != ZoneTreeSqlClientCertificateMode.VerifyFull)
+          throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error,
+              "The server does not bind users to client certificates (TlsClientCertificateMode VerifyFull), so a certificate-only user could not log in.");
+        user = ZoneTreeSqlServerUser.CreateForCertificate(request.Name, request.Roles, request.IsAdmin);
+      }
       else
       {
-        // The user keeps the credential it has: roles change without the password.
+        // The user keeps the credential it has, or its lack of one: roles change without the password.
         var users = core.Options.Users;
         var existing = users == null ? null : await users.FindAsync(request.Name, cancellationToken).ConfigureAwait(false);
         if (existing == null)
-          throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, $"The server has no user named '{request.Name}': a new user needs a password.");
-        user = ZoneTreeSqlServerUser.FromCredential(request.Name, existing.Salt.Span, existing.Iterations, existing.StoredKey.Span, existing.ServerKey.Span,
-            request.Roles, request.IsAdmin);
+          throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, $"The server has no user named '{request.Name}': a new user needs a password, or a client certificate.");
+        user = existing.WithRoles(request.Roles, request.IsAdmin);
       }
       await host.SetUserAsync(user, cancellationToken).ConfigureAwait(false);
     }
@@ -261,7 +268,7 @@ sealed class ServerAdministration(ServerCore core)
     return (long)value;
   }
 
-  sealed record UserRequest(string Name, bool IsAdmin, byte[] Salt, int Iterations, byte[] StoredKey, byte[] ServerKey,
+  sealed record UserRequest(string Name, bool IsAdmin, bool CertificateOnly, byte[] Salt, int Iterations, byte[] StoredKey, byte[] ServerKey,
       Dictionary<string, ZoneTreeSqlRole> Roles);
 
   static UserRequest ReadUser(ReadOnlySpan<byte> payload)
@@ -270,6 +277,8 @@ sealed class ServerAdministration(ServerCore core)
     var name = reader.ReadString() ?? string.Empty;
     CheckUserName(name);
     var flags = (SetUserFlags)reader.ReadCount();
+    if ((flags & SetUserFlags.HasCredential) != 0 && (flags & SetUserFlags.CertificateOnly) != 0)
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, "A user has a password credential or logs in by certificate alone, not both.");
     byte[] salt = null, storedKey = null, serverKey = null;
     var iterations = 0;
     if ((flags & SetUserFlags.HasCredential) != 0)
@@ -295,7 +304,7 @@ sealed class ServerAdministration(ServerCore core)
         throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, $"Role {(int)role} is not read, write or owner.");
       roles[database] = role;
     }
-    return new UserRequest(name, (flags & SetUserFlags.Admin) != 0, salt, iterations, storedKey, serverKey, roles);
+    return new UserRequest(name, (flags & SetUserFlags.Admin) != 0, (flags & SetUserFlags.CertificateOnly) != 0, salt, iterations, storedKey, serverKey, roles);
   }
 
   /// <summary>

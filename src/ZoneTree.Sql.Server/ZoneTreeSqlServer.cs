@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Reflection;
 using PureGate.Socket.Handling;
@@ -58,28 +59,22 @@ public sealed class ZoneTreeSqlServer : IAsyncDisposable
     if (options.Databases.IsEmpty && options.Administration == null)
       throw new ArgumentException("The server needs at least one database to serve.", nameof(options));
     ArgumentOutOfRangeException.ThrowIfNegative(options.LargeValueBytes, nameof(options.LargeValueBytes));
+    CheckClientCertificates(options);
     foreach (var endpoint in options.EndPoints)
       CheckExposure(endpoint, options);
     foreach (var socket in options.ListenSockets)
       CheckExposure(socket.LocalEndPoint, options);
     var core = new ServerCore(options);
-    var fabric = new SocketFabricOptions
-    {
-      NodeId = options.NodeId,
-      Codec = SqlWireCodec.Instance,
-      MaxConnections = options.MaxConnections,
-      MaxConcurrentHandlers = Math.Max(1, options.MaxActiveSessionsPerConnection),
-      // An execute request carries its parameters inline, up to this; a larger one is refused before it is sent.
-      MaxDecompressedPayloadSizeBytes = WireProtocol.MaxMessageBytes,
-      HandlerLanes = [new SocketHandlerLane(WireProtocol.ControlService, null, 16)],
-      // A query may compute for minutes between two batches of its cursor, and a client may read slowly; the
-      // session's own limits bound an idle cursor, and the heartbeat finds a dead connection.
-      StreamIdleTimeout = Timeout.InfiniteTimeSpan,
-      // Users authenticate in the handshake, so nothing but the handshake reaches the server before.
-      Authenticator = options.Users != null ? new ScramServerAuthenticator(options.Users) : NoSocketAuthenticator.Shared,
-    };
+    // Users authenticate in the handshake, so nothing but the handshake reaches the server before.
+    var scram = options.Users != null ? new ScramServerAuthenticator(options.Users) : null;
+    var fabric = Fabric(options, (ISocketAuthenticator)scram ?? NoSocketAuthenticator.Shared, NoSocketStreamFilter.Shared);
     // TLS on TCP endpoints; a Unix socket's permissions decide who connects, and its traffic stays on the machine.
-    var tls = options.TlsCertificate == null ? fabric : WithTls(fabric, options.TlsCertificate);
+    // Certificate-only users log in only where the TLS filter checks that the client's certificate names them.
+    var tls = options.TlsCertificate == null
+        ? fabric
+        : Fabric(options,
+            options.TlsClientCertificateMode == ZoneTreeSqlClientCertificateMode.VerifyFull ? scram.WithCertificateLogins() : fabric.Authenticator,
+            TlsFilter(options));
     var handler = new ServerHandler(core);
     var listeners = new List<SocketListener>();
     try
@@ -125,25 +120,128 @@ public sealed class ZoneTreeSqlServer : IAsyncDisposable
           nameof(options));
   }
 
-  static SocketFabricOptions WithTls(SocketFabricOptions fabric, X509Certificate2 certificate) => new()
+  /// <summary>Refuses client certificate settings that could not hold (secure by default).</summary>
+  static void CheckClientCertificates(ZoneTreeSqlServerOptions options)
   {
-    NodeId = fabric.NodeId,
-    Codec = fabric.Codec,
-    MaxConnections = fabric.MaxConnections,
-    MaxConcurrentHandlers = fabric.MaxConcurrentHandlers,
-    MaxDecompressedPayloadSizeBytes = fabric.MaxDecompressedPayloadSizeBytes,
-    HandlerLanes = fabric.HandlerLanes,
-    StreamIdleTimeout = fabric.StreamIdleTimeout,
-    Authenticator = fabric.Authenticator,
-    StreamFilter = new TlsSocketStreamFilter(
+    var mode = options.TlsClientCertificateMode;
+    if (mode is < ZoneTreeSqlClientCertificateMode.None or > ZoneTreeSqlClientCertificateMode.VerifyFull)
+      throw new ArgumentOutOfRangeException(nameof(options), mode, "TlsClientCertificateMode is None, VerifyCA or VerifyFull.");
+    if (mode == ZoneTreeSqlClientCertificateMode.None)
+    {
+      if (options.TlsClientCertificateRoots.Count > 0)
+        throw new ArgumentException("TlsClientCertificateRoots are given, but TlsClientCertificateMode is None: the server would ask for no client certificate.", nameof(options));
+      return;
+    }
+    if (options.TlsCertificate == null)
+      throw new ArgumentException($"TlsClientCertificateMode {mode} needs TLS: set TlsCertificate.", nameof(options));
+    // The system's store holds public authorities, which sign a certificate for whoever holds a domain name.
+    if (options.TlsClientCertificateRoots.Count == 0)
+      throw new ArgumentException(
+          $"TlsClientCertificateMode {mode} needs TlsClientCertificateRoots: the authorities whose client certificates the server trusts.",
+          nameof(options));
+    if (mode == ZoneTreeSqlClientCertificateMode.VerifyFull && options.Users == null)
+      throw new ArgumentException("TlsClientCertificateMode VerifyFull binds users to certificates: set Users.", nameof(options));
+  }
+
+  static SocketFabricOptions Fabric(ZoneTreeSqlServerOptions options, ISocketAuthenticator authenticator, ISocketStreamFilter filter) => new()
+  {
+    NodeId = options.NodeId,
+    Codec = SqlWireCodec.Instance,
+    MaxConnections = options.MaxConnections,
+    MaxConcurrentHandlers = Math.Max(1, options.MaxActiveSessionsPerConnection),
+    // An execute request carries its parameters inline, up to this; a larger one is refused before it is sent.
+    MaxDecompressedPayloadSizeBytes = WireProtocol.MaxMessageBytes,
+    HandlerLanes = [new SocketHandlerLane(WireProtocol.ControlService, null, 16)],
+    // A query may compute for minutes between two batches of its cursor, and a client may read slowly; the
+    // session's own limits bound an idle cursor, and the heartbeat finds a dead connection.
+    StreamIdleTimeout = Timeout.InfiniteTimeSpan,
+    Authenticator = authenticator,
+    StreamFilter = filter,
+  };
+
+  /// <summary>
+  /// The TLS of TCP endpoints: the server's certificate, and the client's when the options require one: trusted
+  /// by the roots alone, for client authentication, unexpired. With VerifyFull, PureGate.Socket checks after the
+  /// handshake's proof, before ready, that it names the user.
+  /// </summary>
+  static TlsSocketStreamFilter TlsFilter(ZoneTreeSqlServerOptions options)
+  {
+    var certificate = options.TlsCertificate;
+    var mode = options.TlsClientCertificateMode;
+    X509ChainPolicy roots = null;
+    if (mode != ZoneTreeSqlClientCertificateMode.None)
+    {
+      roots = new X509ChainPolicy
+      {
+        TrustMode = X509ChainTrustMode.CustomRootTrust,
+        RevocationMode = X509RevocationMode.NoCheck,
+      };
+      roots.CustomTrustStore.AddRange(options.TlsClientCertificateRoots);
+      roots.ApplicationPolicy.Add(new Oid(ClientAuthentication));
+    }
+    return new TlsSocketStreamFilter(
         _ => throw new NotSupportedException("A server's TLS answers connections; it does not make them."),
         _ => new SslServerAuthenticationOptions
         {
           ServerCertificate = certificate,
           EnabledSslProtocols = SslProtocols.None,
           CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
-        }),
-  };
+          ClientCertificateRequired = mode != ZoneTreeSqlClientCertificateMode.None,
+          // A connection's chain may add to the policy's stores: each gets a copy.
+          CertificateChainPolicy = roots?.Clone(),
+        })
+    {
+      RemoteNodeValidation = mode == ZoneTreeSqlClientCertificateMode.VerifyFull ? CertificateNamesUser : null,
+    };
+  }
+
+  /// <summary>The extended key usage of a certificate for TLS client authentication.</summary>
+  const string ClientAuthentication = "1.3.6.1.5.5.7.3.2";
+
+  /// <summary>
+  /// True when a client's certificate names a user: one of its DNS subject alternative names is the user's name,
+  /// or, when it has none, its subject's common name is. Compared exactly, as user names are: not as host names,
+  /// which match without regard to case.
+  /// </summary>
+  internal static bool CertificateNamesUser(X509Certificate2 certificate, string user)
+  {
+    if (certificate == null || string.IsNullOrEmpty(user))
+      return false;
+    try
+    {
+      var hasDnsNames = false;
+      foreach (var extension in certificate.Extensions)
+      {
+        if (extension.Oid?.Value != SubjectAlternativeName)
+          continue;
+        var names = extension as X509SubjectAlternativeNameExtension ?? new X509SubjectAlternativeNameExtension(extension.RawData, extension.Critical);
+        foreach (var name in names.EnumerateDnsNames())
+        {
+          if (string.Equals(name, user, StringComparison.Ordinal))
+            return true;
+          hasDnsNames = true;
+        }
+      }
+      if (hasDnsNames)
+        return false;
+      foreach (var name in certificate.SubjectName.EnumerateRelativeDistinguishedNames())
+      {
+        if (!name.HasMultipleElements && name.GetSingleElementType().Value == CommonName
+            && string.Equals(name.GetSingleElementValue(), user, StringComparison.Ordinal))
+        {
+          return true;
+        }
+      }
+      return false;
+    }
+    catch (CryptographicException)
+    {
+      return false;
+    }
+  }
+
+  const string SubjectAlternativeName = "2.5.29.17";
+  const string CommonName = "2.5.4.3";
 
   /// <summary>True once a drain started: the server opens no sessions.</summary>
   public bool IsDraining => core.IsDraining;

@@ -68,11 +68,17 @@ public sealed class ZoneTreeSqlClient : IAsyncDisposable
           ? PureGate.Socket.Security.NoSocketAuthenticator.Shared
           : new ScramClientAuthenticator(options.User ?? string.Empty, options.Password),
     };
+    if (options.TlsClientCertificate is { HasPrivateKey: false })
+      throw new ArgumentException("The client certificate has no private key.", nameof(options));
     var tls = options.Tls;
     if (tls == ZoneTreeSqlTlsMode.Auto)
-      tls = endpoint is UnixDomainSocketEndPoint || endpoint is IPEndPoint ip && IPAddress.IsLoopback(ip.Address) || options.Host == "localhost"
+    {
+      // A certificate is for TLS, so a client with one uses TLS on loopback too; a Unix socket carries none.
+      var local = endpoint is IPEndPoint ip && IPAddress.IsLoopback(ip.Address) || options.Host == "localhost";
+      tls = endpoint is UnixDomainSocketEndPoint || local && options.TlsClientCertificate == null
           ? ZoneTreeSqlTlsMode.Disable
           : ZoneTreeSqlTlsMode.VerifyFull;
+    }
     if (tls != ZoneTreeSqlTlsMode.Disable)
       fabric = WithTls(fabric, options, tls);
     var socket = new SocketClient(endpoint, handler: null, fabric);
@@ -89,24 +95,31 @@ public sealed class ZoneTreeSqlClient : IAsyncDisposable
     return client;
   }
 
-  static SocketFabricOptions WithTls(SocketFabricOptions fabric, ZoneTreeSqlClientOptions options, ZoneTreeSqlTlsMode mode) => new()
+  static SocketFabricOptions WithTls(SocketFabricOptions fabric, ZoneTreeSqlClientOptions options, ZoneTreeSqlTlsMode mode)
   {
-    NodeId = fabric.NodeId,
-    Codec = fabric.Codec,
-    RequestTimeout = fabric.RequestTimeout,
-    MaxDecompressedPayloadSizeBytes = fabric.MaxDecompressedPayloadSizeBytes,
-    HandshakeTimeout = fabric.HandshakeTimeout,
-    Authenticator = fabric.Authenticator,
-    StreamFilter = new TlsSocketStreamFilter(
-        _ => new SslClientAuthenticationOptions
-        {
-          TargetHost = options.Host,
-          EnabledSslProtocols = SslProtocols.None,
-          CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
-          RemoteCertificateValidationCallback = (_, certificate, chain, errors) => Accept(mode, options.TlsRootCertificate, certificate, chain, errors),
-        },
-        _ => throw new NotSupportedException("A client's TLS makes connections; it does not answer them.")),
-  };
+    // Made once: the certificate goes as it is, with the intermediates the system finds, whatever the server's
+    // list of authorities says.
+    var clientCertificate = options.TlsClientCertificate == null ? null : SslStreamCertificateContext.Create(options.TlsClientCertificate, null, offline: true);
+    return new()
+    {
+      NodeId = fabric.NodeId,
+      Codec = fabric.Codec,
+      RequestTimeout = fabric.RequestTimeout,
+      MaxDecompressedPayloadSizeBytes = fabric.MaxDecompressedPayloadSizeBytes,
+      HandshakeTimeout = fabric.HandshakeTimeout,
+      Authenticator = fabric.Authenticator,
+      StreamFilter = new TlsSocketStreamFilter(
+          _ => new SslClientAuthenticationOptions
+          {
+            TargetHost = options.Host,
+            EnabledSslProtocols = SslProtocols.None,
+            CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
+            ClientCertificateContext = clientCertificate,
+            RemoteCertificateValidationCallback = (_, certificate, chain, errors) => Accept(mode, options.TlsRootCertificate, certificate, chain, errors),
+          },
+          _ => throw new NotSupportedException("A client's TLS makes connections; it does not answer them.")),
+    };
+  }
 
   /// <summary>Checks the server's certificate as the mode asks, trusting the extra root too.</summary>
   static bool Accept(ZoneTreeSqlTlsMode mode, X509Certificate2 root, X509Certificate certificate, X509Chain chain, SslPolicyErrors errors)
@@ -182,7 +195,12 @@ public sealed class ZoneTreeSqlClient : IAsyncDisposable
       // The server refused the credentials, or the client refused the server's proof: not a transient failure.
       if (e is SocketProtocolException { ErrorCode: SocketProtocolError.Unauthorized })
         throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Perm, $"authentication failed for user '{Options.User}' at {where}: {e.Message}", e);
-      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Connection, $"cannot connect to {where}: {e.Message}", e);
+      // The innermost cause says why: a TLS alert of the server (certificate required, unknown authority,
+      // certificate expired) arrives as a read that failed, whose message only points inward.
+      var cause = e;
+      while (cause.InnerException != null)
+        cause = cause.InnerException;
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Connection, $"cannot connect to {where}: {cause.Message}", e);
     }
   }
 

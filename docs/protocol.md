@@ -16,6 +16,35 @@ The client sets no deadline on its requests (`Timeout.InfiniteTimeSpan`): statem
 `execute` request, cancellation is PureGate.Socket's cancel frame, and its heartbeat finds a dead connection. The
 server sets no idle limit on its cursor streams, so a query may compute and a client may read at its own pace.
 
+## Authentication
+
+The connection's user authenticates in PureGate.Socket's handshake, before any request. With users, the server
+runs SCRAM-SHA-256 (RFC 5802, RFC 7677) in its messages:
+
+| Message | Fields |
+| --- | --- |
+| hello | `NodeId` the user, `Nonce` the client's nonce |
+| challenge | `Nonce` the server's nonce, `Signature` `s=<salt, base64>,i=<iterations>` |
+| proof | `Signature` the client's proof, base64 |
+| ready | the completion's `Signature`: the server's signature, base64, sent only once the proof passed |
+
+An unknown user gets a challenge of the same shape, with a salt derived from the name, and fails at the proof like a
+wrong password. A client with a password refuses a server whose challenge is malformed or whose signature is wrong
+or missing.
+
+**Client certificates.** A TCP endpoint with TLS may require a client certificate (`TlsClientCertificateMode`
+`VerifyCA` or `VerifyFull`): one its authorities sign, unexpired, for client authentication. Without one the TLS
+handshake fails, and the client reports `Connection`. Under `VerifyFull`, once the proof passed and before ready,
+the server checks that the certificate names the user: one of its DNS subject alternative names is the user's name,
+or, when it has none, its subject's common name is, compared exactly; otherwise ready carries `unauthorized`, and the
+client reports `Perm`.
+
+**Certificate-only users** have no credential. Their challenge is an unknown user's; the client, which has no
+password, sends a proof with an empty `Signature`, and ready carries no completion: TLS authenticated the server. The
+server accepts that proof only on an endpoint under `VerifyFull`, where the certificate check follows it; anywhere
+else, and for a user with a credential, an empty proof fails like a wrong password. A client with a password sends a
+SCRAM proof, which a certificate-only user's login refuses.
+
 ## Encoding
 
 | Name | Encoding |
@@ -227,9 +256,10 @@ the server's own. Responses start with the status byte; the fields below follow 
 | `admin.drain` | `timeoutMs:varint` (`0` the server's default) | `interrupted:varint` |
 
 ```text
-user       = name:string admin:u8 roleCount:varint role*
+user       = name:string userFlags:u8 roleCount:varint role*
+userFlags  = 1 administrator | 2 certificate-only
 role       = database:string role:u8              (1 read, 2 write, 3 owner; database "*" is every database)
-flags      = 1 administrator | 2 a credential follows
+flags      = 1 administrator | 2 a credential follows | 4 certificate-only (no credential follows; not with 2)
 credential = salt:bytes iterations:varint storedKey:bytes serverKey:bytes
 session    = id:varint user:string database:string application:string client:string flags:u8
              ageMs:varint transactionMs:varint statement:string statementMs:varint cursors:varint
@@ -241,8 +271,11 @@ flags      = 1 in an explicit transaction | 2 read-only | 4 running a request
   none a control character, compared exactly.
 - **Credentials.** The client derives the SCRAM-SHA-256 credential from the password (a new random salt, 4096
   iterations or more, `StoredKey` and `ServerKey` of 32 bytes each, as RFC 5802), so the password never travels.
-  Without a credential the user must exist and keeps its own: roles and the administrator flag change alone.
-  `admin.users` never sends keys.
+  Without a credential or flag 4 the user must exist and keeps its own, or its lack of one: roles and the
+  administrator flag change alone. `admin.users` never sends keys.
+- **Certificate-only users** (flag 4) have no password and log in with a client certificate that names them
+  ([authentication](#authentication)). A server whose `TlsClientCertificateMode` is not `VerifyFull` refuses to make
+  one with `Error`: it could log in nowhere.
 - **Create** fails with `Error` when a database of the name exists. The server serves the new database once the
   host created it.
 - **Drop** stops serving the database, ends its sessions (their transactions roll back), then asks the host to

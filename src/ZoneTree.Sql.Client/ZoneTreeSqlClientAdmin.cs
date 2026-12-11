@@ -54,7 +54,8 @@ public sealed class ZoneTreeSqlClientAdmin
   /// <summary>
   /// Adds a user, or replaces the user of the same name. The client derives the SCRAM-SHA-256 credential (salt,
   /// StoredKey and ServerKey) from the password, so the password never travels; with a null password the user keeps
-  /// the credential it has, and only its roles and administration change. Sessions open already keep their role.
+  /// the credential it has, or its lack of one (<see cref="SetCertificateUserAsync"/>), and only its roles and
+  /// administration change. Sessions open already keep their role.
   /// </summary>
   /// <param name="name">The user's name.</param>
   /// <param name="password">The user's password; null to keep the user's credential.</param>
@@ -81,18 +82,42 @@ public sealed class ZoneTreeSqlClientAdmin
       request.WriteLengthPrefixed(credential.StoredKey);
       request.WriteLengthPrefixed(credential.ServerKey);
     }
-    request.WriteVarint((ulong)(roles?.Count ?? 0));
-    if (roles != null)
-    {
-      foreach (var (database, role) in roles)
-      {
-        if (role is not (ZoneTreeSqlClientRole.Read or ZoneTreeSqlClientRole.Write or ZoneTreeSqlClientRole.Owner))
-          throw new ArgumentException($"The role of database '{database}' is not Read, Write or Owner.", nameof(roles));
-        request.WriteString(database);
-        request.WriteByte((byte)role);
-      }
-    }
+    WriteRoles(request, roles);
     await RequestAsync(WireProtocol.SetUser, request, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>
+  /// Adds a user without a password, or replaces the user of the same name with one: it logs in with a client
+  /// certificate that names it, through a TLS endpoint that binds users to certificates, and nowhere else. A
+  /// server that binds no users to certificates refuses it. Sessions open already keep their role.
+  /// </summary>
+  /// <param name="name">The user's name, as its certificate names it.</param>
+  /// <param name="isAdmin">An administrator administers the server and owns every database.</param>
+  /// <param name="roles">The user's role per database; <c>*</c> applies to every database.</param>
+  /// <param name="cancellationToken">Stops waiting for the server.</param>
+  public async ValueTask SetCertificateUserAsync(string name, bool isAdmin, IReadOnlyDictionary<string, ZoneTreeSqlClientRole> roles,
+      CancellationToken cancellationToken = default)
+  {
+    ArgumentException.ThrowIfNullOrEmpty(name);
+    var request = new WireBuffer(256);
+    request.WriteString(name);
+    request.WriteVarint((ulong)((isAdmin ? SetUserFlags.Admin : SetUserFlags.None) | SetUserFlags.CertificateOnly));
+    WriteRoles(request, roles);
+    await RequestAsync(WireProtocol.SetUser, request, cancellationToken).ConfigureAwait(false);
+  }
+
+  static void WriteRoles(WireBuffer request, IReadOnlyDictionary<string, ZoneTreeSqlClientRole> roles)
+  {
+    request.WriteVarint((ulong)(roles?.Count ?? 0));
+    if (roles == null)
+      return;
+    foreach (var (database, role) in roles)
+    {
+      if (role is not (ZoneTreeSqlClientRole.Read or ZoneTreeSqlClientRole.Write or ZoneTreeSqlClientRole.Owner))
+        throw new ArgumentException($"The role of database '{database}' is not Read, Write or Owner.", nameof(roles));
+      request.WriteString(database);
+      request.WriteByte((byte)role);
+    }
   }
 
   /// <summary>Removes a user; the server ends the user's sessions.</summary>
@@ -114,7 +139,7 @@ public sealed class ZoneTreeSqlClientAdmin
       for (var i = 0; i < users.Length; ++i)
       {
         var name = reader.ReadString();
-        var isAdmin = reader.ReadByte() != 0;
+        var flags = (UserInfoFlags)reader.ReadByte();
         var count = reader.ReadCount();
         var roles = new Dictionary<string, ZoneTreeSqlClientRole>(StringComparer.OrdinalIgnoreCase);
         for (var r = 0; r < count; ++r)
@@ -122,7 +147,7 @@ public sealed class ZoneTreeSqlClientAdmin
           var database = reader.ReadString() ?? string.Empty;
           roles[database] = (ZoneTreeSqlClientRole)reader.ReadByte();
         }
-        users[i] = new ZoneTreeSqlClientUserInfo(name, isAdmin, roles);
+        users[i] = new ZoneTreeSqlClientUserInfo(name, (flags & UserInfoFlags.Admin) != 0, roles, (flags & UserInfoFlags.CertificateOnly) != 0);
       }
       return users;
     });
@@ -239,7 +264,8 @@ public sealed record ZoneTreeSqlClientDatabaseInfo(string Name, int Sessions);
 /// <param name="Name">The user's name.</param>
 /// <param name="IsAdmin">An administrator administers the server and owns every database.</param>
 /// <param name="Roles">The user's role per database; <c>*</c> applies to every database.</param>
-public sealed record ZoneTreeSqlClientUserInfo(string Name, bool IsAdmin, IReadOnlyDictionary<string, ZoneTreeSqlClientRole> Roles);
+/// <param name="IsCertificateOnly">The user has no password: it logs in with a client certificate that names it.</param>
+public sealed record ZoneTreeSqlClientUserInfo(string Name, bool IsAdmin, IReadOnlyDictionary<string, ZoneTreeSqlClientRole> Roles, bool IsCertificateOnly);
 
 /// <summary>A session open on the server, at the moment the list was made.</summary>
 /// <param name="Id">The session's id, unique across the server (<see cref="ZoneTreeSqlClientSession.Id"/>).</param>

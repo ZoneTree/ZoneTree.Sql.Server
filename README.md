@@ -91,8 +91,11 @@ transaction that the server retries on conflicts.
 ```csharp
 var users = new ZoneTreeSqlUserList();
 users.Set(ZoneTreeSqlServerUser.Create("app", password, new Dictionary<string, ZoneTreeSqlRole> { ["shop"] = ZoneTreeSqlRole.Write }));
+users.Set(ZoneTreeSqlServerUser.CreateForCertificate("reports", new Dictionary<string, ZoneTreeSqlRole> { ["shop"] = ZoneTreeSqlRole.Read }));
 options.Users = users;
 options.TlsCertificate = certificate;   // TLS on TCP endpoints
+options.TlsClientCertificateMode = ZoneTreeSqlClientCertificateMode.VerifyFull;   // mutual TLS, users bound to certificates
+options.TlsClientCertificateRoots.Add(clientAuthority);
 ```
 
 - **Users** authenticate with SCRAM-SHA-256 in the connection's handshake: the password never travels, the server
@@ -103,10 +106,25 @@ options.TlsCertificate = certificate;   // TLS on TCP endpoints
 - **TLS** on TCP endpoints with `TlsCertificate`; the client's `Tls` key is `Auto` (no TLS on loopback and Unix
   sockets, `VerifyFull` elsewhere), `Disable`, `Require`, `VerifyCA` or `VerifyFull`, with `Tls Root Certificate` for a
   private authority.
+- **Mutual TLS:** `TlsClientCertificateMode` `VerifyCA` requires a client certificate for client authentication,
+  unexpired, that `TlsClientCertificateRoots` sign (required: the system's store is not trusted for clients); `VerifyFull` requires
+  too that it names the user: a DNS subject alternative name, or without one the common name, equal to the user's
+  name exactly. A user with a password then needs both. A client without such a certificate fails in the TLS
+  handshake, before anything reaches the server, with a `Connection` error; a certificate that names another user
+  fails the login with `Perm`. Revocation is not checked: remove the user, or replace the authority. Unix sockets
+  carry no TLS and ask for no certificate.
+- **Certificate-only users** (`CreateForCertificate`, as PostgreSQL's `cert`) have no password and log in with the
+  certificate alone, only through a `VerifyFull` endpoint. Anywhere else, as on a Unix socket or a server that does
+  not bind users, their login fails like a wrong password, so no setting lets one be claimed without its
+  certificate; and a user with a password always needs it, whatever the client sends.
 - **Secure by default:** a server without users, or without TLS, refuses network addresses other than loopback
   unless told otherwise (`AllowUnauthenticatedNetworkAccess`, `AllowPlaintextNetworkAccess`).
 
-Connection string: `Server=db.example.com;Database=shop;User=app;Password=...;Tls=VerifyFull`.
+Connection strings: `Server=db.example.com;Database=shop;User=app;Password=...;Tls=VerifyFull`, and with a client
+certificate, a PFX (`Tls Client Certificate=reports.pfx;Tls Client Certificate Password=...`) or PEM files
+(`Tls Client Certificate=reports.crt;Tls Client Key=reports.key`, the key encrypted with `Tls Client Certificate
+Password` or not): `Server=db.example.com;Database=shop;User=reports;Tls Client Certificate=reports.pfx`. A client with
+a certificate uses TLS on loopback too under `Auto`.
 
 ## The daemon: ztsqld
 
@@ -119,10 +137,13 @@ ztsqld run --data /var/lib/ztsqld                  # reads the ztsqld.json init 
 ```
 
 Settings come from `ztsqld.json`, then `ZTSQLD_*` environment variables, then flags (`ztsqld --help`): the data
-root, the endpoints (`"127.0.0.1:9663"`, `"unix:/run/ztsqld/ztsqld.sock"`), TLS (a PFX, or PEM certificate and key),
-connection and session limits, the caps on query memory and parallelism, and the drain timeout. Under systemd it
-reports readiness and takes socket-activated sockets; SIGTERM drains it: no new sessions, running statements and
-transactions finish within the drain timeout, the rest roll back, and the databases are checkpointed and closed.
+root, the endpoints (`"127.0.0.1:9663"`, `"unix:/run/ztsqld/ztsqld.sock"`), TLS (a PFX, or PEM certificate and key;
+client certificates with `tls.clientCertificates`, `none`, `verify-ca` or `verify-full`, and `tls.clientCa`, the PEM
+file of the authorities that sign them, which they require), connection and session limits, the caps on query memory and parallelism,
+and the drain timeout. Under systemd it reports readiness and takes socket-activated sockets; SIGTERM drains it: no
+new sessions, running statements and transactions finish within the drain timeout, the rest roll back, and the
+databases are checkpointed and closed. `_system` keeps each user's SCRAM keys (never a password), or none for a
+certificate-only user, in a directory only the daemon's user may open (0700).
 Samples of a systemd unit and socket and a Dockerfile are in
 [tools/ZoneTree.Sql.Server.Daemon/deploy](tools/ZoneTree.Sql.Server.Daemon/deploy).
 
@@ -135,13 +156,16 @@ await using var client = await ZoneTreeSqlClient.ConnectAsync("Unix Socket=/run/
 await client.Admin.CreateDatabaseAsync("shop");
 await client.Admin.SetUserAsync("app", password, isAdmin: false,
     new Dictionary<string, ZoneTreeSqlClientRole> { ["shop"] = ZoneTreeSqlClientRole.Write });
+await client.Admin.SetCertificateUserAsync("reports", isAdmin: false,      // logs in with its certificate alone
+    new Dictionary<string, ZoneTreeSqlClientRole> { ["shop"] = ZoneTreeSqlClientRole.Read });
 foreach (var s in await client.Admin.ListSessionsAsync())
     Console.WriteLine($"{s.Id} {s.User} {s.Database} {s.Statement} {s.StatementDuration}");
 await client.Admin.KillSessionAsync(id);
 await client.Admin.DrainAsync(TimeSpan.FromSeconds(30));
 ```
 
-The client derives the user's SCRAM credential from the password, so the password never reaches the server. A host
+The client derives the user's SCRAM credential from the password, so the password never reaches the server. A
+certificate-only user has no credential; a server that binds no users to certificates refuses to make one. A host
 of the server library gives it `ZoneTreeSqlServerOptions.Administration` (`IZoneTreeSqlServerAdministration`) to
 create and drop databases and keep users; listing and killing sessions and draining are the server's own.
 

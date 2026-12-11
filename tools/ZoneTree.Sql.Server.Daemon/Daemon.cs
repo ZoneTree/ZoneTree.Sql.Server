@@ -26,6 +26,7 @@ static class Daemon
     }
     Log.Info($"starting version={Cli.Version} root={root.Path} config={config.ConfigFile ?? "-"}");
     X509Certificate2 certificate = null;
+    X509Certificate2Collection clientRoots = null;
     SystemDatabase system = null;
     DaemonAdministration administration = null;
     ZoneTreeSqlServer server = null;
@@ -33,6 +34,7 @@ static class Daemon
     try
     {
       certificate = LoadCertificate(config);
+      clientRoots = LoadClientRoots(config);
       root.CleanTemp();
       system = SystemDatabase.Open(root.SystemDatabase);
       administration = new DaemonAdministration(root, system);
@@ -42,6 +44,7 @@ static class Daemon
         Users = system,
         Administration = administration,
         TlsCertificate = certificate,
+        TlsClientCertificateMode = config.TlsClientCertificates,
         AllowPlaintextNetworkAccess = config.AllowPlaintextNetworkAccess,
         MaxConnections = config.MaxConnections,
         MaxActiveSessionsPerConnection = config.MaxActiveSessionsPerConnection,
@@ -49,6 +52,8 @@ static class Daemon
         MaxDegreeOfParallelism = config.MaxDegreeOfParallelism,
         DrainTimeout = config.DrainTimeout,
       };
+      if (clientRoots != null)
+        options.TlsClientCertificateRoots.AddRange(clientRoots);
       OpenDatabases(root, administration, options);
 
       var activated = Systemd.ListenSockets(environment);
@@ -75,8 +80,11 @@ static class Daemon
         }
       }
       server = await ZoneTreeSqlServer.StartAsync(options, stop).ConfigureAwait(false);
+      var tls = certificate == null ? ""
+          : config.TlsClientCertificates == ZoneTreeSqlClientCertificateMode.None ? " tls=on"
+          : $" tls=on client-certificates={DaemonConfig.Describe(config.TlsClientCertificates)}";
       foreach (var endpoint in server.LocalEndPoints)
-        Log.Info($"listening endpoint={DaemonConfig.Describe(endpoint)}{(endpoint is IPEndPoint && certificate != null ? " tls=on" : "")}");
+        Log.Info($"listening endpoint={DaemonConfig.Describe(endpoint)}{(endpoint is IPEndPoint ? tls : "")}");
       Log.Info($"ready databases={options.Databases.Count} users={system.Count}");
       Systemd.Notify("READY=1\nSTATUS=Serving");
       started?.Invoke(server);
@@ -114,6 +122,11 @@ static class Daemon
       foreach (var file in socketFiles)
         File.Delete(file);
       certificate?.Dispose();
+      if (clientRoots != null)
+      {
+        foreach (var clientRoot in clientRoots)
+          clientRoot.Dispose();
+      }
       Log.Info("stopped");
     }
   }
@@ -171,6 +184,18 @@ static class Daemon
       }
     }
     File.Delete(path);
+  }
+
+  /// <summary>The authorities trusted for client certificates: every certificate of a PEM file; null without client certificates.</summary>
+  static X509Certificate2Collection LoadClientRoots(DaemonConfig config)
+  {
+    if (config.TlsClientCa == null)
+      return null;
+    var roots = new X509Certificate2Collection();
+    roots.ImportFromPemFile(config.TlsClientCa);
+    if (roots.Count == 0)
+      throw new InvalidDataException($"tls: the clientCa file '{config.TlsClientCa}' holds no PEM certificate.");
+    return roots;
   }
 
   /// <summary>The TLS certificate the settings name: a PFX file, or PEM certificate and key files; null for none.</summary>

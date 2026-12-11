@@ -68,7 +68,9 @@ public sealed partial class ZoneTreeSqlClientConnection : DbConnection
     }
   }
 
-  ZoneTreeSqlClientOptions Options => pool?.Options ?? new ZoneTreeSqlClientConnectionStringBuilder(connectionString).ToOptions();
+  // Read once per connection string, by its pool, which connects only when a session is first asked for: a closed
+  // connection's commands (Dapper makes them before it opens) load no certificate files.
+  ZoneTreeSqlClientOptions Options => (pool ?? SessionPool.Get(connectionString)).Options;
 
   /// <summary>The database the connection's session opens, as the connection string names it; empty for the server's default.</summary>
   public override string Database => Options.Database ?? "";

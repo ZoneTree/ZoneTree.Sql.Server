@@ -207,6 +207,14 @@ authentication failed, permission denied, connection lost.
     message with `ready` carries the server's proof (G1). The server stores the salt, the iteration count and
     the derived keys, never the password or an equivalent.
   - **Unix peer credentials:** on Linux, the client process's user id maps to a user, with no password.
+  - **Client certificates** (mutual TLS, done for 1.0): a TLS endpoint may require a client certificate that the
+    host's authorities sign (`VerifyCA`), and that names the user the handshake authenticated (`VerifyFull`): a
+    DNS subject alternative name, or without one the common name, equal to the user's name exactly. PureGate.Socket's
+    `TlsSocketStreamFilter` checks the certificate in the TLS handshake and the name after the proof, before
+    `ready` (its `RemoteNodeValidation`). With a password, a bound user has two factors.
+  - **Certificate-only users**, as PostgreSQL's `cert`: no credential; the client sends an empty proof, which only
+    a `VerifyFull` endpoint's authenticator accepts, so the certificate that names the user is the login. Anywhere
+    else, as on a Unix socket, the login fails like a wrong password; a user with a password always needs it.
 - **TLS** encrypts. The daemon refuses a network address without TLS unless configured to allow it.
 - **Roles per database:** `owner`, `write` and `read`, plus a server-wide `admin`. A `read` session is the
   engine's read-only session. `write` and `read` sessions are restricted (Z4): they cannot reach the server's
@@ -283,8 +291,9 @@ while (await query.StepAsync())
   with its next request (Z2), without a round trip of its own, so temporary tables and settings never leak to
   the next user.
 - **Connection string keys:** `Server`, `Port` (default 9663), `Unix Socket`, `Database`, `User`, `Password`, `Tls` (`Disable`,
-  `Require`, `VerifyCA`, `VerifyFull`), `Pooling`, `Max Sessions`, `Command Timeout`, `Fetch Size`,
-  `Compression`, `Application Name`.
+  `Require`, `VerifyCA`, `VerifyFull`), `Tls Root Certificate`, `Tls Client Certificate` (a PFX, or a PEM
+  certificate with `Tls Client Key`), `Tls Client Certificate Password`, `Pooling`, `Max Sessions`, `Command
+  Timeout`, `Fetch Size`, `Compression`, `Application Name`.
 
 ### ztsql
 
@@ -329,7 +338,7 @@ None reworks a library's internals. No ZoneTree change is needed so far.
 | 0. Foundations | Repository, CI, the benchmark harness; Z1, Z5, Z9, Z10 and G0; the floor | Floor and protocol budget written down; Z1, Z5, Z9, Z10 and G0 landed |
 | 1. Walking skeleton | The server library with one database; `hello`, sessions, `execute` with numbered statements, batches and atomic batches; results in the response; errors, cancellation and deadlines; the native client; ADO.NET basics, enough for Dapper | R-O1 to R-O7 within the protocol budget; the allocation tests pass; the differential against embedded clean on the SLT smoke subset |
 | 2. Complete | Cursor streams; encoding from result chunks (Z8); large values (Z3); the session pool with reset (Z2); ADO.NET complete; the remote SLT runner; ztsql on a server | The whole SLT corpus passes remotely with embedded's results; chaos runs lose no commit and apply none twice |
-| 3. Security and the daemon | SCRAM (G1), peer credentials, TLS, roles (Z4), parallelism caps (Z7); `ztsqld` with databases, `_system`, administration, configuration, systemd, Docker, native AOT, drain and backup (Z6); metrics, sessions, kill, slow log | A test per threat of the threat model; protocol fuzzing finds no crash in 100 million frames; operations scenarios automated |
+| 3. Security and the daemon | SCRAM (G1), peer credentials, TLS and mutual TLS (client certificates, users bound to them, certificate-only users), roles (Z4), parallelism caps (Z7); `ztsqld` with databases, `_system`, administration, configuration, systemd, Docker, native AOT, drain and backup (Z6); metrics, sessions, kill, slow log | A test per threat of the threat model; protocol fuzzing finds no crash in 100 million frames; operations scenarios automated |
 | 4. Performance and release | Profiling and optimizing the server and the client, crash and soak campaigns, documentation, the protocol frozen | Every target met; zero known correctness bugs; 1.0 |
 
 Every phase starts with a plan check-in and ends at its gate. A phase that misses its performance gate fixes the

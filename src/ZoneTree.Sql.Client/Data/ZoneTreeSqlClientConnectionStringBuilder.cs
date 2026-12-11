@@ -8,8 +8,9 @@ namespace ZoneTree.Sql.Client;
 
 /// <summary>
 /// Connection string keys: Server (also Host, Data Source), Port, Unix Socket, Database (also Initial Catalog),
-/// User (also User Id, Username), Password (also Pwd), Command Timeout, Application Name, Read Only, Fetch Size, Connect Timeout (also Timeout), Pooling
-/// and Max Sessions. Keys match without regard to case and spaces; an unknown key or a value of the wrong type
+/// User (also User Id, Username), Password (also Pwd), Tls (also Ssl Mode), Tls Root Certificate, Tls Client Certificate,
+/// Tls Client Key, Tls Client Certificate Password, Command Timeout, Application Name, Read Only, Fetch Size, Connect
+/// Timeout (also Timeout), Pooling and Max Sessions. Keys match without regard to case and spaces; an unknown key or a value of the wrong type
 /// throws <see cref="ArgumentException"/>. The builder writes each key under its canonical name.
 /// </summary>
 public sealed class ZoneTreeSqlClientConnectionStringBuilder : DbConnectionStringBuilder
@@ -40,6 +41,9 @@ public sealed class ZoneTreeSqlClientConnectionStringBuilder : DbConnectionStrin
     ["tls"] = ("Tls", Kind.Text),
     ["sslmode"] = ("Tls", Kind.Text),
     ["tlsrootcertificate"] = ("Tls Root Certificate", Kind.Text),
+    ["tlsclientcertificate"] = ("Tls Client Certificate", Kind.Text),
+    ["tlsclientkey"] = ("Tls Client Key", Kind.Text),
+    ["tlsclientcertificatepassword"] = ("Tls Client Certificate Password", Kind.Text),
     ["applicationname"] = ("Application Name", Kind.Text),
     ["readonly"] = ("Read Only", Kind.Flag),
     ["fetchsize"] = ("Fetch Size", Kind.Integer),
@@ -191,6 +195,31 @@ public sealed class ZoneTreeSqlClientConnectionStringBuilder : DbConnectionStrin
     set => this["Tls Root Certificate"] = value;
   }
 
+  /// <summary>
+  /// Tls Client Certificate: the path of the client's certificate with its private key, for a server that requires
+  /// one: a PKCS#12 (PFX) file, or a PEM certificate file whose key is in <see cref="TlsClientKey"/> or in the same
+  /// file.
+  /// </summary>
+  public string TlsClientCertificate
+  {
+    get => Get("Tls Client Certificate");
+    set => this["Tls Client Certificate"] = value;
+  }
+
+  /// <summary>Tls Client Key: the path of the PEM private key of a PEM <see cref="TlsClientCertificate"/>.</summary>
+  public string TlsClientKey
+  {
+    get => Get("Tls Client Key");
+    set => this["Tls Client Key"] = value;
+  }
+
+  /// <summary>Tls Client Certificate Password: the password of a PFX <see cref="TlsClientCertificate"/>, or of an encrypted PEM key.</summary>
+  public string TlsClientCertificatePassword
+  {
+    get => Get("Tls Client Certificate Password");
+    set => this["Tls Client Certificate Password"] = value;
+  }
+
   /// <summary>Application Name: a name the server shows for the connection's sessions.</summary>
   public string ApplicationName
   {
@@ -253,6 +282,7 @@ public sealed class ZoneTreeSqlClientConnectionStringBuilder : DbConnectionStrin
       CommandTimeout = CommandTimeout,
       Tls = string.IsNullOrEmpty(Tls) ? ZoneTreeSqlTlsMode.Auto : Enum.Parse<ZoneTreeSqlTlsMode>(Tls.Replace("-", string.Empty, StringComparison.Ordinal), ignoreCase: true),
       TlsRootCertificate = string.IsNullOrEmpty(TlsRootCertificate) ? null : X509CertificateLoader.LoadCertificateFromFile(TlsRootCertificate),
+      TlsClientCertificate = LoadClientCertificate(),
       ApplicationName = ApplicationName,
       ReadOnly = ReadOnly,
       FetchBytes = FetchSize,
@@ -264,6 +294,27 @@ public sealed class ZoneTreeSqlClientConnectionStringBuilder : DbConnectionStrin
     if (UnixSocket is { Length: > 0 } socket)
       options.UnixSocket = socket;
     return options;
+  }
+
+  /// <summary>The client's certificate with its key: a PFX file, or a PEM certificate and its key; null for none.</summary>
+  X509Certificate2 LoadClientCertificate()
+  {
+    var path = TlsClientCertificate;
+    var key = TlsClientKey;
+    var password = TlsClientCertificatePassword;
+    if (string.IsNullOrEmpty(path))
+    {
+      if (!string.IsNullOrEmpty(key) || !string.IsNullOrEmpty(password))
+        throw new ArgumentException("Tls Client Key and Tls Client Certificate Password go with Tls Client Certificate.");
+      return null;
+    }
+    if (string.IsNullOrEmpty(key) && X509Certificate2.GetCertContentType(path) == X509ContentType.Pkcs12)
+      return X509CertificateLoader.LoadPkcs12FromFile(path, password);
+    using var pem = string.IsNullOrEmpty(password)
+        ? X509Certificate2.CreateFromPemFile(path, string.IsNullOrEmpty(key) ? null : key)
+        : X509Certificate2.CreateFromEncryptedPemFile(path, password, string.IsNullOrEmpty(key) ? null : key);
+    // A key the TLS stack can use on every platform, as a PFX's is.
+    return X509CertificateLoader.LoadPkcs12(pem.Export(X509ContentType.Pkcs12), null);
   }
 
   static void SetServer(ZoneTreeSqlClientOptions options, string value)

@@ -228,6 +228,8 @@ static class Cli
                 "unix:/path"]
         tls.pfx, tls.password          ZTSQLD_TLS_PFX, ZTSQLD_TLS_PASSWORD        --tls-pfx, --tls-password
         tls.certificate, tls.key       ZTSQLD_TLS_CERTIFICATE, ZTSQLD_TLS_KEY     --tls-certificate, --tls-key
+        tls.clientCertificates         ZTSQLD_TLS_CLIENT_CERTIFICATES             --tls-client-certificates <none|verify-ca|verify-full>
+        tls.clientCa                   ZTSQLD_TLS_CLIENT_CA                       --tls-client-ca <file.pem>
         maxConnections                 ZTSQLD_MAX_CONNECTIONS                     --max-connections <n>
         maxActiveSessionsPerConnection ZTSQLD_MAX_ACTIVE_SESSIONS_PER_CONNECTION  --max-active-sessions-per-connection <n>
         maxQueryMemoryLimit            ZTSQLD_MAX_QUERY_MEMORY_LIMIT              --max-query-memory-limit <bytes|64MiB>
@@ -238,6 +240,11 @@ static class Cli
       Defaults: listen {DaemonConfig.DefaultListen}; {DaemonConfig.DefaultMaxConnections} connections; {DaemonConfig.DefaultMaxActiveSessionsPerConnection} active sessions per
       connection; no memory or parallelism cap; a {DaemonConfig.DefaultDrainTimeoutSeconds:0} s drain. A network address other than
       loopback needs TLS, or allowPlaintextNetworkAccess.
+
+      Client certificates (mutual TLS, on TCP endpoints): verify-ca requires one that tls.clientCa's authorities
+      signed (clientCa is required); verify-full requires too that it names the user, as a DNS subject
+      alternative name or, without one, as its common name. Users without a password log in with the
+      certificate alone, and only under verify-full.
 
       Under systemd, ztsqld reports readiness (NOTIFY_SOCKET) and takes sockets from socket activation
       (LISTEN_FDS) in place of listen.

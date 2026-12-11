@@ -38,6 +38,12 @@ sealed class DaemonConfig
 
   public string TlsKey { get; private init; }
 
+  /// <summary>Whether TLS endpoints require a client certificate, and whether it must name the user.</summary>
+  public ZoneTreeSqlClientCertificateMode TlsClientCertificates { get; private init; }
+
+  /// <summary>A PEM file of the authorities trusted for client certificates; null without client certificates.</summary>
+  public string TlsClientCa { get; private init; }
+
   public int MaxConnections { get; private init; }
 
   public int MaxActiveSessionsPerConnection { get; private init; }
@@ -65,6 +71,8 @@ sealed class DaemonConfig
     new("tls-password", "ZTSQLD_TLS_PASSWORD", static (c, v) => Tls(c).Password = v),
     new("tls-certificate", "ZTSQLD_TLS_CERTIFICATE", static (c, v) => Tls(c).Certificate = v),
     new("tls-key", "ZTSQLD_TLS_KEY", static (c, v) => Tls(c).Key = v),
+    new("tls-client-certificates", "ZTSQLD_TLS_CLIENT_CERTIFICATES", static (c, v) => Tls(c).ClientCertificates = v),
+    new("tls-client-ca", "ZTSQLD_TLS_CLIENT_CA", static (c, v) => Tls(c).ClientCa = v),
     new("max-connections", "ZTSQLD_MAX_CONNECTIONS", static (c, v) => c.MaxConnections = Integer(v)),
     new("max-active-sessions-per-connection", "ZTSQLD_MAX_ACTIVE_SESSIONS_PER_CONNECTION", static (c, v) => c.MaxActiveSessionsPerConnection = Integer(v)),
     new("max-query-memory-limit", "ZTSQLD_MAX_QUERY_MEMORY_LIMIT", static (c, v) => c.MaxQueryMemoryLimit = ByteSize.Parse(v)),
@@ -185,11 +193,20 @@ sealed class DaemonConfig
       errors.Add("tls: PEM needs both the certificate and the key file.");
     else if (tls.Password != null && tls.Pfx == null)
       errors.Add("tls: a password goes with a PFX file.");
-    foreach (var (name, file) in new[] { ("pfx", tls.Pfx), ("certificate", tls.Certificate), ("key", tls.Key) })
+    foreach (var (name, file) in new[] { ("pfx", tls.Pfx), ("certificate", tls.Certificate), ("key", tls.Key), ("clientCa", tls.ClientCa) })
     {
       if (file != null && !File.Exists(file))
         errors.Add($"tls: the {name} file '{file}' does not exist.");
     }
+    var clientCertificates = ZoneTreeSqlClientCertificateMode.None;
+    if (tls.ClientCertificates != null && !TryParseClientCertificates(tls.ClientCertificates, out clientCertificates))
+      errors.Add($"tls.clientCertificates: '{tls.ClientCertificates}' is none, verify-ca or verify-full.");
+    else if (clientCertificates != ZoneTreeSqlClientCertificateMode.None && tls.Pfx == null && tls.Certificate == null)
+      errors.Add("tls.clientCertificates: client certificates need TLS: give the server's certificate (pfx, or certificate and key).");
+    else if (tls.ClientCa != null && clientCertificates == ZoneTreeSqlClientCertificateMode.None)
+      errors.Add("tls.clientCa: set clientCertificates to verify-ca or verify-full, or the server asks for no client certificate.");
+    else if (tls.ClientCa == null && clientCertificates != ZoneTreeSqlClientCertificateMode.None)
+      errors.Add("tls.clientCertificates: give clientCa, the PEM file of the authorities whose client certificates the server trusts.");
 
     var maxConnections = model.MaxConnections ?? DefaultMaxConnections;
     if (maxConnections < 1)
@@ -219,6 +236,8 @@ sealed class DaemonConfig
       TlsPassword = tls.Password,
       TlsCertificate = FullPath(tls.Certificate),
       TlsKey = FullPath(tls.Key),
+      TlsClientCertificates = clientCertificates,
+      TlsClientCa = FullPath(tls.ClientCa),
       MaxConnections = maxConnections,
       MaxActiveSessionsPerConnection = maxActive,
       MaxQueryMemoryLimit = memory,
@@ -229,6 +248,26 @@ sealed class DaemonConfig
   }
 
   static string FullPath(string path) => path == null ? null : Path.GetFullPath(path);
+
+  static bool TryParseClientCertificates(string text, out ZoneTreeSqlClientCertificateMode mode)
+  {
+    mode = text.Trim().ToLowerInvariant() switch
+    {
+      "none" => ZoneTreeSqlClientCertificateMode.None,
+      "verify-ca" => ZoneTreeSqlClientCertificateMode.VerifyCA,
+      "verify-full" => ZoneTreeSqlClientCertificateMode.VerifyFull,
+      _ => (ZoneTreeSqlClientCertificateMode)(-1),
+    };
+    return mode >= ZoneTreeSqlClientCertificateMode.None;
+  }
+
+  /// <summary>A client certificate mode as ztsqld.json writes it.</summary>
+  public static string Describe(ZoneTreeSqlClientCertificateMode mode) => mode switch
+  {
+    ZoneTreeSqlClientCertificateMode.VerifyCA => "verify-ca",
+    ZoneTreeSqlClientCertificateMode.VerifyFull => "verify-full",
+    _ => "none",
+  };
 
   /// <summary>
   /// Why the daemon may not listen on an endpoint, or null: a network address other than loopback carries
@@ -396,7 +435,10 @@ sealed class ConfigFileModel
   public double? DrainTimeoutSeconds { get; set; }
 }
 
-/// <summary>The TLS certificate: a PFX file and its password, or PEM certificate and key files.</summary>
+/// <summary>
+/// The TLS certificate: a PFX file and its password, or PEM certificate and key files; and the client
+/// certificates the server requires.
+/// </summary>
 sealed class TlsModel
 {
   public string Pfx { get; set; }
@@ -406,6 +448,12 @@ sealed class TlsModel
   public string Certificate { get; set; }
 
   public string Key { get; set; }
+
+  /// <summary>"none" (the default), "verify-ca" or "verify-full" (the certificate names the user).</summary>
+  public string ClientCertificates { get; set; }
+
+  /// <summary>A PEM file of one or more authorities trusted for client certificates, required with them.</summary>
+  public string ClientCa { get; set; }
 }
 
 /// <summary>A size in bytes: a number, or a string with a unit (K, KB, KiB, M, MB, MiB, G, GB, GiB, all powers of 1024).</summary>

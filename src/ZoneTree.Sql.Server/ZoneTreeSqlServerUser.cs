@@ -20,8 +20,8 @@ public enum ZoneTreeSqlRole
 }
 
 /// <summary>
-/// A user a server accepts: a SCRAM-SHA-256 credential (never the password) and a role per database. Immutable:
-/// a change is a new user.
+/// A user a server accepts: a SCRAM-SHA-256 credential (never the password), or none for a user who logs in with
+/// a client certificate alone; and a role per database. Immutable: a change is a new user.
 /// </summary>
 public sealed class ZoneTreeSqlServerUser
 {
@@ -45,19 +45,27 @@ public sealed class ZoneTreeSqlServerUser
   /// <summary>The user's role per database; <see cref="EveryDatabase"/> applies to every database.</summary>
   public IReadOnlyDictionary<string, ZoneTreeSqlRole> Roles { get; }
 
+  /// <summary>The user's SCRAM-SHA-256 credential; null for a certificate-only user.</summary>
   internal ScramCredential Credential { get; }
 
+  /// <summary>
+  /// True for a user without a password, who logs in with a client certificate that names it, and only through a
+  /// TLS endpoint whose <see cref="ZoneTreeSqlServerOptions.TlsClientCertificateMode"/> is
+  /// <see cref="ZoneTreeSqlClientCertificateMode.VerifyFull"/>. The credential's members are empty then.
+  /// </summary>
+  public bool IsCertificateOnly => Credential == null;
+
   /// <summary>The salt of the user's credential.</summary>
-  public ReadOnlyMemory<byte> Salt => Credential.Salt;
+  public ReadOnlyMemory<byte> Salt => Credential?.Salt;
 
   /// <summary>The PBKDF2 iterations of the user's credential.</summary>
-  public int Iterations => Credential.Iterations;
+  public int Iterations => Credential?.Iterations ?? 0;
 
   /// <summary>The credential's StoredKey (RFC 5802): it checks a proof but cannot make one.</summary>
-  public ReadOnlyMemory<byte> StoredKey => Credential.StoredKey;
+  public ReadOnlyMemory<byte> StoredKey => Credential?.StoredKey;
 
   /// <summary>The credential's ServerKey (RFC 5802): it proves the server to the client.</summary>
-  public ReadOnlyMemory<byte> ServerKey => Credential.ServerKey;
+  public ReadOnlyMemory<byte> ServerKey => Credential?.ServerKey;
 
   /// <summary>A user with a password, which is derived into a credential at once and not kept.</summary>
   public static ZoneTreeSqlServerUser Create(string name, string password, IReadOnlyDictionary<string, ZoneTreeSqlRole> roles, bool isAdmin = false, int iterations = Scram.DefaultIterations)
@@ -77,6 +85,21 @@ public sealed class ZoneTreeSqlServerUser
       throw new ArgumentException("SCRAM-SHA-256 keys are 32 bytes.");
     return new ZoneTreeSqlServerUser(name, new ScramCredential(salt.ToArray(), iterations, storedKey.ToArray(), serverKey.ToArray()), isAdmin, Copy(roles));
   }
+
+  /// <summary>
+  /// A user without a password, who logs in with a client certificate alone, as PostgreSQL's <c>cert</c> method:
+  /// the certificate must name the user (<see cref="ZoneTreeSqlClientCertificateMode.VerifyFull"/>). Elsewhere, as
+  /// on a Unix socket or a server that does not bind users to certificates, its login fails like a wrong password.
+  /// </summary>
+  public static ZoneTreeSqlServerUser CreateForCertificate(string name, IReadOnlyDictionary<string, ZoneTreeSqlRole> roles, bool isAdmin = false)
+  {
+    ArgumentException.ThrowIfNullOrEmpty(name);
+    return new ZoneTreeSqlServerUser(name, null, isAdmin, Copy(roles));
+  }
+
+  /// <summary>The same user, with its credential or none, and other roles.</summary>
+  public ZoneTreeSqlServerUser WithRoles(IReadOnlyDictionary<string, ZoneTreeSqlRole> roles, bool isAdmin) =>
+      new(Name, Credential, isAdmin, Copy(roles));
 
   /// <summary>The user's role in a database: an administrator owns every one.</summary>
   public ZoneTreeSqlRole RoleIn(string database)

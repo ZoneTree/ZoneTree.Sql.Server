@@ -32,7 +32,8 @@ public interface IZoneTreeSqlServerAdministration
   /// <summary>
   /// Adds a user, or replaces the user of the same name; <see cref="ZoneTreeSqlServerOptions.Users"/> finds the new
   /// one from now on. The credential was derived by the administrator's client: the password never reached the
-  /// server. Sessions open already keep the role they opened with.
+  /// server. A certificate-only user (<see cref="ZoneTreeSqlServerUser.IsCertificateOnly"/>) has none: the host
+  /// keeps that it has none. Sessions open already keep the role they opened with.
   /// </summary>
   ValueTask SetUserAsync(ZoneTreeSqlServerUser user, CancellationToken cancellationToken);
 

@@ -177,8 +177,24 @@ enum SetUserFlags
   /// <summary>The user administers the server and owns every database.</summary>
   Admin = 1,
 
-  /// <summary>A SCRAM-SHA-256 credential follows; without it, the user keeps the credential it has.</summary>
+  /// <summary>A SCRAM-SHA-256 credential follows; without it or <see cref="CertificateOnly"/>, the user keeps the credential it has.</summary>
   HasCredential = 2,
+
+  /// <summary>The user has no password: it logs in with a client certificate that names it. No credential follows.</summary>
+  CertificateOnly = 4,
+}
+
+/// <summary>The flags of a user in an admin.users response.</summary>
+[Flags]
+enum UserInfoFlags : byte
+{
+  None = 0,
+
+  /// <summary>The user administers the server and owns every database.</summary>
+  Admin = 1,
+
+  /// <summary>The user has no password: it logs in with a client certificate that names it.</summary>
+  CertificateOnly = 2,
 }
 
 /// <summary>The flags of a session in an admin.sessions response.</summary>
