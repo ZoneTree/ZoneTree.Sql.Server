@@ -6,7 +6,25 @@ protocol, the features of 1.0, the work it needs in ZoneTree.Sql and PureGate.So
 gates, the benchmarks, the correctness strategy and the risks. A design.md follows the plan, phase by phase, as
 ZoneTree.Sql's does.
 
-Status: draft for review.
+Status: phases 0 to 3 are built; phase 4, performance and the release, is under way (see Progress).
+
+## Progress
+
+As of 2026-12-11.
+
+- **Phases 0 and 1** are done: Z1, Z5, Z9 (as `ZoneTreeSqlStatement.Kind`), Z10 and G0 landed; the server
+  library, the protocol, the native client and ADO.NET; allocation tests at 0 B per request on the server.
+- **Phase 2** is done but for Z8 and the chaos runs: cursor streams, large values (Z3) with open `GetStream`
+  streams kept as embedded's are, the session pool with reset (Z2), ADO.NET complete, the remote SLT runner (the
+  whole corpus, 5.9M records, gives embedded's results), and ztsql on a server (in ZoneTree.Sql).
+- **Phase 3** is done but for protocol fuzzing: SCRAM with the server's proof (G1), failed logins backing off per
+  user, peer logins on Unix sockets, TLS, mutual TLS with certificate-only users, roles (Z4), parallelism caps
+  (Z7); ztsqld with databases, `_system`, administration, configuration, systemd, Docker, native AOT, a drain that
+  stops accepting connections (PureGate.Socket's `StopAcceptingAsync`), online backups (Z6); metrics, sessions with
+  client addresses (`SocketPeer.RemoteEndPoint`), kill, and the slow-statement log.
+- **Left for 1.0:** Z8, measured first; the chaos, crash and soak campaigns; protocol fuzzing; a quiet benchmark
+  baseline (.NET 11, Native AOT, Release) and the optimization it leads to; the protocol frozen; the releases in
+  dependency order.
 
 ## Why a server
 
@@ -206,7 +224,9 @@ authentication failed, permission denied, connection lost.
     server's nonce, the salt and the iteration count; `proof` the client's proof; and a final authenticator
     message with `ready` carries the server's proof (G1). The server stores the salt, the iteration count and
     the derived keys, never the password or an equivalent.
-  - **Unix peer credentials:** on Linux, the client process's user id maps to a user, with no password.
+  - **Unix peer credentials** (`UnixPeerLogins`, done): on Linux, a Unix socket's client logs in only as the user
+    named as the operating system user its process runs as, which the kernel tells the server; without a
+    password, as PostgreSQL's `peer`.
   - **Client certificates** (mutual TLS, done for 1.0): a TLS endpoint may require a client certificate that the
     host's authorities sign (`VerifyCA`), and that names the user the handshake authenticated (`VerifyFull`): a
     DNS subject alternative name, or without one the common name, equal to the user's name exactly. PureGate.Socket's
@@ -214,14 +234,15 @@ authentication failed, permission denied, connection lost.
     `ready` (its `RemoteNodeValidation`). With a password, a bound user has two factors.
   - **Certificate-only users**, as PostgreSQL's `cert`: no credential; the client sends an empty proof, which only
     a `VerifyFull` endpoint's authenticator accepts, so the certificate that names the user is the login. Anywhere
-    else, as on a Unix socket, the login fails like a wrong password; a user with a password always needs it.
+    else, as on a TCP endpoint that binds no users, the login fails like a wrong password; a user with a password
+    needs it, but for peer logins.
 - **TLS** encrypts. The daemon refuses a network address without TLS unless configured to allow it.
 - **Roles per database:** `owner`, `write` and `read`, plus a server-wide `admin`. A `read` session is the
   engine's read-only session. `write` and `read` sessions are restricted (Z4): they cannot reach the server's
   files (`VACUUM INTO`), change settings of the whole database (`PRAGMA write_concurrency`), or raise their
   memory limit past the server's cap. Backups go through the admin operation.
 - **Before authentication:** PureGate.Socket's handshake frame limit, handshake timeout, and limits on pending
-  handshakes and connections; failed logins back off per user.
+  handshakes and connections; failed logins back off per user (done: turns from 250 ms to 2 s apart).
 
 ### Hosting
 
