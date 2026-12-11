@@ -196,9 +196,11 @@ stored out of row. `GetLength`, `IsNull` and ADO.NET's `GetBytes` with no buffer
 `ReadBytes` and ADO.NET's `GetBytes`, `GetChars`, `GetStream` and `GetTextReader` read only the part they ask
 for: a read opens a stream for its own bytes, and a read that goes on where the last one ended goes on in a
 stream to the value's end, so sequential reads take two round trips. `GetChars` decodes blocks of the UTF-8 as
-it goes, as the embedded reader does; its length (no buffer) reads the whole value. Once the reader leaves the
-row, reading a value it did not read whole fails with `Misuse`, a stream from `GetStream` included (an embedded
-stream reads the rest of its value into memory instead).
+it goes, as the embedded reader does; its length (no buffer) reads the whole value. When the reader leaves the
+row (the next row, the next result, or closing), a `GetStream` or `GetTextReader` stream still open gets the whole
+value first, while the server still holds the row, and reads on from memory, as an embedded reader's stream does;
+if that read fails, the stream reports why when read, and a failure while closing does not stop the close. Other
+reads of a value it did not read whole fail with `Misuse` once the reader left the row.
 
 ### cursor.close (sqlctl)
 

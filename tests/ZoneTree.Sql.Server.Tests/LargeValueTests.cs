@@ -48,13 +48,6 @@ public sealed class LargeValueTests : AdoNetTestBase
     return text.ToString();
   }
 
-  static ZoneTreeSqlException Misuse(Action read)
-  {
-    var e = Assert.Throws<ZoneTreeSqlException>(read);
-    Assert.That(e.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Misuse));
-    return e;
-  }
-
   [Test]
   public void BatchesWithoutReferencesKeepTheirBytes()
   {
@@ -255,10 +248,13 @@ public sealed class LargeValueTests : AdoNetTestBase
     Assert.That(copy.ToArray(), Is.EqualTo(Bytes(Limit, 1)));
     Assert.That(new StreamReader(streams[0].Text).ReadToEnd(), Is.EqualTo(Text(Limit, 1)));
 
-    // One past it came as a reference: its bytes come from the server while the reader is on its row.
+    // One past it came as a reference: when the reader moved on, its open streams read the rest of the value
+    // from the server, as embedded's do, and read on from memory.
     Assert.That((streams[1].Text.Length, streams[1].Bytes.Length), Is.EqualTo(((long)Limit + 1, (long)Limit + 1)));
-    Misuse(() => streams[1].Bytes.ReadByte());
-    Misuse(() => streams[1].Text.ReadByte());
+    copy = new MemoryStream();
+    streams[1].Bytes.CopyTo(copy);
+    Assert.That(copy.ToArray(), Is.EqualTo(Bytes(Limit + 1, 2)));
+    Assert.That(new StreamReader(streams[1].Text).ReadToEnd(), Is.EqualTo(Text(Limit + 1, 2)));
   }
 
   [Test]
@@ -439,7 +435,7 @@ public sealed class LargeValueTests : AdoNetTestBase
   }
 
   [Test]
-  public void ReadingALargeValueAfterTheReaderMovedOnFails()
+  public void AnOpenStreamReadsOnAfterTheReaderMovedOn()
   {
     using var c = Open();
     c.Execute("CREATE TABLE t (id INTEGER PRIMARY KEY, b BLOB, s TEXT)");
@@ -455,15 +451,23 @@ public sealed class LargeValueTests : AdoNetTestBase
     Assert.That(first, Is.EqualTo(Bytes(3 * Limit, 1)[..100]));
     Assert.That(text.Read(), Is.EqualTo(Text(3 * Limit, 1)[0]));
 
+    // Moving on reads the rest of each open stream's value: they go on where they were, as embedded's do.
     Assert.That(reader.Read(), Is.True);
-    var e = Misuse(() => stream.ReadExactly(first));
-    Assert.That(e.Message, Does.Contain("moved on"));
-    Misuse(() => text.ReadToEnd());
-    // The next row's values read as they should; a stream of one fails once the reader passes the last row.
-    var held = reader.GetStream(0);
+    var rest = new MemoryStream();
+    stream.CopyTo(rest);
+    Assert.That(rest.ToArray(), Is.EqualTo(Bytes(3 * Limit, 1)[100..]));
+    Assert.That(text.ReadToEnd(), Is.EqualTo(Text(3 * Limit, 1)[1..]));
+    // The next row's values read as they should.
     Assert.That(reader.GetFieldValue<byte[]>(0), Is.EqualTo(Bytes(3 * Limit, 1)));
+    // A stream opened on the last row is kept when the reader passes it, and one not yet read from too.
+    var held = reader.GetStream(0);
+    var unread = reader.GetStream(1);
+    Assert.That(held.ReadByte(), Is.EqualTo(Bytes(3 * Limit, 1)[0]));
     Assert.That(reader.Read(), Is.False);
-    Misuse(() => held.ReadByte());
+    rest = new MemoryStream();
+    held.CopyTo(rest);
+    Assert.That(rest.ToArray(), Is.EqualTo(Bytes(3 * Limit, 1)[1..]));
+    Assert.That(new StreamReader(unread).ReadToEnd(), Is.EqualTo(Text(3 * Limit, 1)));
     reader.Close();
     Assert.That(c.ExecuteScalar<long>("SELECT count(*) FROM t"), Is.EqualTo(2), "the connection goes on");
   }

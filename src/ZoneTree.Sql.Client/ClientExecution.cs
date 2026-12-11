@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using PureGate.Socket.Protocol;
@@ -194,6 +195,7 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
   [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
   public async ValueTask<bool> NextResultAsync(CancellationToken cancellationToken)
   {
+    await KeepStreamsAsync(cancellationToken).ConfigureAwait(false);
     if (!Active)
       return false;
     if (cursorOpen)
@@ -315,6 +317,7 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
   async ValueTask<bool> ReadStreamAsync(CancellationToken cancellationToken)
   {
     // The reader leaves the batch's last row, whose large values may have come as references.
+    await KeepStreamsAsync(cancellationToken).ConfigureAwait(false);
     ReleaseValues();
     try
     {
@@ -432,6 +435,7 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
   /// <summary>Stops the current result's cursor: the server ends the statement's iteration and its snapshot.</summary>
   async ValueTask CloseCursorAsync()
   {
+    await KeepOnCloseAsync().ConfigureAwait(false);
     ReleaseValues();
     if (!cursorOpen)
       return;
@@ -462,6 +466,7 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
   /// <summary>Ends the execution: an open cursor closes; statements the server had not reached do not run.</summary>
   public async ValueTask CloseAsync()
   {
+    await KeepOnCloseAsync().ConfigureAwait(false);
     ReleaseValues();
     if (cursorOpen)
       await CloseCursorAsync().ConfigureAwait(false);
@@ -493,6 +498,63 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
     if (values == null || values.Length <= column)
       remoteValues = values = new RemoteValue[Math.Max(column + 1, Batch.ColumnCount)];
     return values[column] ??= new RemoteValue(this, column, Batch.ReferenceLength(column), loads);
+  }
+
+  /// <summary>
+  /// The reader is about to leave the row of the references, while the server still holds it: values whose
+  /// GetStream streams are open are read whole first, so those streams read on after the reader moves.
+  /// </summary>
+  ValueTask KeepStreamsAsync(CancellationToken cancellationToken)
+  {
+    var values = remoteValues;
+    if (values == null)
+      return ValueTask.CompletedTask;
+    foreach (var value in values)
+    {
+      if (value != null && value.HasOpenStreams)
+        return KeepAllAsync(values, cancellationToken);
+    }
+    return ValueTask.CompletedTask;
+  }
+
+  /// <summary>
+  /// Keeps open streams as the execution or its cursor closes: a failure, such as a lost connection, does not stop
+  /// the close, and the streams report it when read.
+  /// </summary>
+  async ValueTask KeepOnCloseAsync()
+  {
+    try
+    {
+      await KeepStreamsAsync(default).ConfigureAwait(false);
+    }
+    catch (ZoneTreeSqlException)
+    {
+    }
+  }
+
+  static async ValueTask KeepAllAsync(RemoteValue[] values, CancellationToken cancellationToken)
+  {
+    // Each value is tried: one too big to keep does not stop the others. The first failure is reported.
+    Exception failure = null;
+    foreach (var value in values)
+    {
+      if (value == null)
+        continue;
+      try
+      {
+        await value.KeepStreamsAsync(cancellationToken).ConfigureAwait(false);
+      }
+      catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+      {
+        throw;
+      }
+      catch (Exception e)
+      {
+        failure ??= e;
+      }
+    }
+    if (failure != null)
+      ExceptionDispatchInfo.Throw(failure);
   }
 
   /// <summary>The reader leaves the row of the references: their streams from the server close.</summary>

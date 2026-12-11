@@ -89,10 +89,13 @@ public sealed class MetricsTests : ServerTestBase
   {
     await Session.ExecuteAsync("SELECT 1");
     Assert.That(slow, Is.Empty);
-    await Session.ExecuteScalarAsync("SELECT count(*) FROM generate_series(1, 30000000)");
+    // A recursive query steps its rows one at a time, with no parallel or vector shortcut: 200,000 of them take
+    // about five times the threshold here (a count of a plain series can finish within it).
+    await Session.ExecuteScalarAsync(
+        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 200000) SELECT count(*) FROM c");
     Assert.That(slow, Has.Count.EqualTo(1));
     slow.TryPeek(out var report);
-    Assert.That(report.Sql, Does.Contain("generate_series"));
+    Assert.That(report.Sql, Does.Contain("WITH RECURSIVE"));
     Assert.That(report.Database, Is.EqualTo("main"));
     Assert.That(report.Duration, Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(50)));
     Assert.That(report.Error, Is.Null);

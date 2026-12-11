@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Runtime.ExceptionServices;
 using System.Text;
 using ZoneTree.Sql.Protocol;
 
@@ -9,7 +10,8 @@ namespace ZoneTree.Sql.Client;
 /// length, and its bytes come through value.stream while the server's cursor stays on the row. The getters that
 /// return a whole value read it once, into an array of its length, as the embedded API reads a value stored out of
 /// row; ReadBytes, and the ADO.NET reader's GetBytes, GetChars and GetStream, read only the parts they ask for.
-/// Once the reader leaves the row, reading it fails with <see cref="ZoneTreeSqlErrorCode.Misuse"/>.
+/// Once the reader leaves the row, reading it fails with <see cref="ZoneTreeSqlErrorCode.Misuse"/>, except through
+/// a GetStream stream still open, which got the whole value as the reader left.
 /// </summary>
 sealed class RemoteValue(ClientExecution execution, int column, long length, int load)
 {
@@ -25,8 +27,11 @@ sealed class RemoteValue(ClientExecution execution, int column, long length, int
   /// <summary>The whole value, once a getter read it; null before.</summary>
   public byte[] Whole => whole;
 
-  /// <summary>True while the reader is on the value's row.</summary>
-  public bool IsCurrent => execution.IsOnRow(load);
+  // The reader is leaving the row and the server still holds it: the value is read whole for open streams.
+  bool keeping;
+
+  /// <summary>True while the reader is on the value's row, or leaving it with streams to keep.</summary>
+  public bool IsCurrent => keeping || execution.IsOnRow(load);
 
   /// <summary>Reads the whole value, once; a getter's later calls take the same array.</summary>
   public byte[] ReadAll(CancellationToken cancellationToken)
@@ -39,6 +44,59 @@ sealed class RemoteValue(ClientExecution execution, int column, long length, int
     if (Wait(Parts.ReadAsync(0, array, cancellationToken)) != array.Length)
       throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Protocol, "A large value ended before its length.");
     return whole = array;
+  }
+
+  /// <summary>True while a stream GetStream opened over the value is not disposed.</summary>
+  public bool HasOpenStreams
+  {
+    get
+    {
+      if (streams == null)
+        return false;
+      foreach (var stream in streams)
+      {
+        if (!stream.IsDisposed)
+          return true;
+      }
+      return false;
+    }
+  }
+
+  /// <summary>
+  /// The reader is leaving the row while streams over the value are open: they get the whole value now, as an
+  /// embedded reader's open stream reads the rest of its value before the reader moves on, and read on from memory.
+  /// </summary>
+  public async ValueTask KeepStreamsAsync(CancellationToken cancellationToken)
+  {
+    if (!HasOpenStreams)
+      return;
+    if (whole == null)
+    {
+      keeping = true;
+      try
+      {
+        if (length > Array.MaxLength)
+          throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.TooBig, "string or blob too big");
+        var array = GC.AllocateUninitializedArray<byte>((int)length);
+        if (await Parts.ReadAsync(0, array, cancellationToken).ConfigureAwait(false) != array.Length)
+          throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Protocol, "A large value ended before its length.");
+        whole = array;
+      }
+      catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+      {
+        // The streams cannot read on: a read reports why. A canceled move leaves the reader on the row instead.
+        var failure = ExceptionDispatchInfo.Capture(e);
+        foreach (var stream in streams)
+          stream.Fail(failure);
+        throw;
+      }
+      finally
+      {
+        keeping = false;
+      }
+    }
+    foreach (var stream in streams)
+      stream.Keep(whole);
   }
 
   /// <summary>Copies bytes from an offset, as GetBytes and ReadBytes do: sequential calls go on in one stream.</summary>
@@ -269,12 +327,23 @@ sealed class RemoteText(ValueSource source, long length)
 
 /// <summary>
 /// A read-only, seekable stream over a large value, for GetStream: it reads from the server as it is read, in a
-/// stream of its own. It fails once the reader leaves the value's row.
+/// stream of its own. When the reader leaves the value's row with the stream open, the stream gets the whole value
+/// first and reads on from memory, as an embedded reader's does.
 /// </summary>
 sealed class RemoteValueStream(ValueSource source, long length) : Stream
 {
   long position;
   bool disposed;
+  byte[] kept;
+  ExceptionDispatchInfo failure;
+
+  public bool IsDisposed => disposed;
+
+  /// <summary>The stream reads on from the whole value: the reader left its row.</summary>
+  public void Keep(byte[] whole) => kept ??= whole;
+
+  /// <summary>Reading the whole value failed as the reader left its row: reads report why.</summary>
+  public void Fail(ExceptionDispatchInfo failure) => this.failure ??= failure;
 
   public override bool CanRead => !disposed;
 
@@ -300,7 +369,16 @@ sealed class RemoteValueStream(ValueSource source, long length) : Stream
   public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
   {
     ObjectDisposedException.ThrowIf(disposed, this);
-    var n = await source.ReadAsync(position, buffer, cancellationToken).ConfigureAwait(false);
+    failure?.Throw();
+    int n;
+    if (kept != null)
+    {
+      n = (int)Math.Clamp(kept.LongLength - position, 0, buffer.Length);
+      if (n > 0)
+        kept.AsSpan((int)position, n).CopyTo(buffer.Span);
+    }
+    else
+      n = await source.ReadAsync(position, buffer, cancellationToken).ConfigureAwait(false);
     position += n;
     return n;
   }
