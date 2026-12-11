@@ -192,7 +192,9 @@ sealed class ServerConnection(ServerCore core, SocketPeer peer)
       output.WriteByte((byte)WireStatus.Ok);
       output.WriteVarint((ulong)session.Id);
     }
-    catch (Exception e) when (e is ZoneTreeSqlException or WireFormatException)
+    // Every failure is the response, the host's user store failing included: an Internal error, not a request
+    // failed in the transport.
+    catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
     {
       output.Truncate(0);
       output.WriteByte((byte)WireStatus.Error);
