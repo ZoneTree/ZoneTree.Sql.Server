@@ -33,6 +33,95 @@ measured phase.
 | `bulk` | `BEGIN`, 1,000 `INSERT`s, `COMMIT` in one batch |
 | `scan` | Every row of the table, streamed |
 
+## 2026-12-12: the baseline
+
+The first quiet run: nothing else ran on the machine. Intel Core Ultra 7 265KF (20 cores), Ubuntu 26.10, .NET
+11.0.0, Native AOT, 100,000 rows, 5 s measured after 2 s; ZoneTree.Sql with the review and fuzzing fixes, and
+PureGate.Socket eb44062. `remote/embedded` is the server's ops/s over the embedded engine's; the echo row is the
+floor. The bulk and scan rows at 16 threads ran 4 threads, as the harness caps them.
+
+Loopback TCP:
+
+| Workload | Threads | Engine | ops/s | rows/s | p50 µs | p99 µs | p99.9 µs | client B/op | server B/op | remote/embedded |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| echo | 1 | floor | 60,787 | 60,787 | 13.3 | 139.3 | 278.5 | 666 | 746 |  |
+| point | 1 | embedded | 2,604,046 | 2,604,046 | 0.2 | 0.7 | 1.2 | 44 |  |  |
+| point | 1 | server | 28,577 | 28,577 | 17.4 | 393.2 | 589.8 | 690 | 825 | 0.01 |
+| range | 1 | embedded | 71,742 | 3,586,148 | 13.3 | 20.5 | 26.6 | 2251 |  |  |
+| range | 1 | server | 5,067 | 253,291 | 155.6 | 524.3 | 688.1 | 3039 | 4898 | 0.07 |
+| insert | 1 | embedded | 639,459 | 639,459 | 0.9 | 4.1 | 8.7 | 2517 |  |  |
+| insert | 1 | server | 23,232 | 23,232 | 19.5 | 426.0 | 589.8 | 634 | 2770 | 0.04 |
+| update | 1 | embedded | 384,506 | 384,506 | 2.0 | 4.4 | 7.2 | 2820 |  |  |
+| update | 1 | server | 18,157 | 18,157 | 22.5 | 360.4 | 458.8 | 634 | 3600 | 0.05 |
+| transfer | 1 | embedded | 298,233 | 596,466 | 2.6 | 5.6 | 10.2 | 3692 |  |  |
+| transfer | 1 | server | 23,508 | 47,017 | 24.6 | 294.9 | 458.8 | 930 | 4475 | 0.08 |
+| bulk | 1 | embedded | 1,929 | 1,929,041 | 426.0 | 655.4 | 26214.4 | 638310 |  |  |
+| bulk | 1 | server | 1,030 | 1,030,150 | 852.0 | 1310.7 | 31457.3 | 6974 | 928730 | 0.53 |
+| scan | 1 | embedded | 256 | 25,558,458 | 3801.1 | 4194.3 | 4718.6 | 83 |  |  |
+| scan | 1 | server | 54 | 5,419,904 | 17825.8 | 22020.1 | 22020.1 | 7244928 | 928675 | 0.21 |
+| echo | 16 | floor | 352,849 | 352,849 | 32.8 | 204.8 | 344.1 | 665 | 746 |  |
+| point | 16 | embedded | 19,572,603 | 19,572,603 | 0.5 | 1.2 | 1.8 | 44 |  |  |
+| point | 16 | server | 276,200 | 276,200 | 41.0 | 204.8 | 442.4 | 690 | 813 | 0.01 |
+| range | 16 | embedded | 704,145 | 35,198,694 | 19.5 | 30.7 | 38.9 | 2270 |  |  |
+| range | 16 | server | 132,461 | 6,621,380 | 98.3 | 376.8 | 589.8 | 3035 | 3001 | 0.19 |
+| insert | 16 | embedded | 459,811 | 459,811 | 4.1 | 786.4 | 1572.9 | 2598 |  |  |
+| insert | 16 | server | 187,733 | 187,733 | 59.4 | 327.7 | 557.1 | 634 | 3045 | 0.41 |
+| update | 16 | embedded | 349,190 | 349,190 | 5.9 | 852.0 | 1507.3 | 2928 |  |  |
+| update | 16 | server | 182,040 | 182,040 | 61.4 | 327.7 | 557.1 | 634 | 3700 | 0.52 |
+| transfer | 16 | embedded | 268,517 | 537,034 | 7.4 | 1245.2 | 3014.7 | 3782 |  |  |
+| transfer | 16 | server | 174,012 | 348,023 | 63.5 | 344.1 | 753.7 | 929 | 4446 | 0.65 |
+| bulk | 4 | embedded | 2,173 | 2,172,625 | 1507.3 | 2228.2 | 79691.8 | 695202 |  |  |
+| bulk | 4 | server | 2,121 | 2,120,516 | 1572.9 | 2359.3 | 67108.9 | 6949 | 748113 | 0.98 |
+| scan | 4 | embedded | 965 | 96,494,606 | 4063.2 | 4194.3 | 4980.7 | 84 |  |  |
+| scan | 4 | server | 196 | 19,599,728 | 19922.9 | 26214.4 | 29360.1 | 7244642 | 931624 | 0.20 |
+
+Unix socket:
+
+| Workload | Threads | Engine | ops/s | rows/s | p50 µs | p99 µs | p99.9 µs | client B/op | server B/op | remote/embedded |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| echo | 1 | floor | 82,240 | 82,240 | 11.3 | 20.5 | 127.0 | 666 | 746 |  |
+| point | 1 | embedded | 2,665,015 | 2,665,015 | 0.2 | 0.7 | 1.1 | 44 |  |  |
+| point | 1 | server | 61,748 | 61,748 | 14.8 | 22.5 | 213.0 | 690 | 825 | 0.02 |
+| range | 1 | embedded | 69,490 | 3,473,521 | 13.8 | 22.5 | 26.6 | 2250 |  |  |
+| range | 1 | server | 9,534 | 476,578 | 51.2 | 442.4 | 557.1 | 3039 | 3901 | 0.14 |
+| insert | 1 | embedded | 630,069 | 630,069 | 0.9 | 4.0 | 8.2 | 2514 |  |  |
+| insert | 1 | server | 42,768 | 42,768 | 17.4 | 204.8 | 442.4 | 634 | 2781 | 0.07 |
+| update | 1 | embedded | 386,104 | 386,104 | 2.0 | 4.4 | 7.7 | 2830 |  |  |
+| update | 1 | server | 37,620 | 37,620 | 18.4 | 229.4 | 475.1 | 634 | 3588 | 0.10 |
+| transfer | 1 | embedded | 303,527 | 607,055 | 2.6 | 5.4 | 9.2 | 3687 |  |  |
+| transfer | 1 | server | 37,428 | 74,855 | 20.5 | 213.0 | 426.0 | 930 | 4396 | 0.12 |
+| bulk | 1 | embedded | 1,913 | 1,912,864 | 426.0 | 622.6 | 29360.1 | 634880 |  |  |
+| bulk | 1 | server | 991 | 991,143 | 884.7 | 1310.7 | 35651.6 | 6950 | 933116 | 0.52 |
+| scan | 1 | embedded | 256 | 25,558,512 | 3801.1 | 4063.2 | 5505.0 | 83 |  |  |
+| scan | 1 | server | 41 | 4,139,861 | 24117.2 | 28311.6 | 29360.1 | 7230357 | 944761 | 0.16 |
+| echo | 16 | floor | 614,644 | 614,644 | 18.4 | 163.8 | 311.3 | 665 | 745 |  |
+| point | 16 | embedded | 19,022,553 | 19,022,553 | 0.5 | 1.2 | 1.8 | 44 |  |  |
+| point | 16 | server | 494,027 | 494,027 | 18.4 | 172.0 | 442.4 | 689 | 791 | 0.03 |
+| range | 16 | embedded | 701,271 | 35,054,975 | 19.5 | 31.7 | 36.9 | 2272 |  |  |
+| range | 16 | server | 155,488 | 7,772,416 | 86.0 | 344.1 | 589.8 | 3035 | 2992 | 0.22 |
+| insert | 16 | embedded | 448,609 | 448,609 | 4.0 | 884.7 | 1703.9 | 2668 |  |  |
+| insert | 16 | server | 211,039 | 211,039 | 41.0 | 393.2 | 852.0 | 633 | 3177 | 0.47 |
+| update | 16 | embedded | 363,043 | 363,043 | 6.1 | 983.0 | 1507.3 | 2923 |  |  |
+| update | 16 | server | 200,439 | 200,439 | 38.9 | 442.4 | 1048.6 | 634 | 3689 | 0.55 |
+| transfer | 16 | embedded | 291,581 | 583,162 | 7.4 | 950.3 | 3538.9 | 3808 |  |  |
+| transfer | 16 | server | 190,779 | 381,559 | 49.2 | 426.0 | 1179.6 | 930 | 4515 | 0.65 |
+| bulk | 4 | embedded | 2,142 | 2,141,849 | 1572.9 | 2228.2 | 83886.1 | 698776 |  |  |
+| bulk | 4 | server | 2,145 | 2,144,526 | 1572.9 | 2359.3 | 75497.5 | 6952 | 747852 | 1.00 |
+| scan | 4 | embedded | 952 | 95,173,418 | 4063.2 | 4718.6 | 5242.9 | 84 |  |  |
+| scan | 4 | server | 196 | 19,631,084 | 19922.9 | 26214.4 | 28311.6 | 7223246 | 932486 | 0.21 |
+
+- **Point query, Unix socket:** 61,748 ops/s at one thread, 75% of the floor's 82,240, p50 14.8 µs against 11.3 µs
+  and p99 22.5 µs against 20.5 µs: the server adds about 3.5 µs, and its tail is the floor's.
+- **Point query, TCP:** 28,577 ops/s, 47% of the floor's 60,787, while p50 is 17.4 µs against 13.3 µs: the mean is
+  35 µs, so a tail (p99 393 µs against the floor's 139 µs) costs the throughput. Over TCP each asynchronous
+  completion of .NET's socket costs a thread pool hop, where PureGate.Socket's Unix socket path completes in place;
+  the server's and the client's paths have more such hops than the echo. This is the first thing to profile.
+- **Range** (50 rows of about 30 bytes, one response): p50 51 µs over the Unix socket, of which the query is 14 µs
+  embedded, and 156 µs over TCP: the same cause as the point query's tail, on a larger response.
+- **Scan:** 0.21 (TCP) and 0.16 (Unix) of the embedded engine's rows per second, and 72 bytes allocated per row in the
+  client: encoding and decoding by value, which reading a chunk's columns at once (Z8) addresses.
+- **Writes** at 16 threads reach 0.41 to 0.65 of embedded, and bulk at 4 threads 0.98.
+
 ## 2026-12-11: the first run
 
 Indicative only: three agents were building and testing on the machine at the same time, which shows in the
@@ -65,4 +154,4 @@ own allocations, which it keeps by design).
 - **The write workloads** are faster through the server at 16 threads than at 1, while embedded they are flat:
   embedded commits contend on one process's commit path, and over the network that cost hides under the round trip.
 
-The next quiet run replaces these numbers as the baseline.
+The 2026-12-12 baseline above replaces these numbers.
