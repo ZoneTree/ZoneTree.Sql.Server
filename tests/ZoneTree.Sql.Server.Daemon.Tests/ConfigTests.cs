@@ -16,6 +16,9 @@ public sealed class ConfigTests
 
   string PathOf(string name) => Path.Combine(directory.FullName, name);
 
+  /// <summary>A path inside a JSON string: a Windows path's backslashes are escaped.</summary>
+  static string J(string path) => System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping.Encode(path);
+
   static Dictionary<string, List<string>> Flags(params string[] args)
   {
     Assert.That(Cli.TryParseFlags(args, DaemonConfig.Flags, out var flags, out var error), Is.True, error);
@@ -38,8 +41,8 @@ public sealed class ConfigTests
     var file = Write($$"""
         {
           // Comments and trailing commas are fine.
-          "dataRoot": "{{PathOf("data")}}",
-          "listen": ["127.0.0.1:9000", "unix:{{PathOf("a.sock")}}"],
+          "dataRoot": "{{J(PathOf("data"))}}",
+          "listen": ["127.0.0.1:9000", "unix:{{J(PathOf("a.sock"))}}"],
           "maxConnections": 10,
           "maxActiveSessionsPerConnection": 8,
           "maxQueryMemoryLimit": "64MiB",
@@ -134,7 +137,7 @@ public sealed class ConfigTests
       return;
     Assert.That(DaemonConfig.Load(Flags("--data", PathOf("data"), "--unix-peer-logins"), Environment()).UnixPeerLogins, Is.True);
     Assert.That(DaemonConfig.Load(Flags("--data", PathOf("data")), Environment(("ZTSQLD_UNIX_PEER_LOGINS", "true"))).UnixPeerLogins, Is.True);
-    var file = Write($$"""{ "dataRoot": "{{PathOf("data")}}", "unixPeerLogins": true }""");
+    var file = Write($$"""{ "dataRoot": "{{J(PathOf("data"))}}", "unixPeerLogins": true }""");
     Assert.That(DaemonConfig.Load(Flags("--config", file), Environment()).UnixPeerLogins, Is.True);
   }
 
@@ -142,7 +145,7 @@ public sealed class ConfigTests
   public void TheSlowStatementLogIsOffUnlessAThresholdIsGiven()
   {
     Assert.That(DaemonConfig.Load(Flags("--data", PathOf("data")), Environment()).SlowStatementThreshold, Is.EqualTo(TimeSpan.Zero));
-    var file = Write($$"""{ "dataRoot": "{{PathOf("data")}}", "slowStatementMs": 250 }""");
+    var file = Write($$"""{ "dataRoot": "{{J(PathOf("data"))}}", "slowStatementMs": 250 }""");
     Assert.That(DaemonConfig.Load(Flags("--config", file), Environment()).SlowStatementThreshold, Is.EqualTo(TimeSpan.FromMilliseconds(250)));
     var config = DaemonConfig.Load(Flags("--config", file), Environment(("ZTSQLD_SLOW_STATEMENT_MS", "1.5ms")));
     Assert.That(config.SlowStatementThreshold, Is.EqualTo(TimeSpan.FromMilliseconds(1.5)), "The environment overrides the file.");
@@ -182,7 +185,7 @@ public sealed class ConfigTests
     var ca = PathOf("clients.pem");
     File.WriteAllText(pfx, "");
     File.WriteAllText(ca, "");
-    var file = Write($$"""{ "dataRoot": "{{PathOf("data")}}", "tls": { "pfx": "{{pfx}}", "clientCertificates": "verify-ca" } }""");
+    var file = Write($$"""{ "dataRoot": "{{J(PathOf("data"))}}", "tls": { "pfx": "{{J(pfx)}}", "clientCertificates": "verify-ca" } }""");
     // The system's store is not trusted for clients: the authorities are required.
     var e = Assert.Throws<DaemonConfigException>(() => DaemonConfig.Load(Flags("--config", file), Environment()));
     Assert.That(e.Message, Does.Contain("give clientCa"));
