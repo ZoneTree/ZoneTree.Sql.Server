@@ -1,4 +1,5 @@
 using System.Text;
+using ZoneTree.Sql.Client;
 
 namespace ZoneTree.Sql.Server.Fuzz;
 
@@ -7,10 +8,16 @@ sealed record SqlText(string Sql, params string[] Keys);
 
 /// <summary>
 /// The SQL a fuzzing client sends: texts over the tables <see cref="FuzzServer"/> makes (t, big, dyn and s in main,
-/// tiny in the fz databases), each worker's own table w{n}, scripts, transactions, errors, nesting, and texts
-/// assembled from tokens or changed byte by byte.
+/// tiny in the fz databases), each worker's own table w{n}, scripts, transactions, errors, nesting, the
+/// administration statements and zt_ functions, and texts assembled from tokens or changed byte by byte.
 /// </summary>
-sealed class SqlCorpus(int worker, int maxNesting)
+/// <remarks>
+/// The administration statements name the databases and users <see cref="Requests"/> does: never main or control as
+/// a database to drop, never a user of the run's connections. SHUTDOWN goes only to a worker whose user is never an
+/// administrator (<paramref name="shutdown"/>), which the server refuses: the run drains at its end. An
+/// administrator's operations may make u0 to u3 administrators, so their workers never send it.
+/// </remarks>
+sealed class SqlCorpus(int worker, int maxNesting, bool shutdown)
 {
   static readonly SqlText[] Texts =
   [
@@ -96,6 +103,71 @@ sealed class SqlCorpus(int worker, int maxNesting)
     new("INSERT INTO s VALUES ("),
   ];
 
+  /// <summary>
+  /// The administration statements, whole and garbled, and the zt_ functions: {db}, {copy}, {name}, {user} and
+  /// {verifier} take a database, one to back up, a backup's name, a user and a verifier of the run's password.
+  /// </summary>
+  static readonly SqlText[] AdministrationTexts =
+  [
+    new("CREATE DATABASE IF NOT EXISTS {db}"),
+    new("CREATE DATABASE {db} SINGLE FILE"),
+    new("DROP DATABASE IF EXISTS {db}"),
+    new("DROP DATABASE {db}"),
+    new("BACKUP DATABASE {copy}"),
+    new("BACKUP DATABASE {copy} TO '{name}' AS SINGLE FILE"),
+    new("BACKUP DATABASE {copy} AS DIRECTORY"),
+    new("CREATE USER {user} PASSWORD '{verifier}'"),
+    new("CREATE USER {user} PASSWORD '{verifier}' ADMIN"),
+    new("CREATE USER {user} WITH CERTIFICATE"),
+    new("CREATE USER {user} PASSWORD 'fuzz-password'"),
+    new("ALTER USER {user} PASSWORD '{verifier}'"),
+    new("ALTER USER {user} PASSWORD 'SCRAM-SHA-256$4096:AAAA$AAAA:AAAA'"),
+    new("ALTER USER {user} WITH CERTIFICATE"),
+    new("ALTER USER {user} ADMIN"),
+    new("ALTER USER {user} NOADMIN"),
+    new("DROP USER IF EXISTS {user}"),
+    new("DROP USER {user}"),
+    new("GRANT READ ON DATABASE {db} TO {user}"),
+    new("GRANT WRITE ON DATABASE main TO {user}"),
+    new("GRANT OWNER ON ALL DATABASES TO {user}"),
+    new("REVOKE ON DATABASE {db} FROM {user}"),
+    new("REVOKE ON ALL DATABASES FROM {user}"),
+    new("KILL SESSION {n}"),
+    new("KILL SESSION 0"),
+    new("KILL SESSION 0xffffffffffffffff"),
+    new("SELECT * FROM zt_databases()"),
+    new("SELECT name, admin, login FROM zt_users() ORDER BY name"),
+    new("SELECT * FROM zt_grants() WHERE user = ?1", "?1"),
+    new("SELECT id, user, database, statement, statement_ms FROM zt_sessions() WHERE running OR in_transaction ORDER BY id DESC LIMIT 20"),
+    new("SELECT d.name, count(s.id) FROM zt_databases() d LEFT JOIN zt_sessions() s ON s.database = d.name GROUP BY d.name"),
+    new("SELECT * FROM t WHERE id IN (SELECT id FROM zt_sessions())"),
+    new("BEGIN; CREATE DATABASE fz3; COMMIT"),
+    new("CREATE DATABASE"),
+    new("CREATE USER u0 PASSWORD"),
+    new("ALTER USER u0"),
+    new("GRANT ADMIN ON DATABASE main TO u0"),
+    new("GRANT READ ON main TO u0"),
+    new("REVOKE READ ON DATABASE main FROM u0"),
+    new("KILL SESSION 'x'"),
+    new("BACKUP DATABASE main TO nightly"),
+    new("SELECT * FROM zt_sessions(1)"),
+  ];
+
+  /// <summary>SHUTDOWN, whole and garbled, for a worker whose user is never an administrator.</summary>
+  static readonly SqlText[] ShutdownTexts =
+  [
+    new("SHUTDOWN"),
+    new("SHUTDOWN WITH TIMEOUT 0"),
+    new("SHUTDOWN WITH TIMEOUT 0.5"),
+    new("SHUTDOWN WITH TIMEOUT"),
+    new("SHUTDOWN WITH TIMEOUT -1"),
+    new("SHUTDOWN WITH TIMEOUT 1e999"),
+    new("SHUTDOWN NOW"),
+  ];
+
+  /// <summary>A verifier of the run's password: a user it sets logs in as before.</summary>
+  static readonly string Verifier = ZoneTreeSqlClientAdmin.CreatePasswordVerifier(FuzzServer.Password);
+
   static readonly string[] Tokens =
   [
     "SELECT", "FROM", "WHERE", "(", ")", ",", "*", "1", "'a'", "?", "?1", "?2", ":x", "@y", "$z", "t", "s", "big", "dyn", "id",
@@ -105,20 +177,35 @@ sealed class SqlCorpus(int worker, int maxNesting)
     "INSERT", "INTO", "DELETE", "UPDATE", "SET", "COLLATE", "NOCASE", "ESCAPE", "BETWEEN", "EXISTS", "ALL", "DISTINCT", "OVER",
     "PARTITION BY", "ROWS", "FILTER", "count(", "sum(", "abs(", "length(", "json_extract(", "BEGIN", "COMMIT", "ROLLBACK",
     "SAVEPOINT", "RELEASE", "PRAGMA", "EXPLAIN", "CREATE", "TABLE", "INDEX", "DROP", "IF", "TEMP", "PRIMARY KEY", "0.5", "''",
-    "'é€'", "x'", "?999", "\u0000", "\t", "\n",
+    "'é€'", "x'", "?999", "\u0000", "\t", "\n", "DATABASE", "DATABASES", "USER", "GRANT", "REVOKE", "KILL", "SESSION", "BACKUP",
+    "PASSWORD", "CERTIFICATE", "ADMIN", "NOADMIN", "READ", "WRITE", "OWNER", "TIMEOUT", "zt_sessions()", "zt_users()",
+    "zt_databases()", "zt_grants()",
   ];
 
   readonly int worker = worker;
   readonly int maxNesting = maxNesting;
+  readonly string[] tokens = shutdown ? [.. Tokens, "SHUTDOWN"] : Tokens;
 
-  /// <summary>One of the texts, with the worker's table and a column name filled in.</summary>
+  /// <summary>
+  /// One of the texts, with the worker's table, a column name, and an administration statement's database, user
+  /// and backup filled in.
+  /// </summary>
   public SqlText Pick(Rng rng)
   {
-    var text = rng.Pick(Texts);
+    // An eighth of the texts administer, and a sixty-fourth shut down where the worker sends that.
+    var which = rng.Next(64);
+    var text = rng.Pick(which == 0 && shutdown ? ShutdownTexts : which < 8 ? AdministrationTexts : Texts);
     if (!text.Sql.Contains('{'))
       return text;
-    return text with { Sql = text.Sql.Replace("{w}", worker.ToString()).Replace("{n}", rng.Next(40).ToString()) };
+    var sql = new StringBuilder(text.Sql).Replace("{w}", worker.ToString()).Replace("{n}", rng.Next(40).ToString())
+        .Replace("{db}", Quoted(rng.Pick(Requests.Databases))).Replace("{copy}", Quoted(rng.Pick(Requests.Copies)))
+        .Replace("{name}", rng.Pick(Requests.Databases).Replace("'", "''")).Replace("{user}", Quoted(rng.Pick(Requests.Users)))
+        .Replace("{verifier}", Verifier);
+    return text with { Sql = sql.ToString() };
   }
+
+  /// <summary>A name as a quoted identifier, whatever it holds.</summary>
+  static string Quoted(string name) => "\"" + name.Replace("\"", "\"\"") + "\"";
 
   /// <summary>A text that probes the parser: nesting, tokens in any order, or a known text changed.</summary>
   public SqlText Odd(Rng rng)
@@ -144,7 +231,7 @@ sealed class SqlCorpus(int worker, int maxNesting)
           var sb = new StringBuilder();
           var count = 1 + rng.Size(40);
           for (var i = 0; i < count; ++i)
-            sb.Append(rng.Pick(Tokens)).Append(rng.OneIn(8) ? "" : " ");
+            sb.Append(rng.Pick(tokens)).Append(rng.OneIn(8) ? "" : " ");
           return new SqlText(sb.ToString(), rng.Chance(50) ? ["?1"] : []);
         }
       default:
@@ -207,7 +294,7 @@ sealed class SqlCorpus(int worker, int maxNesting)
             sb.Remove(at, Math.Min(sb.Length - at, 1 + rng.Size(8)));
           break;
         case 1:
-          sb.Insert(at, rng.Pick(Tokens));
+          sb.Insert(at, rng.Pick(tokens));
           break;
         case 2:
           if (sb.Length > 0)

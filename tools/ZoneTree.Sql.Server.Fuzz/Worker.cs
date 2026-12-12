@@ -127,8 +127,9 @@ sealed class Worker
     this.fuzz = fuzz;
     this.socket = socket;
     rng = new Rng(Rng.Derive(run.Options.Seed, index));
-    client = new FuzzClient(rng, new SqlCorpus(index, run.Options.MaxNesting));
     user = FuzzServer.WorkerUsers[index % FuzzServer.WorkerUsers.Length];
+    // SHUTDOWN only from a user that is never an administrator, so the server refuses it.
+    client = new FuzzClient(rng, new SqlCorpus(index, run.Options.MaxNesting, shutdown: user is "writer" or "reader" or "owner"));
     if (run.Options.Trace)
       trace = new StreamWriter(Path.Combine(run.Directory, $"trace-{run.Options.Seed}-{(socket ? "socket" : "handler")}-w{index}.txt"));
     if (run.Options.Replay != null)

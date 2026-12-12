@@ -176,7 +176,7 @@ static class Requests
   /// </summary>
   public static readonly string[] Databases = ["fz0", "fz1", "fz2", "fz3", "FZ1", "nope", "", ".bad", "a/b", new string('d', 129)];
 
-  static readonly string[] Copies = [.. Databases, "main"];
+  public static readonly string[] Copies = [.. Databases, "main"];
 
   /// <summary>
   /// The users the administrators set and remove: u0 to u3, as which some fuzzing connections log in, and names that
