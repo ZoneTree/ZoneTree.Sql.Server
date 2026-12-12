@@ -376,6 +376,7 @@ opens, so changes apply at the next start. Each `storage` setting also has an en
 | `ingestLargeTransactions` | `true` | Large inserts merge straight into disk segments at commit |
 | `outOfRowThreshold` | `4096` | The longest TEXT or BLOB value, in bytes, kept inside its row |
 | `parallelScanThreshold` | `100000` | Records a scan must span before it runs in parallel |
+| `planBufferLimit` | `16MiB` | The most memory a statement's plan keeps in its batches between executions. A larger plan, such as a join of dozens of tables, is released after it runs and planned again next time. `0` keeps every plan. |
 
 New records collect in memory, logged to the write-ahead log, until 1 million of them (`mutableSegmentMaxItemCount`)
 or a checkpoint moves them to disk. Besides the periodic checkpoint, `PRAGMA wal_checkpoint` starts one at once and
