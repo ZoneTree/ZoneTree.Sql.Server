@@ -22,15 +22,17 @@ As of 2026-12-11.
   databases, `_system`, administration, configuration, systemd, Docker, native AOT, a drain that stops accepting
   connections (PureGate.Socket's `StopAcceptingAsync`), online backups (Z6); metrics, sessions with client
   addresses (`SocketPeer.RemoteEndPoint`), kill, and the slow-statement log. Protocol fuzzing ran 200 million frames
-  at the handler and 5 million over sockets: the server bugs it found are fixed; the ZoneTree.Sql bugs it found
-  (deep nesting overflows the stack, a re-plan between steps, the parse cache's size, and smaller ones) are being
-  fixed in ZoneTree.Sql.
+  at the handler and 5 million over sockets: the server bugs it found are fixed, and so are the ZoneTree.Sql bugs
+  (deep nesting overflowed the stack, a statement re-planned between steps, the parse cache was bounded by count
+  alone, a query read in a transaction COMMIT had ended, and smaller ones); 52 million frames since fail nothing.
 - **Correctness campaigns:** connections cut and sessions killed during transfers (7.3 million acknowledged in two
   minutes), and ztsqld killed with SIGKILL in the middle of commits, twelve rounds: no commit lost, none applied
   twice or in part. A test of cancellation under load led to a PureGate.Socket fix: a Cancel frame for a request
   still queued for a handler was lost.
-- **Left for 1.0:** Z8, measured first; soak runs; a quiet benchmark baseline (.NET 11, Native AOT, Release) and
-  the optimization it leads to; the protocol frozen; the releases in dependency order.
+- **Performance:** the first quiet baseline is in perf.md. Pinned to the performance cores, a point query over
+  TCP runs at 87% of the floor with inline socket completions; range queries keep a tail that needs a profiler.
+- **Left for 1.0:** profiling (range's tail, scan's encoding) and the optimization it leads to; Z8, measured first;
+  soak runs; the protocol frozen; the releases in dependency order.
 
 ## Why a server
 
