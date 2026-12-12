@@ -100,5 +100,11 @@ public sealed class MetricsTests : ServerTestBase
     Assert.That(report.Client, Does.StartWith("127.0.0.1:"));
     Assert.That(report.Duration, Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(50)));
     Assert.That(report.Error, Is.Null);
+
+    // A statement run without its rows (ExecuteAsync, ADO.NET's ExecuteNonQuery) is reported with its text too.
+    await Session.ExecuteAsync("CREATE TABLE IF NOT EXISTS slow_rows (x INTEGER)");
+    await Session.ExecuteAsync(
+        "INSERT INTO slow_rows WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 200000) SELECT x FROM c");
+    Assert.That(slow.Select(r => r.Sql), Has.Some.Contains("INSERT INTO slow_rows"));
   }
 }

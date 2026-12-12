@@ -431,6 +431,8 @@ sealed class ServerSession
     var statement = entry.Statements[index];
     var flagsAt = response.Reserve(1);
     var flags = index == entry.Statements.Count - 1 ? ResultFlags.LastOfItem : ResultFlags.None;
+    // The session list and the slow-statement log show it as they show a statement that sends rows.
+    runningSql = entry.Sql;
     try
     {
       statement.Reset();
