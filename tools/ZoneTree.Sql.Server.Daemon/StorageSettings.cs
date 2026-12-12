@@ -58,6 +58,8 @@ sealed class StorageSettings
       options.Synchronous = ParseSynchronous(model.Synchronous).Value;
     if (model.AutoSyncIntervalMs is { } autoSync)
       options.AutoSyncInterval = TimeSpan.FromMilliseconds(autoSync);
+    if (model.CheckpointIntervalSeconds is { } checkpoint)
+      options.CheckpointInterval = TimeSpan.FromSeconds(checkpoint);
     if (model.WriteConcurrency != null)
       options.WriteConcurrency = ParseWriteConcurrency(model.WriteConcurrency).Value;
     if (model.BusyTimeoutMs is { } busy)
@@ -104,6 +106,9 @@ sealed class StorageSettings
       container.PunchThreshold = punch;
   }
 
+  /// <summary>The longest checkpoint interval ZoneTree.Sql takes: int.MaxValue milliseconds.</summary>
+  const double MaxCheckpointSeconds = int.MaxValue / 1000.0;
+
   const long MiB = 1L << 20;
   const long BlockSize = 4096;
 
@@ -114,6 +119,9 @@ sealed class StorageSettings
     if (model.Synchronous != null && ParseSynchronous(model.Synchronous) == null)
       errors.Add($"{path}.synchronous: '{model.Synchronous}' is off, normal or full.");
     Milliseconds(model.AutoSyncIntervalMs, $"{path}.autoSyncIntervalMs", "0 syncs only as synchronous says", errors);
+    if (model.CheckpointIntervalSeconds is { } checkpoint && !(checkpoint >= 0 && checkpoint <= MaxCheckpointSeconds))
+      errors.Add($"{path}.checkpointIntervalSeconds: {checkpoint.ToString(CultureInfo.InvariantCulture)} is not a number of seconds from 0 to " +
+          $"{MaxCheckpointSeconds.ToString(CultureInfo.InvariantCulture)}; 0 turns periodic checkpoints off.");
     if (model.WriteConcurrency != null && ParseWriteConcurrency(model.WriteConcurrency) == null)
       errors.Add($"{path}.writeConcurrency: '{model.WriteConcurrency}' is optimistic or serialized.");
     Milliseconds(model.BusyTimeoutMs, $"{path}.busyTimeoutMs", "0 waits for no writer", errors);
@@ -184,6 +192,9 @@ sealed class StorageModel
 
   /// <summary>Periodic WAL syncs, bounding what a power loss takes under normal; 0, the default, makes none.</summary>
   public double? AutoSyncIntervalMs { get; set; }
+
+  /// <summary>How often the records in memory move to disk, in seconds; 3600 by default, 0 for never.</summary>
+  public double? CheckpointIntervalSeconds { get; set; }
 
   /// <summary>"optimistic" (the default): writers run in parallel; "serialized": one writer at a time.</summary>
   public string WriteConcurrency { get; set; }

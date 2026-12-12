@@ -93,6 +93,7 @@ sealed class DaemonConfig
     // ztsqld.json's storage: every database's, under databases.<name> for one, which only the file gives.
     new("storage-synchronous", "ZTSQLD_STORAGE_SYNCHRONOUS", static (c, v) => StorageOf(c).Synchronous = v),
     new("storage-auto-sync-interval-ms", "ZTSQLD_STORAGE_AUTO_SYNC_INTERVAL_MS", static (c, v) => StorageOf(c).AutoSyncIntervalMs = Milliseconds(v)),
+    new("storage-checkpoint-interval-seconds", "ZTSQLD_STORAGE_CHECKPOINT_INTERVAL_SECONDS", static (c, v) => StorageOf(c).CheckpointIntervalSeconds = Seconds(v)),
     new("storage-write-concurrency", "ZTSQLD_STORAGE_WRITE_CONCURRENCY", static (c, v) => StorageOf(c).WriteConcurrency = v),
     new("storage-busy-timeout-ms", "ZTSQLD_STORAGE_BUSY_TIMEOUT_MS", static (c, v) => StorageOf(c).BusyTimeoutMs = Milliseconds(v)),
     new("storage-mutable-segment-max-item-count", "ZTSQLD_STORAGE_MUTABLE_SEGMENT_MAX_ITEM_COUNT", static (c, v) => StorageOf(c).MutableSegmentMaxItemCount = Integer(v)),

@@ -115,6 +115,9 @@ public sealed class SecurityTests
     Assert.That(setting.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Auth));
     // Reading the setting is fine.
     Assert.That(await session.ExecuteScalarAsync("PRAGMA write_concurrency"), Is.EqualTo("optimistic"));
+    // A checkpoint is the whole database's: an owner's.
+    var checkpoint = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await session.ExecuteAsync("PRAGMA wal_checkpoint"));
+    Assert.That(checkpoint.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Auth));
   }
 
   [Test]
@@ -124,6 +127,7 @@ public sealed class SecurityTests
     await using var session = await client.OpenSessionAsync("other");
     await session.ExecuteAsync("PRAGMA write_concurrency = serialized");
     await session.ExecuteAsync("PRAGMA write_concurrency = optimistic");
+    Assert.That(await session.ExecuteScalarAsync("PRAGMA wal_checkpoint(FULL)"), Is.EqualTo(0L), "busy 0: the checkpoint ran.");
     var file = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await session.ExecuteAsync("VACUUM INTO 'copy.ztdb'"));
     Assert.That(file.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Auth));
   }

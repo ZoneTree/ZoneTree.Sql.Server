@@ -53,13 +53,13 @@ public sealed class ConfigTests
             "singleFile": { "journalSize": "4MiB", "wholeSyncThreshold": -1 }
           },
           "databases": {
-            "Billing": { "synchronous": "normal", "singleFile": { "punchThreshold": "1MiB" } }
+            "Billing": { "synchronous": "normal", "checkpointIntervalSeconds": 600, "singleFile": { "punchThreshold": "1MiB" } }
           }
         }
         """);
     var config = DaemonConfig.Load(Flags("--config", file, "--storage-key-cache-size", "4096"),
         Environment(("ZTSQLD_STORAGE_SPARSE_ARRAY_STEP_SIZE", "32"), ("ZTSQLD_STORAGE_KEY_CACHE_SIZE", "2048"),
-            ("ZTSQLD_STORAGE_SINGLE_FILE_MAXIMUM_PREALLOCATION", "0")));
+            ("ZTSQLD_STORAGE_SINGLE_FILE_MAXIMUM_PREALLOCATION", "0"), ("ZTSQLD_STORAGE_CHECKPOINT_INTERVAL_SECONDS", "1800")));
     var shop = new ZoneTreeSqlOptions();
     config.Storage.Apply("shop", shop);
     Assert.That((shop.Synchronous, shop.WriteConcurrency, shop.BusyTimeout, shop.MutableSegmentMaxItemCount),
@@ -67,6 +67,7 @@ public sealed class ConfigTests
     Assert.That((shop.CompressionBlockSize, shop.RowCacheSize, shop.ScanCacheBudget, shop.OutOfRowThreshold),
         Is.EqualTo((8 << 20, 0, 1L << 30, 16 << 10)));
     Assert.That((shop.SparseArrayStepSize, shop.KeyCacheSize), Is.EqualTo((32, 4096)), "The environment, and a flag over it.");
+    Assert.That(shop.CheckpointInterval, Is.EqualTo(TimeSpan.FromMinutes(30)));
     var container = shop.SingleFileOptions;
     Assert.That((container.JournalSize, container.WholeSyncThreshold, container.MaximumPreallocation, container.PunchThreshold),
         Is.EqualTo((4L << 20, -1L, 0L, 0L)));
@@ -78,12 +79,14 @@ public sealed class ConfigTests
     var billing = new ZoneTreeSqlOptions();
     config.Storage.Apply("billing", billing);
     Assert.That(billing.Synchronous, Is.EqualTo(SynchronousMode.Normal), "Its own, by its name without regard to case.");
+    Assert.That(billing.CheckpointInterval, Is.EqualTo(TimeSpan.FromMinutes(10)));
     Assert.That(billing.WriteConcurrency, Is.EqualTo(WriteConcurrency.Serialized), "storage's, where it gives none.");
     Assert.That((billing.SingleFileOptions.JournalSize, billing.SingleFileOptions.PunchThreshold), Is.EqualTo((4L << 20, 1L << 20)));
 
     var none = new ZoneTreeSqlOptions();
     DaemonConfig.Load(Flags("--data", PathOf("data")), Environment()).Storage.Apply("shop", none);
     Assert.That((none.Synchronous, none.RowCacheSize, none.SingleFileOptions), Is.EqualTo((defaults.Synchronous, defaults.RowCacheSize, (ZoneTree.AbstractFileStream.SingleFile.SingleFileOptions)null)));
+    Assert.That(none.CheckpointInterval, Is.EqualTo(TimeSpan.FromMinutes(60)), "ZoneTree.Sql's default: an hour.");
   }
 
   [Test]
@@ -96,6 +99,7 @@ public sealed class ConfigTests
             "synchronous": "sometimes",
             "writeConcurrency": "parallel",
             "busyTimeoutMs": -1,
+            "checkpointIntervalSeconds": -1,
             "compressionBlockSize": "512KiB",
             "keyCacheSize": 0,
             "outOfRowThreshold": "4GiB",
@@ -107,7 +111,8 @@ public sealed class ConfigTests
     var e = Assert.Throws<DaemonConfigException>(() => DaemonConfig.Load(Flags("--config", file), Environment()));
     Assert.That(e.Errors.Select(error => error[..error.IndexOf(':')]), Is.EquivalentTo(new[]
     {
-      "storage.synchronous", "storage.writeConcurrency", "storage.busyTimeoutMs", "storage.compressionBlockSize", "storage.keyCacheSize",
+      "storage.synchronous", "storage.writeConcurrency", "storage.busyTimeoutMs", "storage.checkpointIntervalSeconds",
+      "storage.compressionBlockSize", "storage.keyCacheSize",
       "storage.outOfRowThreshold", "storage.singleFile.maximumExtentSize", "storage.singleFile.journalSize",
       "storage.singleFile.maximumPreallocation", "databases.shop.rowCacheSize", "databases.shop.parallelScanThreshold",
     }));

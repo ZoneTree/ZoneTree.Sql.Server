@@ -347,6 +347,7 @@ opens, so changes apply at the next start. Each `storage` setting also has an en
 | --- | --- | --- |
 | `synchronous` | `normal` | How commits wait for the disk. `off`: a crash may lose the latest commits. `normal`: commits survive a process crash. `full`: commits survive a power loss. |
 | `autoSyncIntervalMs` | `0` | Periodic syncs of the write-ahead log, bounding what a power loss can take under `normal`; `0` for none |
+| `checkpointIntervalSeconds` | `3600` | How often the records held in memory move to disk, so a database that writes little neither keeps them in memory nor makes a restart replay a long log; `0` turns it off |
 | `writeConcurrency` | `optimistic` | `optimistic`: writers run in parallel and a conflict is a retryable error. `serialized`: one writer at a time. |
 | `busyTimeoutMs` | `5000` | How long a writer waits for another |
 | `mutableSegmentMaxItemCount` | `1000000` | Records held in the in-memory segment before it moves toward disk |
@@ -359,6 +360,10 @@ opens, so changes apply at the next start. Each `storage` setting also has an en
 | `ingestLargeTransactions` | `true` | Large inserts merge straight into disk segments at commit |
 | `outOfRowThreshold` | `4096` | The longest TEXT or BLOB value, in bytes, kept inside its row |
 | `parallelScanThreshold` | `100000` | Records a scan must span before it runs in parallel |
+
+New records collect in memory, logged to the write-ahead log, until 1 million of them (`mutableSegmentMaxItemCount`)
+or a checkpoint moves them to disk. Besides the periodic checkpoint, `PRAGMA wal_checkpoint` starts one at once and
+`PRAGMA wal_checkpoint(FULL)` waits for it; on a server with users, it needs the Owner role.
 
 A database in one file also takes `singleFile` settings for its container, such as
 `"singleFile": { "journalSize": "4MiB" }` (`ZTSQLD_STORAGE_SINGLE_FILE_JOURNAL_SIZE`):
