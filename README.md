@@ -152,6 +152,19 @@ certificate-only user, in a directory only the daemon's user may open (0700).
 Samples of a systemd unit and socket and a Dockerfile are in
 [tools/ZoneTree.Sql.Server.Daemon/deploy](tools/ZoneTree.Sql.Server.Daemon/deploy).
 
+### Tuning a host for latency
+
+- **Deep idle states.** A core in a deep C-state takes hundreds of microseconds to a millisecond to wake, and a
+  request that wakes a thread on one waits for it: on the CPU of docs/perf.md, a range query's p99 went from about
+  100 µs to 500 µs with six of eight cores idle. A latency-sensitive host caps them, as for any database: a
+  `latency-performance` tuned profile, `cpupower idle-set -d <state>`, or a PM QoS request through
+  `/dev/cpu_dma_latency`.
+- **Inline socket completions.** .NET completes a TCP socket's reads and writes on the thread pool;
+  `DOTNET_SYSTEM_NET_SOCKETS_INLINE_COMPLETIONS=1` completes them on the socket engine's threads, one hop less per
+  message: a point query over TCP ran about 15% faster, with p99 from about 40 µs to 17 µs. The socket engine's
+  threads are few, and with TLS they would decrypt too, so measure under your own load before setting it. Unix
+  sockets need neither: PureGate.Socket completes them in place.
+
 ## Administration
 
 An administrator manages a running server through the client:
