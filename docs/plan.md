@@ -35,7 +35,11 @@ As of 2026-12-12.
   TCP runs at 87% of the floor with inline socket completions; range queries keep a tail that needs a profiler.
   With Z8, a scan's server time is the engine's scan and the stream's pacing, not the encoding.
 - **Left for 1.0:** profiling (range's tail) and the optimization it leads to; soak runs; the protocol frozen; the
-  releases in dependency order.
+  release.
+- **Releases:** ZoneTree.Sql and ZoneTree.Sql.Server stay two products in two repositories, released together at one
+  version by ZoneTree.Sql's publish workflow: ZoneTree.Sql, ztsql, ZoneTree.Sql.Server and ZoneTree.Sql.Client. It
+  checks out this repository next to its own and refuses to run while their versions differ. The first is 1.0.1,
+  since ZoneTree.Sql 1.0.0 is out.
 
 ## Why a server
 
@@ -331,13 +335,14 @@ while (await query.StepAsync())
 
 ztsql takes a server address where it takes a path today, and runs the same shell against it. The admin
 operations become dot commands (`.databases`, `.users`, `.sessions`, `.kill`, `.backup`). ztsql references
-`ZoneTree.Sql.Client`, so ZoneTree.Sql's next ztsql release follows the client's first release.
+`ZoneTree.Sql.Client`; the client and ztsql are released together, from ZoneTree.Sql's publish workflow.
 
 ## Work in the other repositories
 
 Features the server needs and the libraries lack, and additions that make the server's paths faster. Each lands in
 its own repository with its own tests. The server builds against the repositories cloned next to it, from source,
-so it uses a change as soon as it lands, never waiting for a release; the releases follow before the server's.
+so it uses a change as soon as it lands, never waiting for a release. PureGate.Socket's release goes before the
+server's; ZoneTree.Sql's goes with it.
 None reworks a library's internals. No ZoneTree change is needed so far.
 
 ### ZoneTree.Sql
@@ -431,7 +436,7 @@ runs on .NET 11, compiled with Native AOT in Release.
 | Allocations creep back into our own paths | Allocation tests in CI on both sides |
 | An expensive query slows the others | Statement timeouts, memory limits and parallelism caps per session (Z7) |
 | The protocol needs to change after release | Versions and feature bits from the first release; tests of each server against the previous client |
-| Changes span several repositories | Each lands with its tests in its own repository, and the server builds against it from source at once; releases go in dependency order: ZoneTree.Sql and PureGate.Socket, then the server and the client, then ztsql |
+| Changes span several repositories | Each lands with its tests in its own repository, and the server builds against it from source at once; PureGate.Socket releases first; ZoneTree.Sql, ztsql, the server and the client release together, from one workflow at one version |
 
 ## Later
 

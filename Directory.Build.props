@@ -15,7 +15,9 @@
     <PackageProjectUrl>https://zonetree.dev</PackageProjectUrl>
     <RepositoryUrl>https://github.com/ZoneTree/ZoneTree.Sql.Server</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
-    <Version>1.0.0</Version>
+    <!-- One version with ZoneTree.Sql's: ZoneTree.Sql's publish workflow releases both repositories' packages
+         together, and refuses to run while the two differ. -->
+    <Version>1.0.1</Version>
     <!-- Packages carry their symbols (.snupkg) and source links to the repository. -->
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <EmbedUntrackedSources>true</EmbedUntrackedSources>

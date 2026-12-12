@@ -8,6 +8,7 @@
     <Description>The client of ZoneTree.Sql.Server: a native API shaped like ZoneTree.Sql's, and an ADO.NET provider, over PureGate.Socket.</Description>
     <PackageTags>sql, database, client, ado.net, zonetree, sqlite, puregate</PackageTags>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
     <UsesZoneTreeSql>true</UsesZoneTreeSql>
     <UsesPureGateSocket>true</UsesPureGateSocket>
   </PropertyGroup>
@@ -15,6 +16,10 @@
   <!-- The wire format, shared with the server as source. -->
   <ItemGroup>
     <Compile Include="../Protocol/**/*.cs" Link="Protocol/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" Visible="false" />
   </ItemGroup>
 
   <ItemGroup>
