@@ -263,7 +263,8 @@ SELECT id, user, statement, statement_ms FROM zt_sessions() WHERE running ORDER 
 - **Outside transactions.** Nothing can roll these statements back, so they fail inside an explicit transaction or
   an atomic batch.
 - **Nothing waits for itself.** A session cannot drop its own database, kill itself, or drop the user it is logged
-  in as. `SHUTDOWN` drains every other session, replies, then ends its own.
+  in as. `SHUTDOWN` drains every other session, replies, then ends its own; ztsqld exits after a drain, and can
+  close the connection before the reply arrives.
 - `zt_sessions()` has `id`, `user`, `database`, `application`, `client`, `age_ms`, `transaction_ms`, `statement`,
   `statement_ms`, `cursors`, `in_transaction`, `read_only` and `running`. Like the other `zt_` functions, its rows
   filter, sort and join like any table's.

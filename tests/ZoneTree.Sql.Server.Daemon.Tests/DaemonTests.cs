@@ -169,8 +169,9 @@ public sealed partial class DaemonTests
       using (var check = copy.OpenSession())
         Assert.That(check.ExecuteScalar("SELECT count(*) FROM products"), Is.EqualTo(1L));
 
-      // An administrator's drain stops the daemon, which answers first.
-      Assert.That(await admin.Admin.DrainAsync(TimeSpan.FromSeconds(5)), Is.Not.Null);
+      // An administrator's drain stops the daemon. The server is drained once it has its answer, but ztsqld can
+      // close the connection before PureGate.Socket writes it: then DrainAsync returns null, as it says.
+      await admin.Admin.DrainAsync(TimeSpan.FromSeconds(5));
       Assert.That(await run.WaitAsync(TimeSpan.FromSeconds(30)), Is.Zero);
     }
   }
@@ -237,8 +238,14 @@ public sealed partial class DaemonTests
       await session.ExecuteAsync("REVOKE ON DATABASE shop FROM ada");
       await session.ExecuteAsync("DROP USER ada");
 
-      // SHUTDOWN stops the daemon, which may close the connection before its row arrives.
-      Assert.That(await session.ExecuteScalarAsync("SHUTDOWN WITH TIMEOUT 5"), Is.Zero);
+      // SHUTDOWN stops the daemon, which may close the connection before its row arrives, as for admin.drain's answer.
+      try
+      {
+        Assert.That(await session.ExecuteScalarAsync("SHUTDOWN WITH TIMEOUT 5"), Is.Zero);
+      }
+      catch (ZoneTreeSqlException e) when (e.Code == ZoneTreeSqlErrorCode.Connection)
+      {
+      }
       Assert.That(await run.WaitAsync(TimeSpan.FromSeconds(30)), Is.Zero);
     }
 
