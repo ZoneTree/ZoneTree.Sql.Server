@@ -183,6 +183,57 @@ public sealed class LargeValueTests : AdoNetTestBase
     await session.CloseAsync();
   }
 
+  /// <summary>Runs an execute request of items that define and run statement texts; asserts it succeeded.</summary>
+  static async Task Execute(ServerSession session, params (int Number, string Sql)[] items)
+  {
+    var request = new WireBuffer();
+    request.WriteVarint(0UL); // flags
+    request.WriteVarint(0UL); // timeout
+    request.WriteVarint(0UL); // first batch budget
+    request.WriteVarint((ulong)items.Length);
+    foreach (var (number, sql) in items)
+    {
+      request.WriteVarint(((ulong)number << 3) | (ulong)(ItemFlags.HasText | ItemFlags.HasKeys));
+      request.WriteString(sql);
+      request.WriteVarint(0UL); // parameters
+    }
+    await session.ExecuteCoreAsync(request.WrittenMemory, 0, default);
+    Assert.That(session.Response.Array[0], Is.EqualTo((byte)WireStatus.Ok));
+  }
+
+  [Test]
+  public async Task ACursorOfAReadOnlyTransactionReadsOnAfterItEnds()
+  {
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
+    using (var setup = database.OpenSession())
+    {
+      setup.Execute("CREATE TABLE t (id INTEGER PRIMARY KEY, b BLOB)");
+      setup.Execute("INSERT INTO t VALUES (1, ?1), (2, ?2)", Bytes(100_000, 1), Bytes(100_000, 2));
+    }
+    var options = new ZoneTreeSqlServerOptions { LargeValueBytes = Limit };
+    options.Databases["main"] = database;
+    var sql = database.OpenSession();
+    sql.ReadOnly = true;
+    var session = new ServerSession(1, new ServerConnection(new ServerCore(options), null), sql, readOnly: true);
+
+    // A read-only session's transaction: its query holds the first row, then the transaction commits.
+    await Execute(session, (1, "BEGIN"), (2, "SELECT b FROM t"));
+    await Execute(session, (3, "COMMIT"));
+
+    // The cursor reads on in the transaction's snapshot: the row's value, then the next row and its value.
+    var first = Messages(await Drain(session.OpenValueStream(2, 0, 0, 0), 64 * 1024));
+    Assert.That(first.Select(m => m.Kind).Distinct(), Is.EqualTo(new[] { StreamMessage.Bytes }));
+    Assert.That(first.SelectMany(m => m.Body).ToArray(), Is.EqualTo(Bytes(100_000, 1)));
+    var cursor = Messages(await Drain(session.OpenCursorStream(2, 0), 64 * 1024));
+    Assert.That(cursor.Select(m => m.Kind), Is.EqualTo(new[] { StreamMessage.Batch }));
+    var second = Messages(await Drain(session.OpenValueStream(2, 0, 0, 0), 64 * 1024));
+    Assert.That(second.Select(m => m.Kind).Distinct(), Is.EqualTo(new[] { StreamMessage.Bytes }));
+    Assert.That(second.SelectMany(m => m.Body).ToArray(), Is.EqualTo(Bytes(100_000, 2)));
+    var end = Messages(await Drain(session.OpenCursorStream(2, 0), 64 * 1024));
+    Assert.That(end.Select(m => m.Kind), Is.EqualTo(new[] { StreamMessage.End }));
+    await session.CloseAsync();
+  }
+
   [Test]
   public async Task ValuesJustUnderAndOverTheLimitRoundTrip()
   {
