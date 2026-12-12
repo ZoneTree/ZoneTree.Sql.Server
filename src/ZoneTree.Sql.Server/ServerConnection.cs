@@ -151,6 +151,7 @@ sealed class ServerConnection(ServerCore core, SocketPeer peer)
         throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Busy,
             $"The connection holds {Core.Options.MaxSessionsPerConnection} sessions, as many as the server allows.");
       var database = Core.FindDatabase(name, out var databaseName) ?? throw NoDatabase(name);
+      Core.Admin.AddFunctions(database);
       // Without users every connection has full access; with them, the user's role decides.
       var restrictions = Core.Unrestricted;
       var users = Core.Options.Users;

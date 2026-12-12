@@ -1,3 +1,5 @@
+using System.Text;
+using ZoneTree.Sql.Parsing;
 using ZoneTree.Sql.Protocol;
 using ZoneTree.Sql.Types;
 
@@ -28,6 +30,10 @@ sealed class ServerStatement(ServerSession owner = null) : IDisposable
 
   ColumnSignature[] sent;
 
+  /// <summary>
+  /// The text, as the session list and the slow-statement log show it: the PASSWORD strings of CREATE USER and ALTER
+  /// USER, which are verifiers, are masked.
+  /// </summary>
   public string Sql { get; private set; }
 
   public List<ZoneTreeSqlStatement> Statements { get; private set; } = [];
@@ -70,11 +76,45 @@ sealed class ServerStatement(ServerSession owner = null) : IDisposable
   public void Define(ZoneTreeSqlSession session, string sql)
   {
     DisposeStatements();
-    Sql = sql;
     Statements = session.PrepareScript(sql);
+    Sql = Masked(sql, Statements);
     plan = null;
     sent = new ColumnSignature[Statements.Count];
     Cursor = -1;
+  }
+
+  /// <summary>
+  /// A text with its PASSWORD strings masked: only a text that holds an administration statement is parsed again to
+  /// find them, so any other costs a look at each statement's kind.
+  /// </summary>
+  static string Masked(string sql, List<ZoneTreeSqlStatement> statements)
+  {
+    foreach (var statement in statements)
+    {
+      if (statement.Kind == ZoneTreeSqlStatementKind.Administration)
+        return MaskPasswords(sql);
+    }
+    return sql;
+  }
+
+  static string MaskPasswords(string sql)
+  {
+    StringBuilder masked = null;
+    var copied = 0;
+    foreach (var statement in SqlParser.Parse(sql))
+    {
+      var password = statement switch
+      {
+        CreateUserStatement create => create.Password,
+        AlterUserStatement alter => alter.Password,
+        _ => null,
+      };
+      if (password == null)
+        continue;
+      (masked ??= new StringBuilder(sql.Length)).Append(sql, copied, password.Start - copied).Append("'********'");
+      copied = password.End;
+    }
+    return masked == null ? sql : masked.Append(sql, copied, sql.Length - copied).ToString();
   }
 
   /// <summary>Reads the parameters' keys; the binding plan follows from them at the next bind.</summary>

@@ -1,15 +1,24 @@
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using PureGate.Socket.Protocol;
 using ZoneTree.Sql.Protocol;
 
 namespace ZoneTree.Sql.Server;
 
 /// <summary>
-/// The administration operations (<c>admin.*</c> on the control service, docs/protocol.md). Only an administrator
-/// may run them; with no users configured every connection is trusted, as for sessions. Databases and users are the
-/// host's (<see cref="IZoneTreeSqlServerAdministration"/>); sessions, kill and drain are the server's own. Not a hot
-/// path: each response is a buffer of its own.
+/// The server's administration, with two front ends over the same methods: the operations <c>admin.*</c> on the
+/// control service (docs/protocol.md), and the administration statements and <c>zt_</c> table functions of SQL
+/// (<see cref="SqlAdministration"/>). Only an administrator may use them; with no users configured every
+/// connection is trusted, as for sessions. Databases and users are the host's
+/// (<see cref="IZoneTreeSqlServerAdministration"/>); sessions, kill and drain are the server's own. Not a hot path:
+/// each response is a buffer of its own.
 /// </summary>
+/// <remarks>
+/// A statement runs inside its session's request, which holds the session's gate. What would wait for that gate
+/// is refused (dropping the session's own database or user, killing the session itself), or leaves the session
+/// out (a drain). Where a statement waits for other sessions to end, it waits with its own token: two sessions
+/// that end each other each interrupt the other's wait, and the end goes on without the waiter.
+/// </remarks>
 sealed class ServerAdministration(ServerCore core)
 {
   const int MaxNameLength = 128;
@@ -22,6 +31,9 @@ sealed class ServerAdministration(ServerCore core)
   readonly Dictionary<ZoneTreeSqlDatabase, int> backups = new(ReferenceEqualityComparer.Instance);
   readonly Lock backupsSync = new();
 
+  // The databases that have the zt_ table functions.
+  readonly ConditionalWeakTable<ZoneTreeSqlDatabase, object> withFunctions = new();
+
   public async ValueTask<SocketResponse> HandleAsync(ServerConnection connection, string operation, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken)
   {
     var output = new WireBuffer(256);
@@ -32,35 +44,41 @@ sealed class ServerAdministration(ServerCore core)
       switch (operation)
       {
         case WireProtocol.ListDatabases:
-          ListDatabases(output);
+          WriteDatabases(output);
           break;
         case WireProtocol.CreateDatabase:
-          await CreateDatabaseAsync(payload, cancellationToken).ConfigureAwait(false);
-          break;
+          {
+            var (name, flags) = ReadNameAndFlags(payload.Span);
+            await CreateDatabaseAsync(name, (flags & (int)CreateDatabaseFlags.SingleFile) != 0, ifNotExists: false, cancellationToken).ConfigureAwait(false);
+            break;
+          }
         case WireProtocol.DropDatabase:
-          await DropDatabaseAsync(payload, cancellationToken).ConfigureAwait(false);
+          await DropDatabaseAsync(ReadName(payload.Span), ifExists: false, caller: null, cancellationToken).ConfigureAwait(false);
           break;
         case WireProtocol.ListUsers:
-          await ListUsersAsync(output, cancellationToken).ConfigureAwait(false);
+          await WriteUsersAsync(output, cancellationToken).ConfigureAwait(false);
           break;
         case WireProtocol.SetUser:
-          await SetUserAsync(payload, cancellationToken).ConfigureAwait(false);
+          await SetUserAsync(ReadUser(payload.Span), cancellationToken).ConfigureAwait(false);
           break;
         case WireProtocol.RemoveUser:
-          await RemoveUserAsync(payload, cancellationToken).ConfigureAwait(false);
+          await RemoveUserAsync(ReadName(payload.Span), ifExists: false, cancellationToken).ConfigureAwait(false);
           break;
         case WireProtocol.ListSessions:
-          ListSessions(output);
+          WriteSessions(output);
           break;
         case WireProtocol.KillSession:
-          await KillSessionAsync(payload).ConfigureAwait(false);
+          await KillSessionAsync(ReadNumber(payload.Span), CancellationToken.None).ConfigureAwait(false);
           break;
         case WireProtocol.Drain:
           output.WriteVarint((ulong)await DrainAsync(payload).ConfigureAwait(false));
           break;
         case WireProtocol.Backup:
-          output.WriteString(await BackupAsync(payload, cancellationToken).ConfigureAwait(false));
-          break;
+          {
+            var (name, backup, singleFile) = ReadBackup(payload.Span);
+            output.WriteString(await BackupAsync(name, backup, singleFile, cancellationToken).ConfigureAwait(false));
+            break;
+          }
         default:
           return SocketResponse.Failed(SocketProtocolError.UnsupportedOperation, $"Unknown operation {WireProtocol.ControlService}.{operation}.");
       }
@@ -74,8 +92,11 @@ sealed class ServerAdministration(ServerCore core)
     return SocketResponse.Success(SqlWireCodec.Instance, output);
   }
 
-  /// <summary>Asked of the user store at each operation, so a user who stops being an administrator stops at once.</summary>
-  async ValueTask AuthorizeAsync(ServerConnection connection, CancellationToken cancellationToken)
+  /// <summary>
+  /// Refuses a connection whose user is not an administrator. Asked of the user store at each operation and
+  /// statement, so a user who stops being an administrator stops at once.
+  /// </summary>
+  public async ValueTask AuthorizeAsync(ServerConnection connection, CancellationToken cancellationToken)
   {
     var users = core.Options.Users;
     if (users == null)
@@ -88,26 +109,51 @@ sealed class ServerAdministration(ServerCore core)
   IZoneTreeSqlServerAdministration Host() => core.Options.Administration
       ?? throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, "The server manages no databases or users: its host gave it no administration.");
 
+  /// <summary>
+  /// Gives a database the <c>zt_</c> table functions, once: a session opening on it calls this, so a database the
+  /// host added while the server runs has them too.
+  /// </summary>
+  public void AddFunctions(ZoneTreeSqlDatabase database)
+  {
+    if (withFunctions.TryGetValue(database, out _) || !withFunctions.TryAdd(database, null))
+      return;
+    SqlAdministration.AddFunctions(database);
+  }
+
   // ───────────────────────────── Databases ─────────────────────────────
 
-  void ListDatabases(WireBuffer output)
+  /// <summary>The databases the server serves, by name, with the sessions open on each.</summary>
+  public (string Name, int Sessions)[] ListDatabases()
   {
     var sessions = new Dictionary<ZoneTreeSqlDatabase, int>(ReferenceEqualityComparer.Instance);
     foreach (var session in core.Sessions.Values)
       sessions[session.Sql.Database] = sessions.GetValueOrDefault(session.Sql.Database) + 1;
     var databases = core.Options.Databases.ToArray();
     Array.Sort(databases, static (a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.Key, b.Key));
+    var list = new (string, int)[databases.Length];
+    for (var i = 0; i < databases.Length; ++i)
+      list[i] = (databases[i].Key, sessions.GetValueOrDefault(databases[i].Value));
+    return list;
+  }
+
+  void WriteDatabases(WireBuffer output)
+  {
+    var databases = ListDatabases();
     output.WriteVarint((ulong)databases.Length);
-    foreach (var (name, database) in databases)
+    foreach (var (name, sessions) in databases)
     {
       output.WriteString(name);
-      output.WriteVarint((ulong)sessions.GetValueOrDefault(database));
+      output.WriteVarint((ulong)sessions);
     }
   }
 
-  async ValueTask CreateDatabaseAsync(ReadOnlyMemory<byte> payload, CancellationToken cancellationToken)
+  /// <summary>Creates a database through the host and serves it.</summary>
+  /// <param name="name">The database's name: <see cref="CheckDatabaseName"/>.</param>
+  /// <param name="singleFile">One file instead of a directory.</param>
+  /// <param name="ifNotExists">A database of the name is no error, and nothing is done.</param>
+  /// <param name="cancellationToken">The request's or the statement's.</param>
+  public async ValueTask CreateDatabaseAsync(string name, bool singleFile, bool ifNotExists, CancellationToken cancellationToken)
   {
-    var (name, flags) = ReadNameAndFlags(payload.Span);
     CheckDatabaseName(name);
     var host = Host();
     await changes.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -116,8 +162,12 @@ sealed class ServerAdministration(ServerCore core)
       if (core.IsDraining)
         throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Connection, "The server is shutting down: it creates no databases.");
       if (core.Options.Databases.ContainsKey(name))
+      {
+        if (ifNotExists)
+          return;
         throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, $"The server has a database named '{name}' already.");
-      var database = await host.CreateDatabaseAsync(name, (flags & (int)CreateDatabaseFlags.SingleFile) != 0, cancellationToken).ConfigureAwait(false)
+      }
+      var database = await host.CreateDatabaseAsync(name, singleFile, cancellationToken).ConfigureAwait(false)
           ?? throw new InvalidOperationException("The host created no database.");
       core.Options.Databases[name] = database;
     }
@@ -127,15 +177,24 @@ sealed class ServerAdministration(ServerCore core)
     }
   }
 
-  async ValueTask DropDatabaseAsync(ReadOnlyMemory<byte> payload, CancellationToken cancellationToken)
+  /// <summary>
+  /// Stops serving a database, ends its sessions, rolling back their transactions, and has the host close and
+  /// delete it. Once the server stops serving it, the drop goes on to its end: a caller whose token is cancelled
+  /// stops waiting for it, and nothing more.
+  /// </summary>
+  /// <param name="name">The database's name, compared without regard to case.</param>
+  /// <param name="ifExists">No database of the name is no error, and nothing is done.</param>
+  /// <param name="caller">The session whose statement drops it, which must not be open on it; null for the protocol.</param>
+  /// <param name="cancellationToken">The request's or the statement's.</param>
+  public async ValueTask DropDatabaseAsync(string name, bool ifExists, ServerSession caller, CancellationToken cancellationToken)
   {
-    var name = ReadName(payload.Span);
     var host = Host();
     await changes.WaitAsync(cancellationToken).ConfigureAwait(false);
+    Task drop;
     try
     {
       // By the name it is served by, which may differ in case from the request's.
-      var (served, database) = core.Options.Databases.FirstOrDefault(d => StringComparer.OrdinalIgnoreCase.Equals(d.Key, name));
+      var (served, database) = Served(name);
       if (database != null)
       {
         lock (backupsSync)
@@ -143,9 +202,34 @@ sealed class ServerAdministration(ServerCore core)
           if (backups.ContainsKey(database))
             throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Busy, $"A backup of the database '{served}' is running: drop it once the backup is done.");
         }
+        // Its sessions end before the drop goes on, and this one's request holds it.
+        if (ReferenceEquals(caller?.Sql.Database, database))
+          throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, $"This session is open on the database '{served}': drop it from a session on another database.");
       }
       if (database == null || !core.Options.Databases.TryRemove(served, out _))
+      {
+        if (ifExists)
+        {
+          changes.Release();
+          return;
+        }
         throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.CantOpen, $"The server has no database named '{name}'.");
+      }
+      drop = FinishDropAsync(served, database, host, cancellationToken);
+    }
+    catch
+    {
+      changes.Release();
+      throw;
+    }
+    await drop.WaitAsync(cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>The rest of a drop, once the server stopped serving the database; releases <see cref="changes"/>.</summary>
+  async Task FinishDropAsync(string served, ZoneTreeSqlDatabase database, IZoneTreeSqlServerAdministration host, CancellationToken cancellationToken)
+  {
+    try
+    {
       // No session opens on it from now on (an opening one checks again once registered); those open end, and
       // their transactions roll back, before the host closes and deletes it.
       await core.EndSessionsAsync(s => ReferenceEquals(s.Sql.Database, database), $"its database '{served}' was dropped").ConfigureAwait(false);
@@ -157,18 +241,22 @@ sealed class ServerAdministration(ServerCore core)
     }
   }
 
-  /// <summary>Backs a database up through the host; returns where the backup is.</summary>
-  async ValueTask<string> BackupAsync(ReadOnlyMemory<byte> payload, CancellationToken cancellationToken)
+  /// <summary>The database a name finds, and the name it is served by; (null, null) for none.</summary>
+  (string Served, ZoneTreeSqlDatabase Database) Served(string name)
   {
-    var reader = new WireReader(payload.Span);
-    var name = reader.ReadString() ?? string.Empty;
-    var backup = reader.ReadString();
-    var flags = (BackupFlags)reader.ReadCount();
-    if (flags == (BackupFlags.SingleFile | BackupFlags.Directory))
-      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, "A backup is one file or a directory, not both.");
+    var (served, database) = core.Options.Databases.FirstOrDefault(d => StringComparer.OrdinalIgnoreCase.Equals(d.Key, name));
+    return (served, database);
+  }
+
+  /// <summary>Backs a database up through the host; returns where the backup is.</summary>
+  /// <param name="name">The database's name, compared without regard to case.</param>
+  /// <param name="backup">The backup's name, with the rules of a database name; null for one the host makes.</param>
+  /// <param name="singleFile">True for one file, false for a directory, null for the database's own layout.</param>
+  /// <param name="cancellationToken">Stops the backup, which then leaves nothing.</param>
+  public async ValueTask<string> BackupAsync(string name, string backup, bool? singleFile, CancellationToken cancellationToken)
+  {
     if (backup != null)
       CheckDatabaseName(backup);
-    bool? singleFile = (flags & BackupFlags.SingleFile) != 0 ? true : (flags & BackupFlags.Directory) != 0 ? false : null;
     var host = Host();
     string served;
     ZoneTreeSqlDatabase database;
@@ -177,7 +265,7 @@ sealed class ServerAdministration(ServerCore core)
     {
       if (core.IsDraining)
         throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Connection, "The server is shutting down: it starts no backups.");
-      (served, database) = core.Options.Databases.FirstOrDefault(d => StringComparer.OrdinalIgnoreCase.Equals(d.Key, name));
+      (served, database) = Served(name);
       if (database == null)
         throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.CantOpen, $"The server has no database named '{name}'.");
       lock (backupsSync)
@@ -207,17 +295,31 @@ sealed class ServerAdministration(ServerCore core)
 
   // ───────────────────────────── Users ─────────────────────────────
 
-  async ValueTask ListUsersAsync(WireBuffer output, CancellationToken cancellationToken)
+  /// <summary>The users, by name; never their keys.</summary>
+  public async ValueTask<ZoneTreeSqlServerUser[]> ListUsersAsync(CancellationToken cancellationToken)
   {
     var users = (await Host().ListUsersAsync(cancellationToken).ConfigureAwait(false)).ToArray();
     Array.Sort(users, static (a, b) => StringComparer.Ordinal.Compare(a.Name, b.Name));
+    return users;
+  }
+
+  /// <summary>A user's roles by database, in the order the lists show them.</summary>
+  public static KeyValuePair<string, ZoneTreeSqlRole>[] SortedRoles(ZoneTreeSqlServerUser user)
+  {
+    var roles = user.Roles.ToArray();
+    Array.Sort(roles, static (a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.Key, b.Key));
+    return roles;
+  }
+
+  async ValueTask WriteUsersAsync(WireBuffer output, CancellationToken cancellationToken)
+  {
+    var users = await ListUsersAsync(cancellationToken).ConfigureAwait(false);
     output.WriteVarint((ulong)users.Length);
     foreach (var user in users)
     {
       output.WriteString(user.Name);
       output.WriteByte((byte)((user.IsAdmin ? UserInfoFlags.Admin : UserInfoFlags.None) | (user.IsCertificateOnly ? UserInfoFlags.CertificateOnly : UserInfoFlags.None)));
-      var roles = user.Roles.ToArray();
-      Array.Sort(roles, static (a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.Key, b.Key));
+      var roles = SortedRoles(user);
       output.WriteVarint((ulong)roles.Length);
       foreach (var (database, role) in roles)
       {
@@ -227,34 +329,23 @@ sealed class ServerAdministration(ServerCore core)
     }
   }
 
-  async ValueTask SetUserAsync(ReadOnlyMemory<byte> payload, CancellationToken cancellationToken)
+  /// <summary>admin.user.set: adds a user, or replaces the user of the same name, roles and all.</summary>
+  async ValueTask SetUserAsync(UserRequest request, CancellationToken cancellationToken)
   {
-    var request = ReadUser(payload.Span);
     var host = Host();
     await changes.WaitAsync(cancellationToken).ConfigureAwait(false);
     try
     {
       ZoneTreeSqlServerUser user;
-      if (request.Salt != null)
-      {
-        user = ZoneTreeSqlServerUser.FromCredential(request.Name, request.Salt, request.Iterations, request.StoredKey, request.ServerKey,
-            request.Roles, request.IsAdmin);
-      }
+      if (request.Credential != null)
+        user = PasswordUser(request.Name, request.Credential, request.Roles, request.IsAdmin);
       else if (request.CertificateOnly)
-      {
-        // Such a user could log in nowhere: refused, so the mistake shows now.
-        if (core.Options.TlsClientCertificateMode != ZoneTreeSqlClientCertificateMode.VerifyFull)
-          throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error,
-              "The server does not bind users to client certificates (TlsClientCertificateMode VerifyFull), so a certificate-only user could not log in.");
-        user = ZoneTreeSqlServerUser.CreateForCertificate(request.Name, request.Roles, request.IsAdmin);
-      }
+        user = CertificateUser(request.Name, request.Roles, request.IsAdmin);
       else
       {
         // The user keeps the credential it has, or its lack of one: roles change without the password.
-        var users = core.Options.Users;
-        var existing = users == null ? null : await users.FindAsync(request.Name, cancellationToken).ConfigureAwait(false);
-        if (existing == null)
-          throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, $"The server has no user named '{request.Name}': a new user needs a password, or a client certificate.");
+        var existing = await FindUserAsync(request.Name, cancellationToken).ConfigureAwait(false)
+            ?? throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, $"The server has no user named '{request.Name}': a new user needs a password, or a client certificate.");
         user = existing.WithRoles(request.Roles, request.IsAdmin);
       }
       await host.SetUserAsync(user, cancellationToken).ConfigureAwait(false);
@@ -265,15 +356,146 @@ sealed class ServerAdministration(ServerCore core)
     }
   }
 
-  async ValueTask RemoveUserAsync(ReadOnlyMemory<byte> payload, CancellationToken cancellationToken)
+  /// <summary>CREATE USER: a new user, with a credential or a client certificate, and no roles.</summary>
+  /// <param name="name">The user's name: <see cref="CheckUserName"/>.</param>
+  /// <param name="credential">The user's SCRAM-SHA-256 credential; null for a certificate-only user.</param>
+  /// <param name="isAdmin">The user administers the server.</param>
+  /// <param name="cancellationToken">The statement's.</param>
+  public ValueTask CreateUserAsync(string name, ScramCredential credential, bool isAdmin, CancellationToken cancellationToken)
   {
-    var name = ReadName(payload.Span);
+    CheckUserName(name);
+    return ChangeUserAsync(name, existing =>
+    {
+      if (existing != null)
+        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, $"The server has a user named '{name}' already: ALTER USER changes it.");
+      return credential != null ? PasswordUser(name, credential, null, isAdmin) : CertificateUser(name, null, isAdmin);
+    }, cancellationToken);
+  }
+
+  /// <summary>ALTER USER ... PASSWORD or WITH CERTIFICATE: the user's login changes; its roles stay.</summary>
+  public ValueTask AlterUserLoginAsync(string name, ScramCredential credential, CancellationToken cancellationToken) =>
+      ChangeUserAsync(name, existing =>
+      {
+        var user = Existing(name, existing);
+        return credential != null ? PasswordUser(name, credential, user.Roles, user.IsAdmin) : CertificateUser(name, user.Roles, user.IsAdmin);
+      }, cancellationToken);
+
+  /// <summary>ALTER USER ... ADMIN or NOADMIN.</summary>
+  public ValueTask AlterUserAdminAsync(string name, bool isAdmin, CancellationToken cancellationToken) =>
+      ChangeUserAsync(name, existing => Existing(name, existing).WithRoles(existing.Roles, isAdmin), cancellationToken);
+
+  /// <summary>GRANT: the user's role in a database the server serves, by the name it is served by, or in every one.</summary>
+  /// <param name="name">The user's name.</param>
+  /// <param name="database">The database's name; null for every database.</param>
+  /// <param name="role">Read, write or owner.</param>
+  /// <param name="cancellationToken">The statement's.</param>
+  public ValueTask GrantAsync(string name, string database, ZoneTreeSqlRole role, CancellationToken cancellationToken) =>
+      ChangeUserAsync(name, existing =>
+      {
+        var user = Existing(name, existing);
+        // A grant on a database the server does not serve would be a mistake that shows only later. Checked under
+        // the lock a drop holds, so no grant outlives its database.
+        var key = database == null ? ZoneTreeSqlServerUser.EveryDatabase
+            : Served(database).Served ?? throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.CantOpen, $"The server has no database named '{database}'.");
+        var roles = new Dictionary<string, ZoneTreeSqlRole>(user.Roles, StringComparer.OrdinalIgnoreCase);
+        roles.Remove(key);
+        roles[key] = role;
+        return user.WithRoles(roles, user.IsAdmin);
+      }, cancellationToken);
+
+  /// <summary>REVOKE: removes the user's role in a database, or its role in every database; nothing when it has none.</summary>
+  /// <param name="name">The user's name.</param>
+  /// <param name="database">The database's name; null for every database.</param>
+  /// <param name="cancellationToken">The statement's.</param>
+  public ValueTask RevokeAsync(string name, string database, CancellationToken cancellationToken) =>
+      ChangeUserAsync(name, existing =>
+      {
+        var user = Existing(name, existing);
+        var key = database ?? ZoneTreeSqlServerUser.EveryDatabase;
+        if (!user.Roles.ContainsKey(key))
+          return null;
+        var roles = new Dictionary<string, ZoneTreeSqlRole>(user.Roles, StringComparer.OrdinalIgnoreCase);
+        roles.Remove(key);
+        return user.WithRoles(roles, user.IsAdmin);
+      }, cancellationToken);
+
+  /// <summary>
+  /// Changes a user under <see cref="changes"/>: <paramref name="change"/> makes the new user from the user of the
+  /// name, or null, and the host keeps it; a null new user changes nothing.
+  /// </summary>
+  async ValueTask ChangeUserAsync(string name, Func<ZoneTreeSqlServerUser, ZoneTreeSqlServerUser> change, CancellationToken cancellationToken)
+  {
     var host = Host();
     await changes.WaitAsync(cancellationToken).ConfigureAwait(false);
     try
     {
+      var user = change(await FindUserAsync(name, cancellationToken).ConfigureAwait(false));
+      if (user != null)
+        await host.SetUserAsync(user, cancellationToken).ConfigureAwait(false);
+    }
+    finally
+    {
+      changes.Release();
+    }
+  }
+
+  ValueTask<ZoneTreeSqlServerUser> FindUserAsync(string name, CancellationToken cancellationToken) =>
+      core.Options.Users?.FindAsync(name, cancellationToken) ?? ValueTask.FromResult<ZoneTreeSqlServerUser>(null);
+
+  static ZoneTreeSqlServerUser Existing(string name, ZoneTreeSqlServerUser user) =>
+      user ?? throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, $"The server has no user named '{name}'.");
+
+  static ZoneTreeSqlServerUser PasswordUser(string name, ScramCredential credential, IReadOnlyDictionary<string, ZoneTreeSqlRole> roles, bool isAdmin) =>
+      ZoneTreeSqlServerUser.FromCredential(name, credential.Salt, credential.Iterations, credential.StoredKey, credential.ServerKey, roles, isAdmin);
+
+  /// <summary>A user who logs in with a client certificate alone; refused where none could log in.</summary>
+  ZoneTreeSqlServerUser CertificateUser(string name, IReadOnlyDictionary<string, ZoneTreeSqlRole> roles, bool isAdmin)
+  {
+    // Such a user could log in nowhere: refused, so the mistake shows now.
+    if (core.Options.TlsClientCertificateMode != ZoneTreeSqlClientCertificateMode.VerifyFull)
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error,
+          "The server does not bind users to client certificates (TlsClientCertificateMode VerifyFull), so a certificate-only user could not log in.");
+    return ZoneTreeSqlServerUser.CreateForCertificate(name, roles, isAdmin);
+  }
+
+  /// <summary>
+  /// Removes a user through the host and ends its sessions; their connections stay, and can open no session. Once
+  /// the user is removed, ending its sessions goes on to its end: a caller whose token is cancelled stops waiting.
+  /// </summary>
+  /// <param name="name">The user's name.</param>
+  /// <param name="ifExists">No user of the name is no error, and nothing is done.</param>
+  /// <param name="cancellationToken">The request's or the statement's.</param>
+  public async ValueTask RemoveUserAsync(string name, bool ifExists, CancellationToken cancellationToken)
+  {
+    var host = Host();
+    await changes.WaitAsync(cancellationToken).ConfigureAwait(false);
+    Task end;
+    try
+    {
       if (!await host.RemoveUserAsync(name, cancellationToken).ConfigureAwait(false))
+      {
+        if (ifExists)
+        {
+          changes.Release();
+          return;
+        }
         throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, $"The server has no user named '{name}'.");
+      }
+      end = EndUserSessionsAsync(name);
+    }
+    catch
+    {
+      changes.Release();
+      throw;
+    }
+    await end.WaitAsync(cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>Ends the sessions of a user who was removed; releases <see cref="changes"/>.</summary>
+  async Task EndUserSessionsAsync(string name)
+  {
+    try
+    {
       await core.EndSessionsAsync(s => string.Equals(s.Connection.User, name, StringComparison.Ordinal), ServerSession.UserRemovedReason)
           .ConfigureAwait(false);
     }
@@ -285,22 +507,32 @@ sealed class ServerAdministration(ServerCore core)
 
   // ───────────────────────────── Sessions and drain ─────────────────────────────
 
-  void ListSessions(WireBuffer output)
+  /// <summary>The sessions open on the server, by id: a moment's view of each.</summary>
+  public ServerSession[] ListSessions()
   {
     var sessions = core.Sessions.Values.ToArray();
     Array.Sort(sessions, static (a, b) => a.Id.CompareTo(b.Id));
+    return sessions;
+  }
+
+  void WriteSessions(WireBuffer output)
+  {
+    var sessions = ListSessions();
     var now = Stopwatch.GetTimestamp();
     output.WriteVarint((ulong)sessions.Length);
     foreach (var session in sessions)
       session.WriteInfo(output, now);
   }
 
-  async ValueTask KillSessionAsync(ReadOnlyMemory<byte> payload)
+  /// <summary>
+  /// Ends a session: its running statement is interrupted and its transaction rolls back. Once the server lets go
+  /// of the session, its end goes on to its end: a caller whose token is cancelled stops waiting.
+  /// </summary>
+  public async ValueTask KillSessionAsync(long id, CancellationToken cancellationToken)
   {
-    var id = ReadNumber(payload.Span);
     if (!core.Sessions.TryRemove(id, out var session))
       throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, $"The server has no session {id}.");
-    await session.EndAsync(ServerSession.KilledReason).ConfigureAwait(false);
+    await session.EndAsync(ServerSession.KilledReason).AsTask().WaitAsync(cancellationToken).ConfigureAwait(false);
   }
 
   Task<int> DrainAsync(ReadOnlyMemory<byte> payload)
@@ -334,8 +566,18 @@ sealed class ServerAdministration(ServerCore core)
     return (long)value;
   }
 
-  sealed record UserRequest(string Name, bool IsAdmin, bool CertificateOnly, byte[] Salt, int Iterations, byte[] StoredKey, byte[] ServerKey,
-      Dictionary<string, ZoneTreeSqlRole> Roles);
+  static (string Name, string Backup, bool? SingleFile) ReadBackup(ReadOnlySpan<byte> payload)
+  {
+    var reader = new WireReader(payload);
+    var name = reader.ReadString() ?? string.Empty;
+    var backup = reader.ReadString();
+    var flags = (BackupFlags)reader.ReadCount();
+    if (flags == (BackupFlags.SingleFile | BackupFlags.Directory))
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, "A backup is one file or a directory, not both.");
+    return (name, backup, (flags & BackupFlags.SingleFile) != 0 ? true : (flags & BackupFlags.Directory) != 0 ? false : null);
+  }
+
+  sealed record UserRequest(string Name, bool IsAdmin, bool CertificateOnly, ScramCredential Credential, Dictionary<string, ZoneTreeSqlRole> Roles);
 
   static UserRequest ReadUser(ReadOnlySpan<byte> payload)
   {
@@ -345,18 +587,18 @@ sealed class ServerAdministration(ServerCore core)
     var flags = (SetUserFlags)reader.ReadCount();
     if ((flags & SetUserFlags.HasCredential) != 0 && (flags & SetUserFlags.CertificateOnly) != 0)
       throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, "A user has a password credential or logs in by certificate alone, not both.");
-    byte[] salt = null, storedKey = null, serverKey = null;
-    var iterations = 0;
+    ScramCredential credential = null;
     if ((flags & SetUserFlags.HasCredential) != 0)
     {
-      salt = reader.ReadLengthPrefixed().ToArray();
-      iterations = reader.ReadCount();
-      storedKey = reader.ReadLengthPrefixed().ToArray();
-      serverKey = reader.ReadLengthPrefixed().ToArray();
-      if (salt.Length is 0 or > 1024 || storedKey.Length != 32 || serverKey.Length != 32)
+      var salt = reader.ReadLengthPrefixed().ToArray();
+      var iterations = reader.ReadCount();
+      var storedKey = reader.ReadLengthPrefixed().ToArray();
+      var serverKey = reader.ReadLengthPrefixed().ToArray();
+      if (salt.Length is 0 or > Scram.MaxSaltBytes || storedKey.Length != 32 || serverKey.Length != 32)
         throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, "The credential is not a SCRAM-SHA-256 one: a salt and two 32-byte keys.");
-      if (iterations < Scram.DefaultIterations || iterations > 10_000_000)
+      if (iterations < Scram.DefaultIterations || iterations > Scram.MaxIterations)
         throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, $"The credential's iterations must be from {Scram.DefaultIterations} to 10,000,000.");
+      credential = new ScramCredential(salt, iterations, storedKey, serverKey);
     }
     var count = reader.ReadCount();
     var roles = new Dictionary<string, ZoneTreeSqlRole>(StringComparer.OrdinalIgnoreCase);
@@ -370,7 +612,7 @@ sealed class ServerAdministration(ServerCore core)
         throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, $"Role {(int)role} is not read, write or owner.");
       roles[database] = role;
     }
-    return new UserRequest(name, (flags & SetUserFlags.Admin) != 0, (flags & SetUserFlags.CertificateOnly) != 0, salt, iterations, storedKey, serverKey, roles);
+    return new UserRequest(name, (flags & SetUserFlags.Admin) != 0, (flags & SetUserFlags.CertificateOnly) != 0, credential, roles);
   }
 
   /// <summary>
@@ -387,7 +629,7 @@ sealed class ServerAdministration(ServerCore core)
           $"'{name}' is not a database name: letters, digits, '_', '-' and '.', at most {MaxNameLength} characters, not starting with '.' or '-'.");
   }
 
-  static void CheckUserName(string name)
+  internal static void CheckUserName(string name)
   {
     var valid = name.Length is > 0 and <= MaxNameLength;
     foreach (var c in name)

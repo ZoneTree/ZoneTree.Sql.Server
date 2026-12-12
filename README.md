@@ -190,6 +190,50 @@ certificate-only user has no credential; a server that binds no users to certifi
 of the server library gives it `ZoneTreeSqlServerOptions.Administration` (`IZoneTreeSqlServerAdministration`) to
 create, drop and back up databases and keep users; listing and killing sessions and draining are the server's own.
 
+### Through SQL
+
+Every administration function is SQL too, for any client: the native one, ADO.NET and Dapper, ztsql. An
+administrator runs it from a session on any database:
+
+```sql
+CREATE DATABASE IF NOT EXISTS shop;                    -- [SINGLE FILE]
+CREATE USER app PASSWORD 'SCRAM-SHA-256$4096:...';     -- a verifier, never the password; [ADMIN]
+CREATE USER reports WITH CERTIFICATE;                  -- logs in with its client certificate alone
+GRANT WRITE ON DATABASE shop TO app;                   -- READ | WRITE | OWNER, ON DATABASE x | ON ALL DATABASES
+REVOKE ON DATABASE shop FROM app;
+ALTER USER app PASSWORD 'SCRAM-SHA-256$4096:...';      -- or WITH CERTIFICATE, ADMIN, NOADMIN
+DROP USER IF EXISTS app;
+BACKUP DATABASE shop TO 'nightly' AS SINGLE FILE;      -- one row: where the backup is; [AS DIRECTORY]
+DROP DATABASE IF EXISTS shop;
+KILL SESSION 42;
+SHUTDOWN WITH TIMEOUT 30;                              -- seconds; one row: the sessions it interrupted
+
+SELECT * FROM zt_databases();                          -- name, sessions
+SELECT * FROM zt_users();                              -- name, admin, login ('password' or 'certificate')
+SELECT * FROM zt_grants();                             -- user, database ('*' for all), role
+SELECT id, user, statement, statement_ms FROM zt_sessions() WHERE running ORDER BY statement_ms DESC;
+```
+
+- **Passwords never reach the server:** `PASSWORD` takes only a SCRAM-SHA-256 verifier in PostgreSQL's format,
+  `SCRAM-SHA-256$<iterations>:<salt>$<StoredKey>:<ServerKey>`, which the client makes:
+  `ZoneTreeSqlClientAdmin.CreatePasswordVerifier(password)`, or ztsql's `.verifier`. Anything else is refused. The
+  session list and the slow-statement log show the statement with its `PASSWORD` string masked.
+- **Administrators only,** as for the protocol's operations: anyone else gets `Auth`, for the statements and the
+  `zt_` functions alike. A server without users trusts every connection.
+- **Outside transactions:** they fail in an explicit transaction and in an atomic batch, since nothing can roll
+  them back. `IF EXISTS` and `IF NOT EXISTS` do nothing when they apply; `CREATE USER` of an existing user fails
+  (`ALTER USER` changes it), and `GRANT` needs a database the server serves.
+- **Nothing waits for itself:** a session cannot drop its own database, kill itself, or drop the user its
+  connection logged in as. `SHUTDOWN` drains the server without waiting for the session that runs it, which ends
+  once its response is sent; its client learns at its next request. Without `WITH TIMEOUT` the server's
+  `DrainTimeout` applies. ztsqld then exits, and may close the connection before the row arrives.
+- **`zt_sessions()`** has `id`, `user`, `database`, `application`, `client`, `age_ms`, `transaction_ms` (NULL
+  outside a transaction), `statement` and `statement_ms` (NULL when idle), `cursors`, and the flags
+  `in_transaction`, `read_only` and `running`. Durations are INTEGER milliseconds. The functions are views of a
+  moment, and filter, sort and join as any rows.
+- A session needs a database: on a server that serves none yet, such as a new ztsqld, the first database comes
+  through `client.Admin.CreateDatabaseAsync` or ztsql's `.create-database`.
+
 ## Observability
 
 The server publishes metrics under the meter `ZoneTree.Sql.Server` (`ZoneTreeSqlServer.MeterName`), beside
@@ -198,7 +242,7 @@ connections, sessions, open transactions and the oldest one's age. Collect them 
 `AddMeter("ZoneTree.Sql.Server")` or `dotnet-counters monitor --counters ZoneTree.Sql.Server`; nothing is measured
 until a listener subscribes. `SlowStatementThreshold` and `SlowStatementLog` report requests that run longer than
 the threshold, with their session, user, client address, database, text, time, rows and error. Administrators list and kill sessions
-through `client.Admin`.
+through `client.Admin`, or with `zt_sessions()` and `KILL SESSION`.
 
 ## Correctness
 

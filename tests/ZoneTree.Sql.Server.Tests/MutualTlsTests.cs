@@ -316,6 +316,75 @@ public sealed class MutualTlsTests
   }
 
   [Test]
+  public async Task ThroughSqlAnAdministratorMakesACertificateOnlyUserAndChangesItsLogin()
+  {
+    var host = new UserHost();
+    host.Users["root"] = ZoneTreeSqlServerUser.Create("root", "root-secret", null, isAdmin: true);
+    var options = Options(ZoneTreeSqlClientCertificateMode.VerifyFull, host);
+    options.Administration = host;
+    var port = await Start(options);
+    await using var admin = await Connect(port, "root", "root-secret", root);
+    await using var session = await admin.OpenSessionAsync("main");
+    await session.ExecuteAsync("CREATE USER carol WITH CERTIFICATE");
+    await session.ExecuteAsync("GRANT WRITE ON DATABASE main TO carol");
+    Assert.That(await Login(session, "carol"), Is.EqualTo("certificate"));
+    Assert.That(host.Users["carol"].StoredKey.IsEmpty, Is.True);
+    await using (var client = await Connect(port, "carol", null, carol))
+    {
+      await using var carolSession = await client.OpenSessionAsync("main");
+      Assert.That(await carolSession.ExecuteAsync("INSERT INTO t VALUES (2)"), Is.EqualTo(1), "Carol writes, with her certificate alone.");
+    }
+
+    // A password makes carol a user who needs it, besides the certificate; the roles stay.
+    await session.ExecuteAsync($"ALTER USER carol PASSWORD '{ZoneTreeSqlClientAdmin.CreatePasswordVerifier("carol-secret")}'");
+    Assert.That(await Login(session, "carol"), Is.EqualTo("password"));
+    Assert.That(Refused(port, "carol", null, carol), Is.EqualTo(ZoneTreeSqlErrorCode.Perm));
+    Assert.That(await Count(port, "carol", "carol-secret", carol), Is.EqualTo(2));
+
+    // And WITH CERTIFICATE takes it away again.
+    await session.ExecuteAsync("ALTER USER carol WITH CERTIFICATE");
+    Assert.That(await Login(session, "carol"), Is.EqualTo("certificate"));
+    Assert.That(await Count(port, "carol", null, carol), Is.EqualTo(2));
+    Assert.That(host.Users["carol"].RoleIn("main"), Is.EqualTo(ZoneTreeSqlRole.Write));
+
+    // A certificate-only administrator.
+    await session.ExecuteAsync("CREATE USER bob WITH CERTIFICATE ADMIN");
+    await using (var client = await Connect(port, "bob", null, bob))
+    await using (var bobSession = await client.OpenSessionAsync("other"))
+      Assert.That(await Login(bobSession, "bob"), Is.EqualTo("certificate"));
+  }
+
+  [Test]
+  public async Task ThroughSqlAServerThatBindsNoUsersRefusesACertificateOnlyUser()
+  {
+    var host = new UserHost();
+    host.Users["root"] = ZoneTreeSqlServerUser.Create("root", "root-secret", null, isAdmin: true);
+    host.Users["ada"] = ZoneTreeSqlServerUser.Create("ada", "ada-secret", null);
+    var options = Options(ZoneTreeSqlClientCertificateMode.VerifyCA, host);
+    options.Administration = host;
+    var port = await Start(options);
+    await using var admin = await Connect(port, "root", "root-secret", root);
+    await using var session = await admin.OpenSessionAsync("main");
+    var e = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await session.ExecuteAsync("CREATE USER carol WITH CERTIFICATE"));
+    Assert.That(e.Message, Does.Contain("certificate-only user could not log in"));
+    e = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await session.ExecuteAsync("ALTER USER ada WITH CERTIFICATE"));
+    Assert.That(e.Message, Does.Contain("certificate-only user could not log in"));
+    Assert.That(host.Users.ContainsKey("carol"), Is.False);
+    Assert.That(host.Users["ada"].IsCertificateOnly, Is.False);
+  }
+
+  /// <summary>How zt_users() says a user logs in.</summary>
+  static async Task<string> Login(ZoneTreeSqlClientSession session, string user)
+  {
+    var statement = session.Prepare("SELECT login FROM zt_users() WHERE name = ?1");
+    statement.Bind(1, user);
+    Assert.That(await statement.StepAsync(), Is.True);
+    var login = statement.GetString(0);
+    await statement.ResetAsync();
+    return login;
+  }
+
+  [Test]
   public async Task TheConnectionStringLoadsAPfxOrPemCertificate()
   {
     var port = await Start(Options(ZoneTreeSqlClientCertificateMode.VerifyFull, Users()));

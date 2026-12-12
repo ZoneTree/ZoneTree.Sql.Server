@@ -81,6 +81,8 @@ sealed class ServerSession
     core = connection.Core;
     largeValueBytes = Math.Max(0, core.Options.LargeValueBytes);
     atomicBody = RunAtomicBody;
+    // The session's administration statements, and the zt_ functions it reads, know it through this.
+    sql.Administration = new SqlAdministration(this);
   }
 
   public long Id { get; }
@@ -1047,6 +1049,24 @@ sealed class ServerSession
     }
   }
 
+  /// <summary>
+  /// Ends the session once its running request lets go of it, without interrupting that request: the session whose
+  /// SHUTDOWN drained the server, whose response is complete by then. Its client learns at its next request.
+  /// </summary>
+  public async Task EndOnceIdleAsync(string reason)
+  {
+    await gate.WaitAsync().ConfigureAwait(false);
+    try
+    {
+      if (!closed)
+        EndLocked(reason);
+    }
+    finally
+    {
+      gate.Release();
+    }
+  }
+
   /// <summary>Ends the session from under its gate.</summary>
   void EndLocked(string reason)
   {
@@ -1067,34 +1087,48 @@ sealed class ServerSession
   }
 
   /// <summary>
-  /// The session as admin.sessions shows it (docs/protocol.md), read without the gate: a running request changes
-  /// it meanwhile, so it is a moment's view.
+  /// The session as an administrator's list shows it, read without the gate: a running request changes it
+  /// meanwhile, so it is a moment's view. The times are in milliseconds up to <paramref name="now"/>, a Stopwatch
+  /// timestamp; the transaction's is 0 outside one, and the statement's 0 when none runs.
   /// </summary>
-  internal void WriteInfo(WireBuffer output, long now)
+  internal SessionInfo Info(long now)
   {
     var sql = runningSql;
     var since = runningSince;
     var transaction = transactionSince;
     var inTransaction = !closed && Sql.InTransaction;
-    var flags = SessionInfoFlags.None;
-    if (inTransaction)
-      flags |= SessionInfoFlags.InTransaction;
-    if (readOnly || Sql.ReadOnly)
-      flags |= SessionInfoFlags.ReadOnly;
-    if (sql != null)
-      flags |= SessionInfoFlags.Running;
-    output.WriteVarint((ulong)Id);
-    output.WriteString(Connection.User);
-    output.WriteString(DatabaseName);
-    output.WriteString(Connection.ApplicationName);
-    output.WriteString(Connection.Client);
-    output.WriteByte((byte)flags);
-    output.WriteVarint(Milliseconds(opened, now));
-    output.WriteVarint(inTransaction && transaction != 0 ? Milliseconds(transaction, now) : 0);
-    output.WriteString(sql);
-    output.WriteVarint(sql != null ? Milliseconds(since, now) : 0);
-    output.WriteVarint((ulong)Math.Max(0, openCursors));
+    return new SessionInfo(Id, Connection.User, DatabaseName, Connection.ApplicationName, Connection.Client, inTransaction, readOnly || Sql.ReadOnly,
+        Milliseconds(opened, now), inTransaction && transaction != 0 ? Milliseconds(transaction, now) : 0, sql, sql != null ? Milliseconds(since, now) : 0,
+        Math.Max(0, openCursors));
   }
 
-  static ulong Milliseconds(long from, long now) => (ulong)Math.Max(0, (long)Stopwatch.GetElapsedTime(from, now).TotalMilliseconds);
+  /// <summary>The session as admin.sessions shows it (docs/protocol.md).</summary>
+  internal void WriteInfo(WireBuffer output, long now)
+  {
+    var info = Info(now);
+    var flags = SessionInfoFlags.None;
+    if (info.InTransaction)
+      flags |= SessionInfoFlags.InTransaction;
+    if (info.ReadOnly)
+      flags |= SessionInfoFlags.ReadOnly;
+    if (info.Statement != null)
+      flags |= SessionInfoFlags.Running;
+    output.WriteVarint((ulong)info.Id);
+    output.WriteString(info.User);
+    output.WriteString(info.Database);
+    output.WriteString(info.Application);
+    output.WriteString(info.Client);
+    output.WriteByte((byte)flags);
+    output.WriteVarint((ulong)info.AgeMs);
+    output.WriteVarint((ulong)info.TransactionMs);
+    output.WriteString(info.Statement);
+    output.WriteVarint((ulong)info.StatementMs);
+    output.WriteVarint((ulong)info.Cursors);
+  }
+
+  static long Milliseconds(long from, long now) => Math.Max(0, (long)Stopwatch.GetElapsedTime(from, now).TotalMilliseconds);
 }
+
+/// <summary>A session at a moment, as an administrator's list shows it (<see cref="ServerSession.Info"/>).</summary>
+readonly record struct SessionInfo(long Id, string User, string Database, string Application, string Client, bool InTransaction, bool ReadOnly,
+    long AgeMs, long TransactionMs, string Statement, long StatementMs, int Cursors);

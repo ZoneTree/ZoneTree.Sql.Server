@@ -389,14 +389,22 @@ sealed class ServerCore
     return ended;
   }
 
-  public Task<int> DrainAsync(TimeSpan timeout)
+  /// <summary>
+  /// Drains the server (<see cref="ZoneTreeSqlServer.DrainAsync"/>); a second call returns the first drain's result.
+  /// </summary>
+  /// <param name="timeout">How long running work may take before it is interrupted.</param>
+  /// <param name="caller">
+  /// The session whose SHUTDOWN started the drain, which waits for the drain inside the session's own request:
+  /// the drain does not wait for it, nor counts it, and ends it once that request lets go. Null for none.
+  /// </param>
+  public Task<int> DrainAsync(TimeSpan timeout, ServerSession caller = null)
   {
     lock (drainSync)
     {
       if (drain != null)
         return drain;
       draining = true;
-      return drain = RunDrainAsync(timeout, listeners);
+      return drain = RunDrainAsync(timeout, listeners, caller);
     }
   }
 
@@ -425,7 +433,7 @@ sealed class ServerCore
       await listener.StopAcceptingAsync().ConfigureAwait(false);
   }
 
-  async Task<int> RunDrainAsync(TimeSpan timeout, IReadOnlyList<SocketListener> all)
+  async Task<int> RunDrainAsync(TimeSpan timeout, IReadOnlyList<SocketListener> all, ServerSession caller)
   {
     await StopAcceptingAsync(all).ConfigureAwait(false);
     // Sessions end as they become idle: an autocommit statement finishes, a transaction commits or rolls back, a
@@ -433,16 +441,24 @@ sealed class ServerCore
     var deadline = Environment.TickCount64 + (long)Math.Max(0, timeout.TotalMilliseconds);
     while (!closing)
     {
+      var busy = false;
       foreach (var (id, session) in Sessions)
       {
+        if (session == caller)
+          continue;
         if (session.TryEndIfIdle(ServerSession.ShutdownReason))
           Sessions.TryRemove(id, out _);
+        else
+          busy = true;
       }
-      if (Sessions.IsEmpty || Environment.TickCount64 >= deadline)
+      if (!busy || Environment.TickCount64 >= deadline)
         break;
       await Task.Delay(DrainPoll).ConfigureAwait(false);
     }
-    var interrupted = await EndSessionsAsync(static _ => true, ServerSession.ShutdownReason).ConfigureAwait(false);
+    var interrupted = await EndSessionsAsync(s => s != caller, ServerSession.ShutdownReason).ConfigureAwait(false);
+    // The caller's request is the SHUTDOWN waiting for this drain: the session ends once the request lets go.
+    if (caller != null && Sessions.TryRemove(caller.Id, out _))
+      _ = caller.EndOnceIdleAsync(ServerSession.ShutdownReason);
     drained.TrySetResult();
     return interrupted;
   }

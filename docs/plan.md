@@ -34,6 +34,11 @@ As of 2026-12-12.
 - **Performance:** the first quiet baseline is in perf.md. Pinned to the performance cores, a point query over
   TCP runs at 87% of the floor with inline socket completions; range queries keep a tail that needs a profiler.
   With Z8, a scan's server time is the engine's scan and the stream's pacing, not the encoding.
+- **SQL administration** landed: every administration function is SQL for any client (`CREATE DATABASE`, `CREATE
+  USER ... PASSWORD` with a SCRAM verifier, `GRANT`, `KILL SESSION`, `SHUTDOWN`, `zt_sessions()` and the rest), over
+  the same methods as the protocol's operations. ZoneTree.Sql parses the statements and runs them through a host
+  interface (`ZoneTreeSqlSession.Administration`), and gained table-valued functions a host registers
+  (`CreateTableFunction`); the wire is unchanged.
 - **Left for 1.0:** profiling (range's tail) and the optimization it leads to; soak runs; the protocol frozen; the
   release.
 - **Releases:** ZoneTree.Sql and ZoneTree.Sql.Server stay two products in two repositories, released together at one
@@ -117,7 +122,7 @@ That serves:
 | Statements | A session's statement texts are numbered on first use, inside the request that first uses them | Repeated statements send no text and cost the server no lookup by text, with no extra round trip. |
 | Results | Columnar batches; the first in the response, the rest as a flow-controlled stream | A point query is one frame each way; a large result streams at the reader's pace. |
 | Hosting | A library (`ZoneTreeSqlServer`) that any process hosts, and a daemon (`ztsqld`) built on it | An application can serve the database it already has open, with its own functions and collations. The daemon hosts many databases. |
-| Dialect and administration | ZoneTree.Sql's dialect, unchanged. Administration is protocol operations and ztsql dot commands | No server dialect. No PostgreSQL wire protocol. |
+| Dialect and administration | ZoneTree.Sql's dialect, unchanged. Administration is protocol operations, ztsql dot commands, and ZoneTree.Sql's administration statements and `zt_` table functions, which the server runs | No server dialect: the statements are ZoneTree.Sql's, run through a host interface. No PostgreSQL wire protocol. |
 | Client | `ZoneTree.Sql.Client`, in this repository: a native API shaped like the embedded one, and an ADO.NET provider on it. It depends on ZoneTree.Sql | One `SqlType`, `SqlValue` and `ZoneTreeSqlException`, remote or embedded. |
 | ADO.NET types | Types of their own: `ZoneTreeSqlClientConnection`, `ZoneTreeSqlClientCommand`, `ZoneTreeSqlClientDataReader` and the rest | Embedded and remote code can sit in one application without ambiguity. A shared connection type stays possible later. |
 | Users and roles | A `_system` database in the daemon's data root; `ztsqld init` creates the first administrator | Users and roles change transactionally, without a restart. |
@@ -281,8 +286,8 @@ await using var server = await ZoneTreeSqlServer.StartAsync(new ZoneTreeSqlServe
 - **Listens** on port 9663 by default, and on a Unix socket.
 - **Configuration:** `ztsqld.json`, environment variables and flags, validated at start.
 - **Databases** open on their first session and close after a time without one.
-- **Administration** through protocol operations, which ztsql exposes as dot commands: databases (create, drop,
-  list), users and roles, sessions (list, kill), backup and drain.
+- **Administration** through protocol operations, which ztsql exposes as dot commands, and through SQL: databases
+  (create, drop, list), users and roles, sessions (list, kill), backup and drain.
 - **systemd** readiness notification and socket activation (PureGate.Socket's `StartFromListenerAsync`), and a
   Docker image. One native executable that needs no .NET installed.
 - **Drain:** on SIGTERM or `admin.drain`, stop accepting, send the drain event, let running statements and

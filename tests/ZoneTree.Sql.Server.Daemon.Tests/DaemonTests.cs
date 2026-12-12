@@ -150,6 +150,106 @@ public sealed partial class DaemonTests
   }
 
   [Test]
+  public async Task WhatSqlMakesTheDaemonKeepsAcrossARestart()
+  {
+    Assert.That(await Init(), Is.Zero);
+    using (var stop = new CancellationTokenSource())
+    {
+      var run = await Start(stop.Token);
+      await using (var admin = await Connect(Admin, AdminPassword))
+      {
+        // A session needs a database: a new data root has none, so the first comes through the protocol.
+        await admin.Admin.CreateDatabaseAsync("main");
+        await using var session = await admin.OpenSessionAsync("main");
+        await session.ExecuteAsync("CREATE DATABASE shop");
+        await session.ExecuteAsync("CREATE DATABASE IF NOT EXISTS files SINGLE FILE");
+        Assert.That(Directory.Exists(Path.Combine(root, "databases", "shop")), Is.True);
+        Assert.That(File.Exists(Path.Combine(root, "databases", "files.ztdb")), Is.True);
+        await session.ExecuteAsync($"CREATE USER ada PASSWORD '{ZoneTreeSqlClientAdmin.CreatePasswordVerifier("ada-secret")}'");
+        await session.ExecuteAsync("GRANT WRITE ON DATABASE shop TO ada");
+        await session.ExecuteAsync("GRANT READ ON DATABASE files TO ada");
+
+        await using (var ada = await Connect("ada", "ada-secret"))
+        await using (var shop = await ada.OpenSessionAsync("shop"))
+        {
+          await shop.ExecuteAsync("CREATE TABLE products (name TEXT)");
+          await shop.ExecuteAsync("INSERT INTO products VALUES ('Keyboard')");
+        }
+
+        // The daemon keeps an administrator; a connection cannot drop its own user.
+        var last = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await session.ExecuteAsync($"ALTER USER {Admin} NOADMIN"));
+        Assert.That(last.Message, Does.Contain("at least one administrator"));
+        var own = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await session.ExecuteAsync($"DROP USER {Admin}"));
+        Assert.That(own.Message, Does.Contain("is logged in as"));
+        var taken = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await session.ExecuteAsync("CREATE DATABASE \"x.ztdb\""));
+        Assert.That(taken.Message, Does.Contain(".ztdb"));
+      }
+      stop.Cancel();
+      Assert.That(await run, Is.Zero);
+    }
+
+    // Started again, it serves what SQL made, to the users SQL made, with their roles.
+    using (var stop = new CancellationTokenSource())
+    {
+      var run = await Start(stop.Token);
+      await using var admin = await Connect(Admin, AdminPassword);
+      await using var session = await admin.OpenSessionAsync("main");
+      Assert.That(await Column(session, "SELECT name FROM zt_databases()"), Is.EqualTo(new[] { "files", "main", "shop" }));
+      Assert.That(await Column(session, "SELECT name || ':' || login FROM zt_users()"), Is.EqualTo(new[] { "ada:password", "root:password" }));
+      Assert.That(await Column(session, "SELECT database || ':' || role FROM zt_grants() WHERE user = 'ada'"), Is.EqualTo(new[] { "files:read", "shop:write" }));
+      await using (var ada = await Connect("ada", "ada-secret"))
+      await using (var shop = await ada.OpenSessionAsync("shop"))
+        Assert.That(await shop.ExecuteScalarAsync("SELECT name FROM products"), Is.EqualTo("Keyboard"));
+
+      // BACKUP returns where the backup is, under the data root; DROP takes the database and its roles.
+      Assert.That(await session.ExecuteScalarAsync("BACKUP DATABASE shop TO 'shop-copy'"), Is.EqualTo(Path.Combine(root, "backups", "shop-copy")));
+      using (var copy = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { DataDirectory = Path.Combine(root, "backups", "shop-copy") }))
+      using (var check = copy.OpenSession())
+        Assert.That(check.ExecuteScalar("SELECT name FROM products"), Is.EqualTo("Keyboard"));
+      await session.ExecuteAsync("DROP DATABASE files");
+      Assert.That(File.Exists(Path.Combine(root, "databases", "files.ztdb")), Is.False);
+      Assert.That(await Column(session, "SELECT database FROM zt_grants() WHERE user = 'ada'"), Is.EqualTo(new[] { "shop" }));
+      await session.ExecuteAsync("REVOKE ON DATABASE shop FROM ada");
+      await session.ExecuteAsync("DROP USER ada");
+
+      // SHUTDOWN stops the daemon, which may close the connection before its row arrives.
+      try
+      {
+        Assert.That(await session.ExecuteScalarAsync("SHUTDOWN WITH TIMEOUT 5"), Is.Zero);
+      }
+      catch (ZoneTreeSqlException e) when (e.Code == ZoneTreeSqlErrorCode.Connection)
+      {
+      }
+      Assert.That(await run.WaitAsync(TimeSpan.FromSeconds(30)), Is.Zero);
+    }
+
+    // And once more: the drop, the revoke and the removal stayed.
+    using (var stop = new CancellationTokenSource())
+    {
+      var run = await Start(stop.Token);
+      await using (var admin = await Connect(Admin, AdminPassword))
+      await using (var session = await admin.OpenSessionAsync("main"))
+      {
+        Assert.That(await Column(session, "SELECT name FROM zt_databases()"), Is.EqualTo(new[] { "main", "shop" }));
+        Assert.That(await Column(session, "SELECT name FROM zt_users()"), Is.EqualTo(new[] { Admin }));
+      }
+      stop.Cancel();
+      Assert.That(await run, Is.Zero);
+    }
+  }
+
+  /// <summary>The first column of a query's rows, as text.</summary>
+  static async Task<List<string>> Column(ZoneTreeSqlClientSession session, string sql)
+  {
+    var statement = session.Prepare(sql);
+    var values = new List<string>();
+    while (await statement.StepAsync())
+      values.Add(statement.GetString(0));
+    await statement.ResetAsync();
+    return values;
+  }
+
+  [Test]
   public async Task SigtermDrainsADaemonProcess()
   {
     if (OperatingSystem.IsWindows())
