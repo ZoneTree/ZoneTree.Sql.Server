@@ -62,6 +62,9 @@ sealed class DaemonConfig
   /// <summary>Requests that run longer are logged, with their SQL; zero logs none.</summary>
   public TimeSpan SlowStatementThreshold { get; private init; }
 
+  /// <summary>The databases' storage settings: storage, and databases.&lt;name&gt; for one.</summary>
+  public StorageSettings Storage { get; private init; } = StorageSettings.None;
+
   /// <summary>
   /// A setting: its command-line flag, its environment variable, and how a string value of either applies.
   /// The file's property of the same name is in <see cref="ConfigFile"/>.
@@ -87,6 +90,29 @@ sealed class DaemonConfig
     new("unix-peer-logins", "ZTSQLD_UNIX_PEER_LOGINS", static (c, v) => c.UnixPeerLogins = Boolean(v), IsSwitch: true),
     new("drain-timeout", "ZTSQLD_DRAIN_TIMEOUT", static (c, v) => c.DrainTimeoutSeconds = Seconds(v)),
     new("slow-statement-ms", "ZTSQLD_SLOW_STATEMENT_MS", static (c, v) => c.SlowStatementMs = Milliseconds(v)),
+    // ztsqld.json's storage: every database's, under databases.<name> for one, which only the file gives.
+    new("storage-synchronous", "ZTSQLD_STORAGE_SYNCHRONOUS", static (c, v) => StorageOf(c).Synchronous = v),
+    new("storage-auto-sync-interval-ms", "ZTSQLD_STORAGE_AUTO_SYNC_INTERVAL_MS", static (c, v) => StorageOf(c).AutoSyncIntervalMs = Milliseconds(v)),
+    new("storage-write-concurrency", "ZTSQLD_STORAGE_WRITE_CONCURRENCY", static (c, v) => StorageOf(c).WriteConcurrency = v),
+    new("storage-busy-timeout-ms", "ZTSQLD_STORAGE_BUSY_TIMEOUT_MS", static (c, v) => StorageOf(c).BusyTimeoutMs = Milliseconds(v)),
+    new("storage-mutable-segment-max-item-count", "ZTSQLD_STORAGE_MUTABLE_SEGMENT_MAX_ITEM_COUNT", static (c, v) => StorageOf(c).MutableSegmentMaxItemCount = Integer(v)),
+    new("storage-sparse-array-step-size", "ZTSQLD_STORAGE_SPARSE_ARRAY_STEP_SIZE", static (c, v) => StorageOf(c).SparseArrayStepSize = Integer(v)),
+    new("storage-compress-disk-segments", "ZTSQLD_STORAGE_COMPRESS_DISK_SEGMENTS", static (c, v) => StorageOf(c).CompressDiskSegments = Boolean(v)),
+    new("storage-compression-block-size", "ZTSQLD_STORAGE_COMPRESSION_BLOCK_SIZE", static (c, v) => StorageOf(c).CompressionBlockSize = ByteSize.Parse(v)),
+    new("storage-key-cache-size", "ZTSQLD_STORAGE_KEY_CACHE_SIZE", static (c, v) => StorageOf(c).KeyCacheSize = Integer(v)),
+    new("storage-value-cache-size", "ZTSQLD_STORAGE_VALUE_CACHE_SIZE", static (c, v) => StorageOf(c).ValueCacheSize = Integer(v)),
+    new("storage-row-cache-size", "ZTSQLD_STORAGE_ROW_CACHE_SIZE", static (c, v) => StorageOf(c).RowCacheSize = Integer(v)),
+    new("storage-scan-cache-budget", "ZTSQLD_STORAGE_SCAN_CACHE_BUDGET", static (c, v) => StorageOf(c).ScanCacheBudget = ByteSize.Parse(v)),
+    new("storage-ingest-large-transactions", "ZTSQLD_STORAGE_INGEST_LARGE_TRANSACTIONS", static (c, v) => StorageOf(c).IngestLargeTransactions = Boolean(v)),
+    new("storage-out-of-row-threshold", "ZTSQLD_STORAGE_OUT_OF_ROW_THRESHOLD", static (c, v) => StorageOf(c).OutOfRowThreshold = ByteSize.Parse(v)),
+    new("storage-parallel-scan-threshold", "ZTSQLD_STORAGE_PARALLEL_SCAN_THRESHOLD", static (c, v) => StorageOf(c).ParallelScanThreshold = Long(v)),
+    new("storage-single-file-maximum-extent-size", "ZTSQLD_STORAGE_SINGLE_FILE_MAXIMUM_EXTENT_SIZE", static (c, v) => SingleFileOf(c).MaximumExtentSize = ByteSize.Parse(v)),
+    new("storage-single-file-journal-size", "ZTSQLD_STORAGE_SINGLE_FILE_JOURNAL_SIZE", static (c, v) => SingleFileOf(c).JournalSize = ByteSize.Parse(v)),
+    new("storage-single-file-range-sync-limit", "ZTSQLD_STORAGE_SINGLE_FILE_RANGE_SYNC_LIMIT", static (c, v) => SingleFileOf(c).RangeSyncLimit = ByteSize.Parse(v)),
+    new("storage-single-file-whole-sync-threshold", "ZTSQLD_STORAGE_SINGLE_FILE_WHOLE_SYNC_THRESHOLD", static (c, v) => SingleFileOf(c).WholeSyncThreshold = ByteSize.Parse(v)),
+    new("storage-single-file-truncate-threshold", "ZTSQLD_STORAGE_SINGLE_FILE_TRUNCATE_THRESHOLD", static (c, v) => SingleFileOf(c).TruncateThreshold = ByteSize.Parse(v)),
+    new("storage-single-file-maximum-preallocation", "ZTSQLD_STORAGE_SINGLE_FILE_MAXIMUM_PREALLOCATION", static (c, v) => SingleFileOf(c).MaximumPreallocation = ByteSize.Parse(v)),
+    new("storage-single-file-punch-threshold", "ZTSQLD_STORAGE_SINGLE_FILE_PUNCH_THRESHOLD", static (c, v) => SingleFileOf(c).PunchThreshold = ByteSize.Parse(v)),
   ];
 
   /// <summary>The flags of <c>run</c>: the settings', and <c>config</c>.</summary>
@@ -97,6 +123,10 @@ sealed class DaemonConfig
   public static IEnumerable<string> Variables => Settings.Select(s => s.Variable).Prepend("ZTSQLD_CONFIG");
 
   static TlsModel Tls(ConfigFileModel c) => c.Tls ??= new TlsModel();
+
+  static StorageModel StorageOf(ConfigFileModel c) => c.Storage ??= new StorageModel();
+
+  static SingleFileModel SingleFileOf(ConfigFileModel c) => StorageOf(c).SingleFile ??= new SingleFileModel();
 
   /// <summary>
   /// Reads and validates the settings. The file is <c>--config</c>, else <c>ZTSQLD_CONFIG</c>, else
@@ -237,6 +267,7 @@ sealed class DaemonConfig
     var slow = model.SlowStatementMs ?? 0;
     if (slow < 0 || double.IsNaN(slow) || slow > TimeSpan.MaxValue.TotalMilliseconds / 2)
       errors.Add($"slowStatementMs: {slow.ToString(CultureInfo.InvariantCulture)} is not a number of milliseconds from 0; 0 logs none.");
+    var storage = StorageSettings.Validate(model.Storage, model.Databases, errors);
 
     if (errors.Count > 0)
       throw new DaemonConfigException(errors);
@@ -260,6 +291,7 @@ sealed class DaemonConfig
       UnixPeerLogins = peerLogins,
       DrainTimeout = TimeSpan.FromSeconds(drain),
       SlowStatementThreshold = TimeSpan.FromMilliseconds(slow),
+      Storage = storage,
     };
   }
 
@@ -379,6 +411,11 @@ sealed class DaemonConfig
           ? number
           : throw new FormatException($"'{value}' is not a whole number.");
 
+  static long Long(string value) =>
+      long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var number)
+          ? number
+          : throw new FormatException($"'{value}' is not a whole number.");
+
   static bool Boolean(string value) => value.ToLowerInvariant() switch
   {
     "true" or "1" or "yes" or "on" => true,
@@ -467,6 +504,12 @@ sealed class ConfigFileModel
 
   /// <summary>Requests that run longer than this are logged with their SQL; 0, the default, logs none.</summary>
   public double? SlowStatementMs { get; set; }
+
+  /// <summary>The storage settings of every database the daemon serves.</summary>
+  public StorageModel Storage { get; set; }
+
+  /// <summary>A database's own storage settings, by its name, over those of storage.</summary>
+  public Dictionary<string, StorageModel> Databases { get; set; }
 }
 
 /// <summary>
@@ -496,6 +539,9 @@ sealed class ByteSize : JsonConverter<long?>
   public static long Parse(string value)
   {
     var text = value.Trim();
+    // A negative size, for the settings that take one (singleFile.wholeSyncThreshold); others refuse it.
+    if (text.StartsWith('-') && text.Length > 1 && char.IsAsciiDigit(text[1]))
+      return -Parse(text[1..]);
     var digits = 0;
     while (digits < text.Length && char.IsAsciiDigit(text[digits]))
       ++digits;

@@ -53,6 +53,31 @@ public sealed partial class DaemonTests
       ZoneTreeSqlClient.ConnectAsync(new ZoneTreeSqlClientOptions { UnixSocket = socket, User = user, Password = password });
 
   [Test]
+  public async Task EachDatabaseOpensWithItsStorageSettings()
+  {
+    Assert.That(await Init(), Is.Zero);
+    var file = Path.Combine(root, "ztsqld.json");
+    var json = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(file)).AsObject();
+    json["storage"] = new System.Text.Json.Nodes.JsonObject { ["synchronous"] = "full", ["rowCacheSize"] = 0 };
+    json["databases"] = new System.Text.Json.Nodes.JsonObject { ["shop"] = new System.Text.Json.Nodes.JsonObject { ["synchronous"] = "normal" } };
+    File.WriteAllText(file, json.ToJsonString());
+    using var stop = new CancellationTokenSource();
+    var run = await Start(stop.Token);
+    await using (var admin = await Connect(Admin, AdminPassword))
+    {
+      await using (var main = await admin.OpenSessionAsync("main"))
+      {
+        Assert.That(await main.ExecuteScalarAsync("PRAGMA synchronous"), Is.EqualTo(2L), "storage's, as the daemon opened it.");
+        await main.ExecuteAsync("CREATE DATABASE shop");
+      }
+      await using var shop = await admin.OpenSessionAsync("shop");
+      Assert.That(await shop.ExecuteScalarAsync("PRAGMA synchronous"), Is.EqualTo(1L), "Its own, made while the daemon runs.");
+    }
+    stop.Cancel();
+    Assert.That(await run, Is.Zero);
+  }
+
+  [Test]
   public async Task InitMakesTheDataRootOnce()
   {
     Assert.That(await Init(), Is.Zero);

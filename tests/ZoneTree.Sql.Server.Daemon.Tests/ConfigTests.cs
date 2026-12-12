@@ -36,6 +36,93 @@ public sealed class ConfigTests
   }
 
   [Test]
+  public void StorageSettingsComeFromTheFileTheEnvironmentAndTheFlags()
+  {
+    var file = Write($$"""
+        {
+          "dataRoot": "{{J(PathOf("data"))}}",
+          "storage": {
+            "synchronous": "full",
+            "writeConcurrency": "serialized",
+            "busyTimeoutMs": 250,
+            "mutableSegmentMaxItemCount": 50000,
+            "compressionBlockSize": "8MiB",
+            "rowCacheSize": 0,
+            "scanCacheBudget": "1GiB",
+            "outOfRowThreshold": "16KiB",
+            "singleFile": { "journalSize": "4MiB", "wholeSyncThreshold": -1 }
+          },
+          "databases": {
+            "Billing": { "synchronous": "normal", "singleFile": { "punchThreshold": "1MiB" } }
+          }
+        }
+        """);
+    var config = DaemonConfig.Load(Flags("--config", file, "--storage-key-cache-size", "4096"),
+        Environment(("ZTSQLD_STORAGE_SPARSE_ARRAY_STEP_SIZE", "32"), ("ZTSQLD_STORAGE_KEY_CACHE_SIZE", "2048"),
+            ("ZTSQLD_STORAGE_SINGLE_FILE_MAXIMUM_PREALLOCATION", "0")));
+    var shop = new ZoneTreeSqlOptions();
+    config.Storage.Apply("shop", shop);
+    Assert.That((shop.Synchronous, shop.WriteConcurrency, shop.BusyTimeout, shop.MutableSegmentMaxItemCount),
+        Is.EqualTo((SynchronousMode.Full, WriteConcurrency.Serialized, TimeSpan.FromMilliseconds(250), 50_000)));
+    Assert.That((shop.CompressionBlockSize, shop.RowCacheSize, shop.ScanCacheBudget, shop.OutOfRowThreshold),
+        Is.EqualTo((8 << 20, 0, 1L << 30, 16 << 10)));
+    Assert.That((shop.SparseArrayStepSize, shop.KeyCacheSize), Is.EqualTo((32, 4096)), "The environment, and a flag over it.");
+    var container = shop.SingleFileOptions;
+    Assert.That((container.JournalSize, container.WholeSyncThreshold, container.MaximumPreallocation, container.PunchThreshold),
+        Is.EqualTo((4L << 20, -1L, 0L, 0L)));
+    var defaults = new ZoneTreeSqlOptions();
+    Assert.That((shop.ValueCacheSize, shop.CompressDiskSegments, shop.ParallelScanThreshold, shop.AutoSyncInterval),
+        Is.EqualTo((defaults.ValueCacheSize, defaults.CompressDiskSegments, defaults.ParallelScanThreshold, defaults.AutoSyncInterval)),
+        "What none of them gives keeps ZoneTree.Sql's default.");
+
+    var billing = new ZoneTreeSqlOptions();
+    config.Storage.Apply("billing", billing);
+    Assert.That(billing.Synchronous, Is.EqualTo(SynchronousMode.Normal), "Its own, by its name without regard to case.");
+    Assert.That(billing.WriteConcurrency, Is.EqualTo(WriteConcurrency.Serialized), "storage's, where it gives none.");
+    Assert.That((billing.SingleFileOptions.JournalSize, billing.SingleFileOptions.PunchThreshold), Is.EqualTo((4L << 20, 1L << 20)));
+
+    var none = new ZoneTreeSqlOptions();
+    DaemonConfig.Load(Flags("--data", PathOf("data")), Environment()).Storage.Apply("shop", none);
+    Assert.That((none.Synchronous, none.RowCacheSize, none.SingleFileOptions), Is.EqualTo((defaults.Synchronous, defaults.RowCacheSize, (ZoneTree.AbstractFileStream.SingleFile.SingleFileOptions)null)));
+  }
+
+  [Test]
+  public void StorageSettingsThatCannotHoldStopTheStart()
+  {
+    var file = Write($$"""
+        {
+          "dataRoot": "{{J(PathOf("data"))}}",
+          "storage": {
+            "synchronous": "sometimes",
+            "writeConcurrency": "parallel",
+            "busyTimeoutMs": -1,
+            "compressionBlockSize": "512KiB",
+            "keyCacheSize": 0,
+            "outOfRowThreshold": "4GiB",
+            "singleFile": { "maximumExtentSize": 5000, "journalSize": "32KiB", "maximumPreallocation": 1000 }
+          },
+          "databases": { "shop": { "rowCacheSize": -5, "parallelScanThreshold": -1 } }
+        }
+        """);
+    var e = Assert.Throws<DaemonConfigException>(() => DaemonConfig.Load(Flags("--config", file), Environment()));
+    Assert.That(e.Errors.Select(error => error[..error.IndexOf(':')]), Is.EquivalentTo(new[]
+    {
+      "storage.synchronous", "storage.writeConcurrency", "storage.busyTimeoutMs", "storage.compressionBlockSize", "storage.keyCacheSize",
+      "storage.outOfRowThreshold", "storage.singleFile.maximumExtentSize", "storage.singleFile.journalSize",
+      "storage.singleFile.maximumPreallocation", "databases.shop.rowCacheSize", "databases.shop.parallelScanThreshold",
+    }));
+    Assert.That(e.Errors, Has.Some.EqualTo("storage.synchronous: 'sometimes' is off, normal or full."));
+    Assert.That(e.Errors, Has.Some.EqualTo("storage.compressionBlockSize: 524288 bytes is not from 1 MiB to 64 MiB."));
+
+    // A misspelled setting is no setting: the file is refused.
+    file = Write($$"""{ "dataRoot": "{{J(PathOf("data"))}}", "storage": { "syncronous": "full" } }""");
+    e = Assert.Throws<DaemonConfigException>(() => DaemonConfig.Load(Flags("--config", file), Environment()));
+    Assert.That(e.Message, Does.Contain("syncronous"));
+    e = Assert.Throws<DaemonConfigException>(() => DaemonConfig.Load(Flags("--data", PathOf("data"), "--storage-row-cache-size", "many"), Environment()));
+    Assert.That(e.Message, Does.Contain("--storage-row-cache-size: 'many' is not a whole number."));
+  }
+
+  [Test]
   public void TheFileThenTheEnvironmentThenTheFlags()
   {
     var file = Write($$"""

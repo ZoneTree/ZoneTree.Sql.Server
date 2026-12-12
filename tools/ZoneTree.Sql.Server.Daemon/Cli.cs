@@ -242,6 +242,16 @@ static class Cli
         unixPeerLogins                 ZTSQLD_UNIX_PEER_LOGINS                    --unix-peer-logins
         drainTimeoutSeconds            ZTSQLD_DRAIN_TIMEOUT                       --drain-timeout <seconds>
         slowStatementMs                ZTSQLD_SLOW_STATEMENT_MS                   --slow-statement-ms <ms>
+        storage.<setting>              ZTSQLD_STORAGE_<SETTING>                   --storage-<setting> <value>
+
+      Storage, for every database served (ZoneTree.Sql's options; databases.<name>.<setting> in ztsqld.json
+      overrides one database's): synchronous <off|normal|full>, autoSyncIntervalMs, writeConcurrency
+      <optimistic|serialized>, busyTimeoutMs, mutableSegmentMaxItemCount, sparseArrayStepSize, compressDiskSegments,
+      compressionBlockSize, keyCacheSize, valueCacheSize, rowCacheSize, scanCacheBudget, ingestLargeTransactions,
+      outOfRowThreshold, parallelScanThreshold; and for a database in one file, singleFile.maximumExtentSize,
+      journalSize, rangeSyncLimit, wholeSyncThreshold, truncateThreshold, maximumPreallocation, punchThreshold
+      (ZTSQLD_STORAGE_SINGLE_FILE_<SETTING>, --storage-single-file-<setting>). What none gives keeps ZoneTree.Sql's
+      default; a database takes them when it opens.
 
       Defaults: listen {DaemonConfig.DefaultListen}; {DaemonConfig.DefaultMaxConnections} connections; {DaemonConfig.DefaultMaxActiveSessionsPerConnection} active sessions per
       connection; no memory or parallelism cap; a {DaemonConfig.DefaultDrainTimeoutSeconds:0} s drain; no slow-statement log

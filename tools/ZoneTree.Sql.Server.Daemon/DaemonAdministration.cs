@@ -6,15 +6,15 @@ namespace ZoneTree.Sql.Server.Daemon;
 /// The daemon's side of the administration operations: databases are directories and files under the data root,
 /// users are rows of <c>_system</c>. The server calls one change at a time.
 /// </summary>
-sealed class DaemonAdministration(DataRoot root, SystemDatabase system) : IZoneTreeSqlServerAdministration
+sealed class DaemonAdministration(DataRoot root, SystemDatabase system, StorageSettings storage) : IZoneTreeSqlServerAdministration
 {
   // Where each database the daemon opened lives, to close and delete it when it is dropped.
   readonly ConcurrentDictionary<ZoneTreeSqlDatabase, (string Name, string Path, bool SingleFile)> opened = new(ReferenceEqualityComparer.Instance);
 
-  /// <summary>Opens a database of the data root, as the daemon does at start.</summary>
+  /// <summary>Opens a database of the data root, as the daemon does at start, with its storage settings.</summary>
   public ZoneTreeSqlDatabase Open(string name, string path, bool singleFile)
   {
-    var database = root.Open(path, singleFile);
+    var database = root.Open(path, singleFile, options => storage.Apply(name, options));
     opened[database] = (name, path, singleFile);
     return database;
   }

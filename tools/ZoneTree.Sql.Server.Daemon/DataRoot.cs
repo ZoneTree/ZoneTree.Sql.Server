@@ -63,18 +63,20 @@ sealed class DataRoot(string path)
       yield return (System.IO.Path.GetFileNameWithoutExtension(file), file, true);
   }
 
-  /// <summary>Opens a database, creating it when it does not exist.</summary>
-  public ZoneTreeSqlDatabase Open(string path, bool singleFile)
+  /// <summary>Opens a database, creating it when it does not exist, with its storage settings, if any.</summary>
+  public ZoneTreeSqlDatabase Open(string path, bool singleFile, Action<ZoneTreeSqlOptions> storage = null)
   {
     if (singleFile)
       Directory.CreateDirectory(Temp);
-    return ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions
+    var options = new ZoneTreeSqlOptions
     {
       DataDirectory = path,
       SingleFile = singleFile,
       // A directory database spills into a temp directory of its own; a file's spills stay in the data root too.
       TempDirectory = singleFile ? Temp : null,
-    });
+    };
+    storage?.Invoke(options);
+    return ZoneTreeSqlDatabase.Open(options);
   }
 
   /// <summary>Deletes what statements of single-file databases spilled before a crash; nothing else uses temp/.</summary>

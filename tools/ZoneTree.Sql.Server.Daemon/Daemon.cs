@@ -38,7 +38,7 @@ static class Daemon
       clientRoots = LoadClientRoots(config);
       root.CleanTemp();
       system = SystemDatabase.Open(root.SystemDatabase);
-      administration = new DaemonAdministration(root, system);
+      administration = new DaemonAdministration(root, system, config.Storage);
       var options = new ZoneTreeSqlServerOptions
       {
         NodeId = "ztsqld",
