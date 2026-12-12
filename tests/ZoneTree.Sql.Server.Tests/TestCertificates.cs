@@ -6,7 +6,8 @@ namespace ZoneTree.Sql.Server.Tests;
 
 /// <summary>
 /// Certificates made for a test: authorities, and the server and client certificates they sign. Each comes with
-/// its private key, loaded through PKCS#12 so the TLS stack can use the key on every platform.
+/// its private key, loaded through PKCS#12 so the TLS stack can use the key on every platform, and exportable, as
+/// tests write them to files (macOS refuses to export a key loaded otherwise).
 /// </summary>
 public static class TestCertificates
 {
@@ -22,7 +23,7 @@ public static class TestCertificates
     request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, true));
     request.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(request.PublicKey, false));
     using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-7), DateTimeOffset.UtcNow.AddYears(1));
-    return X509CertificateLoader.LoadPkcs12(certificate.Export(X509ContentType.Pkcs12), null);
+    return X509CertificateLoader.LoadPkcs12(certificate.Export(X509ContentType.Pkcs12), null, X509KeyStorageFlags.Exportable);
   }
 
   /// <summary>A server certificate the authority signs, for localhost and 127.0.0.1.</summary>
@@ -67,6 +68,6 @@ public static class TestCertificates
     serial[0] &= 0x7F;
     using var issued = request.Create(authority, notBefore, notAfter, serial);
     using var withKey = issued.CopyWithPrivateKey(key);
-    return X509CertificateLoader.LoadPkcs12(withKey.Export(X509ContentType.Pkcs12), null);
+    return X509CertificateLoader.LoadPkcs12(withKey.Export(X509ContentType.Pkcs12), null, X509KeyStorageFlags.Exportable);
   }
 }

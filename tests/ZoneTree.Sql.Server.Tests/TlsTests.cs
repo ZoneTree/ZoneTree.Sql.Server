@@ -25,7 +25,7 @@ public sealed class TlsTests
     request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension([new Oid("1.3.6.1.5.5.7.3.1")], false));
     var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(1));
     // A key the TLS stack can use on every platform.
-    return X509CertificateLoader.LoadPkcs12(certificate.Export(X509ContentType.Pfx), null);
+    return X509CertificateLoader.LoadPkcs12(certificate.Export(X509ContentType.Pfx), null, X509KeyStorageFlags.Exportable);
   }
 
   static async Task<(ZoneTreeSqlServer Server, ZoneTreeSqlDatabase Database, int Port)> Start(X509Certificate2 certificate)
