@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -16,6 +17,13 @@ namespace ZoneTree.Sql.Protocol;
 static class Scram
 {
   public const int DefaultIterations = 4096;
+
+  /// <summary>The most PBKDF2 iterations a credential may ask of a client.</summary>
+  public const int MaxIterations = 10_000_000;
+
+  /// <summary>The longest salt a credential may have.</summary>
+  public const int MaxSaltBytes = 1024;
+
   const int NonceBytes = 24;
   const int SaltBytes = 16;
 
@@ -36,6 +44,57 @@ static class Scram
 
   static byte[] SaltedPassword(string password, byte[] salt, int iterations) =>
       Rfc2898DeriveBytes.Pbkdf2(Encoding.UTF8.GetBytes(password.Normalize(NormalizationForm.FormKC)), salt, iterations, HashAlgorithmName.SHA256, 32);
+
+  /// <summary>How a verifier in PostgreSQL's format starts.</summary>
+  const string VerifierPrefix = "SCRAM-SHA-256$";
+
+  /// <summary>
+  /// A credential as PostgreSQL stores a SCRAM-SHA-256 password and takes one in <c>CREATE ROLE ... PASSWORD</c>:
+  /// <c>SCRAM-SHA-256$&lt;iterations&gt;:&lt;salt&gt;$&lt;StoredKey&gt;:&lt;ServerKey&gt;</c>, each part in base64.
+  /// </summary>
+  public static string FormatVerifier(ScramCredential credential) =>
+      string.Create(CultureInfo.InvariantCulture,
+          $"{VerifierPrefix}{credential.Iterations}:{Convert.ToBase64String(credential.Salt)}${Convert.ToBase64String(credential.StoredKey)}:{Convert.ToBase64String(credential.ServerKey)}");
+
+  /// <summary>
+  /// Reads a verifier <see cref="FormatVerifier"/> writes; false for any other text, and for a salt, keys or
+  /// iterations out of a credential's range.
+  /// </summary>
+  public static bool TryParseVerifier(string text, out ScramCredential credential)
+  {
+    credential = null;
+    if (text == null || !text.StartsWith(VerifierPrefix, StringComparison.Ordinal))
+      return false;
+    var rest = text.AsSpan(VerifierPrefix.Length);
+    var dollar = rest.IndexOf('$');
+    if (dollar < 0)
+      return false;
+    var parameters = rest[..dollar];
+    var keys = rest[(dollar + 1)..];
+    var colon = parameters.IndexOf(':');
+    var keysColon = keys.IndexOf(':');
+    if (colon < 0 || keysColon < 0
+        || !int.TryParse(parameters[..colon], NumberStyles.None, CultureInfo.InvariantCulture, out var iterations)
+        || iterations < DefaultIterations || iterations > MaxIterations
+        || !TryBase64(parameters[(colon + 1)..], out var salt) || salt.Length is 0 or > MaxSaltBytes
+        || !TryBase64(keys[..keysColon], out var storedKey) || storedKey.Length != 32
+        || !TryBase64(keys[(keysColon + 1)..], out var serverKey) || serverKey.Length != 32)
+      return false;
+    credential = new ScramCredential(salt, iterations, storedKey, serverKey);
+    return true;
+  }
+
+  static bool TryBase64(ReadOnlySpan<char> text, out byte[] bytes)
+  {
+    var buffer = new byte[text.Length / 4 * 3 + 3];
+    if (!Convert.TryFromBase64Chars(text, buffer, out var written))
+    {
+      bytes = null;
+      return false;
+    }
+    bytes = buffer[..written];
+    return true;
+  }
 
   public static string ChallengeSignature(ScramCredential credential) =>
       $"s={Convert.ToBase64String(credential.Salt)},i={credential.Iterations}";
@@ -62,7 +121,7 @@ static class Scram
       else if (part.StartsWith("i=", StringComparison.Ordinal) && !int.TryParse(part.AsSpan(2), out iterations))
         return false;
     }
-    return salt != null && iterations >= DefaultIterations && iterations <= 10_000_000;
+    return salt != null && iterations >= DefaultIterations && iterations <= MaxIterations;
   }
 
   /// <summary>RFC 5802's AuthMessage: client-first-message-bare, server-first-message, client-final-message-without-proof.</summary>

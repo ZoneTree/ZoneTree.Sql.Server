@@ -127,6 +127,23 @@ public sealed class ZoneTreeSqlClientAdmin
     await RequestAsync(WireProtocol.SetUser, request, cancellationToken).ConfigureAwait(false);
   }
 
+  /// <summary>
+  /// Makes the SCRAM-SHA-256 verifier of a password, for SQL's <c>CREATE USER name PASSWORD '...'</c> and
+  /// <c>ALTER USER name PASSWORD '...'</c>, which take no password: what the server keeps of it, with a new random
+  /// salt, in PostgreSQL's format (<c>SCRAM-SHA-256$&lt;iterations&gt;:&lt;salt&gt;$&lt;StoredKey&gt;:&lt;ServerKey&gt;</c>).
+  /// It is made here, so the password never leaves the client. A verifier cannot log in as the user, but whoever
+  /// reads it can test guesses of the password against it: keep it as you would a password's hash.
+  /// </summary>
+  /// <param name="password">The password.</param>
+  /// <param name="iterations">The PBKDF2 iterations a login computes, from 4096 to 10,000,000.</param>
+  public static string CreatePasswordVerifier(string password, int iterations = Scram.DefaultIterations)
+  {
+    ArgumentException.ThrowIfNullOrEmpty(password);
+    ArgumentOutOfRangeException.ThrowIfLessThan(iterations, Scram.DefaultIterations);
+    ArgumentOutOfRangeException.ThrowIfGreaterThan(iterations, Scram.MaxIterations);
+    return Scram.FormatVerifier(Scram.Derive(password, Scram.NewSalt(), iterations));
+  }
+
   static void WriteRoles(WireBuffer request, IReadOnlyDictionary<string, ZoneTreeSqlClientRole> roles)
   {
     request.WriteVarint((ulong)(roles?.Count ?? 0));
