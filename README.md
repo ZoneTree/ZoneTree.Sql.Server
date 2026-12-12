@@ -14,21 +14,37 @@ ZoneTree.Sql.Server combines the [ZoneTree](https://github.com/ZoneTree/ZoneTree
 
 Run it as **ztsqld**, a standalone native executable, or host it within your own application using **ZoneTree.Sql.Server**. Connect through **ZoneTree.Sql.Client**, with its native API and ADO.NET provider, or through the **ztsql** interactive shell.
 
-- **The same results as embedded.** A statement returns the same rows, types and errors through the server as in
-  process: SQLite's sqllogictest corpus, 5.9 million records, matches byte for byte.
-- **Low latency.** A point query takes 10.8 µs at the median over a Unix socket. A repeated statement sends only its
-  number and parameters; results travel in columnar batches the client reads in place; large results stream at the
-  reader's pace, and a large value is fetched only as far as it is read.
-- **One round trip per transaction.** A batch of statements runs in one round trip, and an atomic batch runs as
-  one transaction that the server retries on conflicts.
-- **Many sessions, one connection.** Connections are multiplexed by
-  [PureGate.Socket](https://github.com/PureGate/PureGate.Socket), so clients need no connection pooler.
-- **Secure by default.** SCRAM-SHA-256 passwords that never travel, TLS and mutual TLS, users bound to client
-  certificates, per-database roles, and no network exposure without authentication and TLS unless you allow it.
-- **Administered with SQL.** `CREATE DATABASE`, `CREATE USER`, `GRANT`, `BACKUP DATABASE`, `KILL SESSION`,
+- **Low latency.** A point query takes 10.8 µs at the median over a Unix socket. Prepared statements send only
+  a statement identifier and parameters after the initial preparation. Results travel in columnar batches that
+  the client reads in place, with streaming at the reader's pace and incremental reads of large values.
+- **SQL and transactions.** SQLite-style SQL, strict column types, and ACID transactions with serializable isolation
+  by default, powered by ZoneTree.Sql.
+- **Atomic batches in one round trip.** Execute multiple statements as a single transaction, with automatic
+  server-side retries on transaction conflicts.
+- **Many sessions, one connection.** Multiplexed connections allow clients to run concurrent sessions without an
+  external connection pooler.
+- **Secure by default.** SCRAM-SHA-256 authentication, TLS and mutual TLS, certificate-bound users, per-database
+  roles, and no non-loopback network exposure without authentication and TLS unless explicitly allowed.
+- **SQL administration.** `CREATE DATABASE`, `CREATE USER`, `GRANT`, `BACKUP DATABASE`, `KILL SESSION`,
   `SHUTDOWN`, and live views such as `zt_sessions()`, from any client.
-- **Ready to operate.** ztsqld is one native executable, with systemd and Docker samples, graceful drains,
-  metrics, a slow-statement log, and every ZoneTree storage setting in its configuration file.
+- **Deployment and operations.** A standalone native executable, systemd and Docker samples, graceful shutdown,
+  metrics, slow-statement logging, and configurable database storage settings.
+
+## Performance
+
+Measured with .NET 11, Native AOT, Release builds, server and client on one machine:
+
+| Workload | Result | Setup |
+| --- | --- | --- |
+| Point query by key | 76,000 queries/s; 10.8 µs median | 1 client thread, Unix socket, pinned to performance cores |
+| Range query, 50 rows | 28,000 queries/s; 30.7 µs median | 1 client thread, Unix socket, pinned to performance cores |
+| Table scan | 12 million rows/s | 1 client thread, Unix socket, pinned to performance cores |
+| Point query by key | 75,000 queries/s; p99 17 µs | 1 client thread, TCP with inline completions, pinned to performance cores |
+| Point query by key | 276,000 queries/s | 16 client threads, TCP |
+| Transfer: an atomic batch of two updates | 174,000 transactions/s | 16 client threads, TCP |
+
+The methods, the full tables and how to run the benchmarks are in
+[perf.md](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf.md).
 
 ## Install
 
@@ -75,11 +91,13 @@ ztsqld run --data /var/lib/ztsqld                  # listens on 127.0.0.1:9663 a
 ```
 
 `init` creates the data root with its users and a database named `main`, and writes a `ztsqld.json` to edit. Then
-connect as the administrator and set up the rest with SQL:
+connect as the administrator and create the application database and user:
 
 ```bash
 ztsql zt://admin@localhost/main
 ```
+
+Generate a password verifier with the `.verifier` command in ztsql, then substitute its output below.
 
 ```sql
 CREATE DATABASE shop;
@@ -410,31 +428,16 @@ checkpoints and closes the databases, and exits with 0.
 - **Sessions** are listed live, with what each one runs and for how long, by `zt_sessions()`, `.sessions` in ztsql
   and `ListSessionsAsync`.
 
-## Performance
-
-Measured with .NET 11, Native AOT, Release builds, server and client on one machine:
-
-| Workload | Result | Setup |
-| --- | --- | --- |
-| Point query by key | 76,000 queries/s; 10.8 µs median | 1 client thread, Unix socket, pinned to performance cores |
-| Range query, 50 rows | 28,000 queries/s; 30.7 µs median | 1 client thread, Unix socket, pinned to performance cores |
-| Table scan | 12 million rows/s | 1 client thread, Unix socket, pinned to performance cores |
-| Point query by key | 75,000 queries/s; p99 17 µs | 1 client thread, TCP with inline completions, pinned to performance cores |
-| Point query by key | 276,000 queries/s | 16 client threads, TCP |
-| Transfer: an atomic batch of two updates | 174,000 transactions/s | 16 client threads, TCP |
-
-The methods, the full tables and how to run the benchmarks are in
-[perf.md](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf.md).
-
 ## Correctness
 
-- **The same results as embedded.** SQLite's whole sqllogictest corpus, 5.9 million records, gives byte-identical
-  results through the server and in process, including with every value stored out of row and every result
-  streamed a row at a time.
-- **No commit lost or applied twice.** Chaos runs cut connections and kill sessions during money transfers, and
-  crash runs kill ztsqld with `SIGKILL` mid-commit; afterwards every acknowledged transfer is present exactly once.
-- **Nothing a client sends can crash, hang or exhaust the server.** A protocol fuzzer has sent more than 200
-  million malformed and valid frames, at the request handler and over sockets.
+- **SQL result parity.** Running SQLite's sqllogictest corpus (5.9 million records) through the server produces
+  byte-identical results to running it directly through ZoneTree.Sql, including with every value stored out of row
+  and every result streamed a row at a time. This measures server-to-engine parity, not SQLite compatibility.
+- **Transaction and crash recovery.** Chaos tests cut connections and kill sessions during money transfers; crash
+  tests kill ztsqld with `SIGKILL` mid-commit. Every acknowledged transfer in these tests is present exactly once
+  after recovery.
+- **Protocol robustness.** The protocol fuzzer has exercised more than 200 million malformed and valid frames,
+  both at the request handler and over sockets.
 
 The tools, their options and their results are in
 [testing.md](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/testing.md).
