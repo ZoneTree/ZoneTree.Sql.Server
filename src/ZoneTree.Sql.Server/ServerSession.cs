@@ -15,6 +15,9 @@ sealed class ServerSession
   /// <summary>The rows of one batch at most, so a scan of narrow rows still streams.</summary>
   const int MaxBatchRows = 64 * 1024;
 
+  /// <summary>The rows of a chunk staged at once, at most: a scan's chunk; a buffered result's goes in slices.</summary>
+  const int SliceRows = 2048;
+
   /// <summary>Why the server ended a session, as its client is told.</summary>
   public const string KilledReason = "an administrator ended it";
   public const string ShutdownReason = "the server is shutting down";
@@ -32,9 +35,13 @@ sealed class ServerSession
   readonly Func<ZoneTreeSqlSession, int> atomicBody;
   readonly ServerCore core;
   // A TEXT or BLOB value longer than this travels as a reference; the columns of the batch being staged that
-  // may hold one, by their type.
+  // may hold one, by their type, and the columns' types.
   readonly long largeValueBytes;
   int[] largeColumns = [];
+  Types.SqlType[] columnTypes = [];
+  // What each row of a chunk adds to the batch, measured before its columns are copied (MeasureRows), a slice of
+  // the chunk at a time.
+  long[] rowBytes;
   // The statements whose columns the response being built carries: forgotten again if it is cut back.
   readonly List<(ServerStatement Entry, int Index)> sentColumns = [];
   volatile bool closed;
@@ -105,6 +112,9 @@ sealed class ServerSession
 
   /// <summary>The response of the last execution.</summary>
   internal WireBuffer Response => response;
+
+  /// <summary>The batch staged last.</summary>
+  internal BatchWriter Batch => batch;
 
   /// <summary>Runs an execute request, writing its response into <see cref="Response"/>.</summary>
   [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
@@ -446,8 +456,8 @@ sealed class ServerSession
   }
 
   /// <summary>
-  /// Stages the current row and the rows after it into <see cref="batch"/> until the budget fills or the rows
-  /// end. Returns true when rows remain: the statement is then positioned on the next row to send, or, when the
+  /// Stages the current row and the rows after it into <see cref="batch"/>, a chunk's columns at a time, until the
+  /// budget fills or the rows end. Returns true when rows remain: the statement is then positioned on the next row to send, or, when the
   /// batch <see cref="BatchWriter.HasReferences"/>, on its last row, whose large values the client reads next.
   /// </summary>
   [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
@@ -457,7 +467,7 @@ sealed class ServerSession
     var large = LargeColumns(statement, columns);
     while (true)
     {
-      var fit = StageRow(statement, columns, large);
+      var fit = StageChunk(statement, columns, large, budget, maxRows);
       if (fit != RowFit.Staged)
         return true;
       var full = batch.Rows >= maxRows || batch.Bytes >= budget;
@@ -474,25 +484,144 @@ sealed class ServerSession
   /// Stages every remaining row, for a statement of an atomic execution: its rows are read inside its transaction,
   /// so every value travels with its row, and the response must fit a message.
   /// </summary>
-  void StageAll(ZoneTreeSqlStatement statement, int columns)
+  internal void StageAll(ZoneTreeSqlStatement statement, int columns)
   {
     batch.Begin(columns);
     var large = LargeColumns(statement, columns);
     do
     {
-      // A value that cannot fit is refused before it is read.
-      for (var i = 0; i < large; ++i)
+      var count = Math.Min(statement.ChunkRows, SliceRows);
+      if (CanCopy(statement, columns, count))
       {
-        if (statement.GetLength(largeColumns[i]) > WireProtocol.MaxPayloadBytes)
+        // A value that cannot fit is refused before it is read, and so is a row past the response's limit.
+        var staged = MeasureRows(statement, columns, count, WireProtocol.MaxPayloadBytes, WireProtocol.MaxPayloadBytes - response.Length + 1L, out var full);
+        if (full || staged < count)
           throw ResponseTooBig();
+        CopyRows(statement, columns, count);
+        statement.Advance(count - 1);
+        continue;
       }
-      if (StageRow(statement, columns, 0) != RowFit.Staged)
-        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Mismatch,
-            "A result column changed its type between rows, which an atomic execution cannot send in one batch.");
-      if (response.Length + batch.Bytes > WireProtocol.MaxPayloadBytes)
-        throw ResponseTooBig();
+      for (var i = 0; i < count; ++i)
+      {
+        if (i > 0)
+          statement.Advance(1);
+        StageRowOfAll(statement, columns, large);
+      }
     }
     while (statement.Step());
+  }
+
+  /// <summary>Stages the current row for <see cref="StageAll"/>, through the getters.</summary>
+  void StageRowOfAll(ZoneTreeSqlStatement statement, int columns, int large)
+  {
+    for (var i = 0; i < large; ++i)
+    {
+      if (statement.GetLength(largeColumns[i]) > WireProtocol.MaxPayloadBytes)
+        throw ResponseTooBig();
+    }
+    if (StageRow(statement, columns, 0) != RowFit.Staged)
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Mismatch,
+          "A result column changed its type between rows, which an atomic execution cannot send in one batch.");
+    if (response.Length + batch.Bytes > WireProtocol.MaxPayloadBytes)
+      throw ResponseTooBig();
+  }
+
+  /// <summary>
+  /// Stages the current row and the rows after it in the current chunk, copying each column's values at once, until the
+  /// batch is full or the chunk ends; a row with a value past the limit ends the batch, staged with references. Leaves
+  /// the statement on the last row staged, or on the row that did not fit. A chunk the copy cannot take as the getters
+  /// would read it goes a row at a time (<see cref="StageRows"/>).
+  /// </summary>
+  RowFit StageChunk(ZoneTreeSqlStatement statement, int columns, int large, long budget, int maxRows)
+  {
+    var count = Math.Min(Math.Min(statement.ChunkRows, maxRows - batch.Rows), SliceRows);
+    if (!CanCopy(statement, columns, count))
+      return StageRows(statement, columns, large, count, budget, maxRows);
+    var staged = MeasureRows(statement, columns, count, largeValueBytes, budget, out var full);
+    CopyRows(statement, columns, staged);
+    if (!full && staged < count)
+    {
+      statement.Advance(staged);
+      return StageRowWithReferences(statement, columns);
+    }
+    statement.Advance(staged - 1);
+    return RowFit.Staged;
+  }
+
+  /// <summary>
+  /// Stages up to <paramref name="count"/> rows of the current chunk a row at a time, through the getters, as
+  /// <see cref="StageChunk"/> does, and leaves the statement where it does.
+  /// </summary>
+  RowFit StageRows(ZoneTreeSqlStatement statement, int columns, int large, int count, long budget, int maxRows)
+  {
+    for (var i = 0; ; ++i)
+    {
+      var fit = StageRow(statement, columns, large);
+      if (fit != RowFit.Staged || i == count - 1 || batch.Rows >= maxRows || batch.Bytes >= budget)
+        return fit;
+      statement.Advance(1);
+    }
+  }
+
+  /// <summary>
+  /// True when the first <paramref name="count"/> rows of the current chunk can be copied as the getters read them: each
+  /// column's values have its type (<see cref="columnTypes"/>), or are all NULL, and fit the batch's column
+  /// (<see cref="BatchWriter.CanAddRows"/>).
+  /// </summary>
+  bool CanCopy(ZoneTreeSqlStatement statement, int columns, int count)
+  {
+    for (var c = 0; c < columns; ++c)
+    {
+      var values = statement.GetChunkColumn(c);
+      if (values.Type != columnTypes[c] && !(values.Type == Types.SqlType.Null && AllNull(values, count)) || !batch.CanAddRows(c, values, count))
+        return false;
+    }
+    return true;
+  }
+
+  static bool AllNull(ZoneTreeSqlChunkColumn values, int count)
+  {
+    for (var i = 0; i < count; ++i)
+    {
+      if (!values.IsNull(i))
+        return false;
+    }
+    return true;
+  }
+
+  /// <summary>
+  /// How many of the first <paramref name="count"/> rows of the current chunk go into the batch: the rows up to the one
+  /// that brings its bytes to <paramref name="budget"/>, which sets <paramref name="full"/>, or the rows before the first
+  /// with a TEXT or BLOB value longer than <paramref name="large"/>.
+  /// </summary>
+  int MeasureRows(ZoneTreeSqlStatement statement, int columns, int count, long large, long budget, out bool full)
+  {
+    var bytes = (rowBytes ??= new long[SliceRows]).AsSpan(0, count);
+    bytes.Clear();
+    long perRow = 0;
+    var limit = count;
+    for (var c = 0; c < columns; ++c)
+      limit = batch.MeasureRows(c, statement.GetChunkColumn(c), limit, large, bytes, ref perRow);
+    var total = batch.Bytes;
+    for (var i = 0; i < limit; ++i)
+    {
+      total += perRow + bytes[i];
+      if (total >= budget)
+      {
+        full = true;
+        return i + 1;
+      }
+    }
+    full = false;
+    return limit;
+  }
+
+  /// <summary>Copies the first <paramref name="count"/> rows of the current chunk into the batch, a column at a time.</summary>
+  void CopyRows(ZoneTreeSqlStatement statement, int columns, int count)
+  {
+    for (var c = 0; c < columns; ++c)
+      batch.AddRows(c, statement.GetChunkColumn(c), count);
+    batch.CommitRows(count);
   }
 
   static ZoneTreeSqlException ResponseTooBig() => new(ZoneTreeSqlErrorCode.TooBig,
@@ -512,17 +641,22 @@ sealed class ServerSession
   }
 
   /// <summary>
-  /// Records the columns of a result that may hold large values, the TEXT and BLOB ones, into
-  /// <see cref="largeColumns"/>; returns how many there are.
+  /// Records the types of a result's columns into <see cref="columnTypes"/>, and the columns that may hold large values,
+  /// the TEXT and BLOB ones, into <see cref="largeColumns"/>; returns how many of those there are.
   /// </summary>
   int LargeColumns(ZoneTreeSqlStatement statement, int columns)
   {
     if (largeColumns.Length < columns)
+    {
       largeColumns = new int[columns];
+      columnTypes = new Types.SqlType[columns];
+    }
     var count = 0;
     for (var c = 0; c < columns; ++c)
     {
-      if (statement.GetColumnType(c) is Types.SqlType.Text or Types.SqlType.Blob)
+      var type = statement.GetColumnType(c);
+      columnTypes[c] = type;
+      if (type is Types.SqlType.Text or Types.SqlType.Blob)
         largeColumns[count++] = c;
     }
     return count;

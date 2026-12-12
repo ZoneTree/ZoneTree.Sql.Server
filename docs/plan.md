@@ -10,13 +10,15 @@ Status: phases 0 to 3 are built; phase 4, performance and the release, is under 
 
 ## Progress
 
-As of 2026-12-11.
+As of 2026-12-12.
 
 - **Phases 0 and 1** are done: Z1, Z5, Z9 (as `ZoneTreeSqlStatement.Kind`), Z10 and G0 landed; the server
   library, the protocol, the native client and ADO.NET; allocation tests at 0 B per request on the server.
-- **Phase 2** is done but for Z8: cursor streams, large values (Z3) with open `GetStream`
-  streams kept as embedded's are, the session pool with reset (Z2), ADO.NET complete, the remote SLT runner (the
-  whole corpus, 5.9M records, gives embedded's results), and ztsql on a server (in ZoneTree.Sql).
+- **Phase 2** is done: cursor streams, large values (Z3) with open `GetStream` streams kept as embedded's are,
+  the session pool with reset (Z2), ADO.NET complete, the remote SLT runner (the whole corpus, 5.9M records, gives
+  embedded's results), ztsql on a server (in ZoneTree.Sql), and batches encoded from the engine's chunks (Z8).
+  ZoneTree.Sql's chunk reading is public (`ZoneTreeSqlStatement.GetChunkColumn`), measured first: a scan streams 2.3
+  times the rows per second (perf.md).
 - **Phase 3** is done: SCRAM with the server's proof (G1), failed logins backing off per user, peer logins on
   Unix sockets, TLS, mutual TLS with certificate-only users, roles (Z4), parallelism caps (Z7); ztsqld with
   databases, `_system`, administration, configuration, systemd, Docker, native AOT, a drain that stops accepting
@@ -31,8 +33,9 @@ As of 2026-12-11.
   still queued for a handler was lost.
 - **Performance:** the first quiet baseline is in perf.md. Pinned to the performance cores, a point query over
   TCP runs at 87% of the floor with inline socket completions; range queries keep a tail that needs a profiler.
-- **Left for 1.0:** profiling (range's tail, scan's encoding) and the optimization it leads to; Z8, measured first;
-  soak runs; the protocol frozen; the releases in dependency order.
+  With Z8, a scan's server time is the engine's scan and the stream's pacing, not the encoding.
+- **Left for 1.0:** profiling (range's tail) and the optimization it leads to; soak runs; the protocol frozen; the
+  releases in dependency order.
 
 ## Why a server
 
@@ -181,10 +184,10 @@ A sketch; protocol.md fixes the bytes in phase 1.
 ### Results
 
 - **Columnar batches,** modelled on ZoneTree.Sql's spill-file blocks: per column, a null bitmap when the batch has
-  NULLs, then fixed-width values little-endian, or lengths and bytes. The server encodes into pooled buffers, a
-  column at a time: through the typed getters and `GetUtf8` spans first, and by copying whole columns of a chunk
-  once Z8 lands. The client reads values in place: `GetUtf8` returns a span and makes no
-  string, as embedded.
+  NULLs, then fixed-width values little-endian, or lengths and bytes. The server encodes into pooled buffers a
+  column at a time, copying the spans of the engine's current chunk (Z8), and goes through the typed getters
+  only for a row with references and for a chunk the copy cannot take as they read it. The client reads values
+  in place: `GetUtf8` returns a span and makes no string, as embedded.
 - **The first batch rides in the response,** up to the fetch size. When rows remain, the client opens
   `cursor.stream` once, and the rest arrives as the reader consumes it.
 - **Large values** past a limit (`LargeValueBytes`, 1 MiB by default) travel as references and are read through
