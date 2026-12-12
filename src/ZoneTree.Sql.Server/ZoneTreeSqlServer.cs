@@ -397,14 +397,18 @@ sealed class ServerCore
   /// The session whose SHUTDOWN started the drain, which waits for the drain inside the session's own request:
   /// the drain does not wait for it, nor counts it, and ends it once that request lets go. Null for none.
   /// </param>
-  public Task<int> DrainAsync(TimeSpan timeout, ServerSession caller = null)
+  /// <param name="answered">
+  /// Completes once the admin.drain request that started the drain has its answer: the server is drained only then,
+  /// so that a host closing the server on <see cref="Drained"/>, as ztsqld does, sends that answer first. Null for none.
+  /// </param>
+  public Task<int> DrainAsync(TimeSpan timeout, ServerSession caller = null, Task answered = null)
   {
     lock (drainSync)
     {
       if (drain != null)
         return drain;
       draining = true;
-      return drain = RunDrainAsync(timeout, listeners, caller);
+      return drain = RunDrainAsync(timeout, listeners, caller, answered);
     }
   }
 
@@ -433,7 +437,7 @@ sealed class ServerCore
       await listener.StopAcceptingAsync().ConfigureAwait(false);
   }
 
-  async Task<int> RunDrainAsync(TimeSpan timeout, IReadOnlyList<SocketListener> all, ServerSession caller)
+  async Task<int> RunDrainAsync(TimeSpan timeout, IReadOnlyList<SocketListener> all, ServerSession caller, Task answered)
   {
     await StopAcceptingAsync(all).ConfigureAwait(false);
     // Sessions end as they become idle: an autocommit statement finishes, a transaction commits or rolls back, a
@@ -456,11 +460,29 @@ sealed class ServerCore
       await Task.Delay(DrainPoll).ConfigureAwait(false);
     }
     var interrupted = await EndSessionsAsync(s => s != caller, ServerSession.ShutdownReason).ConfigureAwait(false);
-    // The caller's request is the SHUTDOWN waiting for this drain: the session ends once the request lets go.
+    // The caller's request is the SHUTDOWN waiting for this drain: the session ends once the request lets go, which
+    // it does as it sends its response, and only then is the server drained, so that a host closing the server on
+    // Drained, as ztsqld does, sends that response first.
     if (caller != null && Sessions.TryRemove(caller.Id, out _))
-      _ = caller.EndOnceIdleAsync(ServerSession.ShutdownReason);
-    drained.TrySetResult();
+      _ = DrainedAfterAsync(caller.EndOnceIdleAsync(ServerSession.ShutdownReason));
+    else if (answered != null)
+      _ = DrainedAfterAsync(answered);
+    else
+      drained.TrySetResult();
     return interrupted;
+  }
+
+  /// <summary>Sets <see cref="Drained"/> once the request that started the drain has its answer.</summary>
+  async Task DrainedAfterAsync(Task answered)
+  {
+    try
+    {
+      await answered.ConfigureAwait(false);
+    }
+    finally
+    {
+      drained.TrySetResult();
+    }
   }
 
   /// <summary>The server is closing: a drain in progress stops waiting.</summary>

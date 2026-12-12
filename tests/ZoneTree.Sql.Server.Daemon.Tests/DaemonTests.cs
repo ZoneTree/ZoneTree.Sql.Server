@@ -143,8 +143,8 @@ public sealed partial class DaemonTests
       using (var check = copy.OpenSession())
         Assert.That(check.ExecuteScalar("SELECT count(*) FROM products"), Is.EqualTo(1L));
 
-      // An administrator's drain stops the daemon.
-      await admin.Admin.DrainAsync(TimeSpan.FromSeconds(5));
+      // An administrator's drain stops the daemon, which answers first.
+      Assert.That(await admin.Admin.DrainAsync(TimeSpan.FromSeconds(5)), Is.Not.Null);
       Assert.That(await run.WaitAsync(TimeSpan.FromSeconds(30)), Is.Zero);
     }
   }
@@ -213,13 +213,7 @@ public sealed partial class DaemonTests
       await session.ExecuteAsync("DROP USER ada");
 
       // SHUTDOWN stops the daemon, which may close the connection before its row arrives.
-      try
-      {
-        Assert.That(await session.ExecuteScalarAsync("SHUTDOWN WITH TIMEOUT 5"), Is.Zero);
-      }
-      catch (ZoneTreeSqlException e) when (e.Code == ZoneTreeSqlErrorCode.Connection)
-      {
-      }
+      Assert.That(await session.ExecuteScalarAsync("SHUTDOWN WITH TIMEOUT 5"), Is.Zero);
       Assert.That(await run.WaitAsync(TimeSpan.FromSeconds(30)), Is.Zero);
     }
 

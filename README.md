@@ -226,7 +226,7 @@ SELECT id, user, statement, statement_ms FROM zt_sessions() WHERE running ORDER 
 - **Nothing waits for itself:** a session cannot drop its own database, kill itself, or drop the user its
   connection logged in as. `SHUTDOWN` drains the server without waiting for the session that runs it, which ends
   once its response is sent; its client learns at its next request. Without `WITH TIMEOUT` the server's
-  `DrainTimeout` applies. ztsqld then exits, and may close the connection before the row arrives.
+  `DrainTimeout` applies. ztsqld then exits, once the row is sent.
 - **`zt_sessions()`** has `id`, `user`, `database`, `application`, `client`, `age_ms`, `transaction_ms` (NULL
   outside a transaction), `statement` and `statement_ms` (NULL when idle), `cursors`, and the flags
   `in_transaction`, `read_only` and `running`. Durations are INTEGER milliseconds. The functions are views of a

@@ -234,9 +234,9 @@ public sealed class ZoneTreeSqlClientAdmin
   /// <summary>
   /// Drains the server: it opens no more sessions, lets running statements, transactions and cursors finish within
   /// <paramref name="timeout"/> (zero for the server's own), then rolls back the rest and ends every session. A host
-  /// such as ztsqld then closes its databases and exits, so the server may close this connection right after its
-  /// answer, or before it: either way the drain is complete when this returns. Returns the sessions the drain
-  /// interrupted, or null when the server closed the connection before its answer.
+  /// such as ztsqld then closes its databases and exits, once this answer is sent. Returns the sessions the drain
+  /// interrupted, or null when the server closed the connection before its answer, as a drain someone else started
+  /// may: either way the drain is complete when this returns.
   /// </summary>
   public async ValueTask<int?> DrainAsync(TimeSpan timeout = default, CancellationToken cancellationToken = default)
   {

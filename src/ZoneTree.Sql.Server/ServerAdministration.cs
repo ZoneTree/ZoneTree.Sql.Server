@@ -34,6 +34,14 @@ sealed class ServerAdministration(ServerCore core)
   // The databases that have the zt_ table functions.
   readonly ConditionalWeakTable<ZoneTreeSqlDatabase, object> withFunctions = new();
 
+  static readonly object HasFunctions = new();
+
+  static readonly ConditionalWeakTable<ZoneTreeSqlDatabase, object>.CreateValueCallback addFunctions = static database =>
+  {
+    SqlAdministration.AddFunctions(database);
+    return HasFunctions;
+  };
+
   public async ValueTask<SocketResponse> HandleAsync(ServerConnection connection, string operation, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken)
   {
     var output = new WireBuffer(256);
@@ -71,8 +79,19 @@ sealed class ServerAdministration(ServerCore core)
           await KillSessionAsync(ReadNumber(payload.Span), CancellationToken.None).ConfigureAwait(false);
           break;
         case WireProtocol.Drain:
-          output.WriteVarint((ulong)await DrainAsync(payload).ConfigureAwait(false));
-          break;
+          {
+            // The server is drained once this answer is made, so that ztsqld, which exits then, sends it first.
+            var answered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            try
+            {
+              output.WriteVarint((ulong)await DrainAsync(payload, answered.Task).ConfigureAwait(false));
+            }
+            finally
+            {
+              answered.TrySetResult();
+            }
+            break;
+          }
         case WireProtocol.Backup:
           {
             var (name, backup, singleFile) = ReadBackup(payload.Span);
@@ -111,14 +130,10 @@ sealed class ServerAdministration(ServerCore core)
 
   /// <summary>
   /// Gives a database the <c>zt_</c> table functions, once: a session opening on it calls this, so a database the
-  /// host added while the server runs has them too.
+  /// host added while the server runs has them too. They are in place when it returns, also for a session opening
+  /// at the same moment as the first (two that race may both add them, which replaces them with the same).
   /// </summary>
-  public void AddFunctions(ZoneTreeSqlDatabase database)
-  {
-    if (withFunctions.TryGetValue(database, out _) || !withFunctions.TryAdd(database, null))
-      return;
-    SqlAdministration.AddFunctions(database);
-  }
+  public void AddFunctions(ZoneTreeSqlDatabase database) => withFunctions.GetValue(database, addFunctions);
 
   // ───────────────────────────── Databases ─────────────────────────────
 
@@ -215,7 +230,7 @@ sealed class ServerAdministration(ServerCore core)
         }
         throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.CantOpen, $"The server has no database named '{name}'.");
       }
-      drop = FinishDropAsync(served, database, host, cancellationToken);
+      drop = FinishDropAsync(served, database, host);
     }
     catch
     {
@@ -225,15 +240,18 @@ sealed class ServerAdministration(ServerCore core)
     await drop.WaitAsync(cancellationToken).ConfigureAwait(false);
   }
 
-  /// <summary>The rest of a drop, once the server stopped serving the database; releases <see cref="changes"/>.</summary>
-  async Task FinishDropAsync(string served, ZoneTreeSqlDatabase database, IZoneTreeSqlServerAdministration host, CancellationToken cancellationToken)
+  /// <summary>
+  /// The rest of a drop, once the server stopped serving the database; releases <see cref="changes"/>. No caller's
+  /// token stops it: a drop cut short would leave a database the server no longer serves, its files in place.
+  /// </summary>
+  async Task FinishDropAsync(string served, ZoneTreeSqlDatabase database, IZoneTreeSqlServerAdministration host)
   {
     try
     {
       // No session opens on it from now on (an opening one checks again once registered); those open end, and
       // their transactions roll back, before the host closes and deletes it.
       await core.EndSessionsAsync(s => ReferenceEquals(s.Sql.Database, database), $"its database '{served}' was dropped").ConfigureAwait(false);
-      await host.DropDatabaseAsync(served, database, cancellationToken).ConfigureAwait(false);
+      await host.DropDatabaseAsync(served, database, CancellationToken.None).ConfigureAwait(false);
     }
     finally
     {
@@ -535,12 +553,12 @@ sealed class ServerAdministration(ServerCore core)
     await session.EndAsync(ServerSession.KilledReason).AsTask().WaitAsync(cancellationToken).ConfigureAwait(false);
   }
 
-  Task<int> DrainAsync(ReadOnlyMemory<byte> payload)
+  Task<int> DrainAsync(ReadOnlyMemory<byte> payload, Task answered)
   {
     var timeoutMs = ReadNumber(payload.Span);
     if ((ulong)timeoutMs > WireProtocol.MaxTimeoutMs)
       throw new WireFormatException("A timeout is out of range.");
-    return core.DrainAsync(timeoutMs > 0 ? TimeSpan.FromMilliseconds(timeoutMs) : core.Options.DrainTimeout);
+    return core.DrainAsync(timeoutMs > 0 ? TimeSpan.FromMilliseconds(timeoutMs) : core.Options.DrainTimeout, answered: answered);
   }
 
   // ───────────────────────────── Requests ─────────────────────────────
