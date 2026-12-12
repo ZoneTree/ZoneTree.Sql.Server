@@ -58,6 +58,7 @@ public sealed partial class DaemonTests
     Assert.That(await Init(), Is.Zero);
     Assert.That(Directory.Exists(Path.Combine(root, "_system")), Is.True);
     Assert.That(Directory.Exists(Path.Combine(root, "databases")), Is.True);
+    Assert.That(Directory.Exists(Path.Combine(root, "databases", "main")), Is.True, "init made the database main.");
     var config = DaemonConfig.Load(new Dictionary<string, List<string>> { ["data"] = [root] }, Environment());
     Assert.That(config.ConfigFile, Is.EqualTo(Path.Combine(root, "ztsqld.json")), "init wrote the data root's configuration.");
     Assert.That(config.DataRoot, Is.EqualTo(root));
@@ -83,7 +84,7 @@ public sealed partial class DaemonTests
       var run = await Start(stop.Token);
       await using (var admin = await Connect(Admin, AdminPassword))
       {
-        Assert.That(await admin.Admin.ListDatabasesAsync(), Is.Empty);
+        Assert.That((await admin.Admin.ListDatabasesAsync()).Select(d => d.Name), Is.EqualTo(new[] { "main" }), "The database init made.");
         await admin.Admin.CreateDatabaseAsync("shop");
         await admin.Admin.CreateDatabaseAsync("files", singleFile: true);
         Assert.That(Directory.Exists(Path.Combine(root, "databases", "shop")), Is.True);
@@ -119,7 +120,7 @@ public sealed partial class DaemonTests
     {
       var run = await Start(stop.Token);
       await using var admin = await Connect(Admin, AdminPassword);
-      Assert.That((await admin.Admin.ListDatabasesAsync()).Select(d => d.Name), Is.EqualTo(new[] { "files", "shop" }));
+      Assert.That((await admin.Admin.ListDatabasesAsync()).Select(d => d.Name), Is.EqualTo(new[] { "files", "main", "shop" }));
       await using (var ada = await Connect("ada", "ada-secret"))
       await using (var session = await ada.OpenSessionAsync("shop"))
         Assert.That(await session.ExecuteScalarAsync("SELECT name FROM products"), Is.EqualTo("Keyboard"));
@@ -158,8 +159,7 @@ public sealed partial class DaemonTests
       var run = await Start(stop.Token);
       await using (var admin = await Connect(Admin, AdminPassword))
       {
-        // A session needs a database: a new data root has none, so the first comes through the protocol.
-        await admin.Admin.CreateDatabaseAsync("main");
+        // A session needs a database: init made main, so everything else comes through SQL.
         await using var session = await admin.OpenSessionAsync("main");
         await session.ExecuteAsync("CREATE DATABASE shop");
         await session.ExecuteAsync("CREATE DATABASE IF NOT EXISTS files SINGLE FILE");
@@ -364,7 +364,7 @@ public sealed partial class DaemonTests
       TlsRootCertificate = trusted,
     }))
     {
-      Assert.That(await client.Admin.ListDatabasesAsync(), Is.Empty, "A verified TLS connection.");
+      Assert.That((await client.Admin.ListDatabasesAsync()).Select(d => d.Name), Is.EqualTo(new[] { "main" }), "A verified TLS connection.");
     }
     stop.Cancel();
     Assert.That(await run, Is.Zero);

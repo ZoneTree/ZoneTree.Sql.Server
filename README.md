@@ -141,6 +141,7 @@ a certificate uses TLS on loopback too under `Auto`.
 ```bash
 ztsqld init --data /var/lib/ztsqld --admin admin   # the password from ZTSQLD_ADMIN_PASSWORD, or typed
 ztsqld run --data /var/lib/ztsqld                  # reads the ztsqld.json init wrote
+ztsql zt://admin@localhost/main                    # main, which init made: CREATE DATABASE and the rest from here
 ```
 
 Settings come from `ztsqld.json`, then `ZTSQLD_*` environment variables, then flags (`ztsqld --help`): the data
@@ -235,8 +236,9 @@ SELECT id, user, statement, statement_ms FROM zt_sessions() WHERE running ORDER 
   outside a transaction), `statement` and `statement_ms` (NULL when idle), `cursors`, and the flags
   `in_transaction`, `read_only` and `running`. Durations are INTEGER milliseconds. The functions are views of a
   moment, and filter, sort and join as any rows.
-- A session needs a database: on a server that serves none yet, such as a new ztsqld, the first database comes
-  through `client.Admin.CreateDatabaseAsync` or ztsql's `.create-database`.
+- A session needs a database. `ztsqld init` makes one, `main`, so a new daemon is administered through SQL from
+  the start; it is an ordinary database, which `DROP DATABASE` drops. On a server that serves none,
+  `client.Admin.CreateDatabaseAsync` or ztsql's `.create-database` makes the first.
 
 ## Observability
 

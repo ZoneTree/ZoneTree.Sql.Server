@@ -65,7 +65,9 @@ static class Cli
 
   /// <summary>
   /// <c>init --data &lt;root&gt; --admin &lt;name&gt;</c>: creates the data root, its <c>_system</c> database with the
-  /// administrator, and a sample ztsqld.json. The password comes from ZTSQLD_ADMIN_PASSWORD, or the terminal.
+  /// administrator, a database named <c>main</c>, and a sample ztsqld.json. The password comes from
+  /// ZTSQLD_ADMIN_PASSWORD, or the terminal. A session opens on a database, and <c>main</c> is the one an administrator
+  /// first connects to, to make the others with SQL; it is an ordinary database, which DROP DATABASE drops.
   /// </summary>
   static int Init(string[] args, Func<string, string> environment)
   {
@@ -99,7 +101,9 @@ static class Cli
       Directory.CreateDirectory(root.Temp);
       var user = ZoneTreeSqlServerUser.Create(admin, password, null, isAdmin: true);
       SystemDatabase.Create(root.SystemDatabase, user).Dispose();
-      Log.Info($"initialized root={root.Path} admin={admin}");
+      var main = root.PathOf("main", singleFile: false);
+      root.Open(main, singleFile: false).Dispose();
+      Log.Info($"initialized root={root.Path} admin={admin} database=main");
       if (!File.Exists(root.ConfigFile))
       {
         File.WriteAllText(root.ConfigFile, DaemonConfig.Sample(root.Path));
@@ -208,9 +212,9 @@ static class Cli
 
       Usage:
         ztsqld init --data <root> --admin <name>
-            Creates a data root: databases/, the _system database of users with <name> as its administrator,
-            and a sample ztsqld.json. The password comes from ZTSQLD_ADMIN_PASSWORD, or is read from the
-            terminal without echo. Works offline.
+            Creates a data root: databases/ with a database named main, the _system database of users with
+            <name> as its administrator, and a sample ztsqld.json. The password comes from
+            ZTSQLD_ADMIN_PASSWORD, or is read from the terminal without echo. Works offline.
         ztsqld [run] [--config <file>] [flags]
             Serves every database of the data root (databases/<name> directories and <name>.ztdb files) to the
             users of _system, until SIGTERM or SIGINT, or an administrator's drain: then it stops accepting
