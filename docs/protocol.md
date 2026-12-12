@@ -5,6 +5,19 @@ This is the protocol between ZoneTree.Sql.Server and its clients. It runs on
 authenticates the connection; this document describes only the payloads of its requests, streams and events.
 The code is in `src/Protocol/`, compiled into both the server and the client.
 
+## Compatibility
+
+Version 1 is the protocol of ZoneTree.Sql.Server 1.0, and it stays as this document describes it. A later
+release keeps working with 1.0 peers, both ways, by these rules:
+
+- **A new capability takes a feature bit**, which hello offers and settles (`hello`); a connection without the
+  bit behaves as version 1 does here. A new operation, field or flag goes behind one.
+- **hello only grows at its end:** a field a later version adds follows `features`, and older peers skip it.
+- **A change no bit can carry takes a new version.** A server keeps speaking every version from its oldest, and
+  a connection speaks the lower of the two sides' newest, so a 1.0 client keeps connecting to later servers, and
+  a later client to a 1.0 server.
+- An operation a server does not know fails with PureGate.Socket's `unsupported_operation`.
+
 ## Services
 
 | Service | Operations | Run by |
@@ -87,9 +100,17 @@ rebuilds an identical `SqlSyntaxException`.
 
 ### hello
 
-Request: `version:varint applicationName:string`. Response: `version:varint serverVersion:string
-engineVersion:string maxActiveSessions:varint`. A server refuses another protocol version with `Protocol`. The
-application name is what the administrator's session list shows.
+Request: `version:varint applicationName:string features:varint`. Response: `version:varint serverVersion:string
+engineVersion:string maxActiveSessions:varint features:varint`.
+
+- `version`: the client sends the newest protocol version it speaks; the server answers with the one the
+  connection speaks, the lower of the client's and its own. A server refuses a client whose newest version is
+  older than the oldest it speaks, with `Protocol`; a client refuses an answer it cannot speak.
+- `features`: the client sends the bits it understands; the server answers with those it understands too, and
+  the connection uses only those. Version 1 defines none, so both send `0`.
+- A server reads a hello without its later fields (`applicationName`, `features`) as one that leaves them out,
+  and skips any fields after those it knows; a client skips fields after `features`.
+- The application name is what the administrator's session list shows.
 
 ### session.open
 

@@ -39,8 +39,8 @@ As of 2026-12-12.
   the same methods as the protocol's operations. ZoneTree.Sql parses the statements and runs them through a host
   interface (`ZoneTreeSqlSession.Administration`), and gained table-valued functions a host registers
   (`CreateTableFunction`); the wire is unchanged.
-- **Left for 1.0:** profiling (range's tail) and the optimization it leads to; soak runs; the protocol frozen; the
-  release.
+- **Left for 1.0:** the release. The protocol is frozen at version 1, with hello negotiating versions and feature
+  bits. The soak run is postponed past the release: it is not a release blocker.
 - **Releases:** ZoneTree.Sql and ZoneTree.Sql.Server stay two products in two repositories, released together at one
   version by ZoneTree.Sql's publish workflow: ZoneTree.Sql, ztsql, ZoneTree.Sql.Server and ZoneTree.Sql.Client. It
   checks out this repository next to its own and refuses to run while their versions differ, and makes each
@@ -478,5 +478,7 @@ docs/                                    plan.md, design.md, protocol.md, securi
 - **Before each phase:** a plan check-in.
 - **Every pull request:** unit tests, the allocation tests and the remote SLT smoke subset. A change that may
   affect performance shows benchmark results before and after.
-- **The protocol:** unreleased versions change in place. From 1.0 on, a change adds a feature bit or a version.
+- **The protocol:** version 1 is frozen with 1.0. hello negotiates the version and feature bits, and later changes
+  follow the rules of docs/protocol.md, Compatibility: a feature bit, or a new version the server speaks beside
+  the older ones.
 - **Style:** ZoneTree's conventions: `.editorconfig`, analyzers, NUnit, central package versions.

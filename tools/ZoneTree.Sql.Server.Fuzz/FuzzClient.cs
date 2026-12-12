@@ -190,7 +190,8 @@ sealed class FuzzClient(Rng rng, SqlCorpus sql)
   {
     var valid = rng.Chance(70);
     var version = rng.Chance(80) ? (ulong)WireProtocol.Version : rng.Interesting();
-    return Make(FrameKind.Hello, WireProtocol.Service, WireProtocol.Hello, Requests.Hello(version, rng.Chance(50) ? "fuzz" : null), valid);
+    ulong? features = rng.Next(5) switch { < 3 => (ulong)WireProtocol.Features, 3 => null, _ => rng.Interesting() };
+    return Make(FrameKind.Hello, WireProtocol.Service, WireProtocol.Hello, Requests.Hello(version, rng.Chance(50) ? "fuzz" : null, features), valid);
   }
 
   Frame Open(bool valid)

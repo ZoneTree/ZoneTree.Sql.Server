@@ -5,8 +5,17 @@ namespace ZoneTree.Sql.Protocol;
 /// </summary>
 static class WireProtocol
 {
-  /// <summary>The protocol version this build speaks.</summary>
+  /// <summary>
+  /// The newest protocol version this build speaks. hello settles a connection on the lower of the client's and the
+  /// server's newest, which both must speak (docs/protocol.md, Compatibility).
+  /// </summary>
   public const int Version = 1;
+
+  /// <summary>The oldest protocol version this build speaks: a server answers every client from it to <see cref="Version"/>.</summary>
+  public const int MinVersion = 1;
+
+  /// <summary>The features this build understands, which hello offers: those both sides understand are used.</summary>
+  public const WireFeatures Features = WireFeatures.None;
 
   /// <summary>The default TCP port: "ZONE" on a phone keypad; unassigned in IANA's registry.</summary>
   public const int DefaultPort = 9663;
@@ -158,6 +167,17 @@ enum StreamMessage : byte
   End = 2,
   Error = 3,
   Bytes = 4,
+}
+
+/// <summary>
+/// What a connection may use past its protocol version, as hello settles it: each side offers the bits it
+/// understands and both use only those in common, so a release adds a capability with a bit and keeps working with
+/// peers that lack it. Version 1 defines none; a bit a peer does not know is never used with it.
+/// </summary>
+[Flags]
+enum WireFeatures : ulong
+{
+  None = 0,
 }
 
 /// <summary>Flags of a session open request.</summary>

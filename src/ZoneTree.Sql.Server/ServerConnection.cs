@@ -21,6 +21,12 @@ sealed class ServerConnection(ServerCore core, SocketPeer peer)
   /// <summary>The name the client's hello gave.</summary>
   public string ApplicationName { get; private set; }
 
+  /// <summary>The protocol version hello settled on: the lower of the client's newest and the server's.</summary>
+  public int ProtocolVersion { get; private set; } = WireProtocol.Version;
+
+  /// <summary>The features hello settled on: those the client offered that the server understands.</summary>
+  public WireFeatures Features { get; private set; }
+
   /// <summary>
   /// The client's address, as <c>host:port</c> over TCP; null over a Unix socket, where a connecting socket has
   /// none. Read once, when the connection was established.
@@ -111,23 +117,29 @@ sealed class ServerConnection(ServerCore core, SocketPeer peer)
 
   SocketResponse Hello(ReadOnlySpan<byte> payload)
   {
+    // The client's newest version, then fields a client may leave out, then any a later client adds, which are
+    // skipped: hello only ever grows at its end.
     var reader = new WireReader(payload);
     var version = reader.ReadCount();
     if (!reader.End)
       ApplicationName = reader.ReadString();
+    var offered = reader.End ? WireFeatures.None : (WireFeatures)reader.ReadVarint();
     var output = new WireBuffer(128);
-    if (version != WireProtocol.Version)
+    if (version < WireProtocol.MinVersion)
     {
       output.WriteByte((byte)WireStatus.Error);
       WireError.Write(output, new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Protocol,
-          $"The server speaks protocol version {WireProtocol.Version}; the client asked for {version}."));
+          $"The server speaks protocol versions {WireProtocol.MinVersion} to {WireProtocol.Version}; the client speaks {version} at most."));
       return SocketResponse.Success(SqlWireCodec.Instance, output);
     }
+    ProtocolVersion = Math.Min(version, WireProtocol.Version);
+    Features = offered & WireProtocol.Features;
     output.WriteByte((byte)WireStatus.Ok);
-    output.WriteVarint((ulong)WireProtocol.Version);
+    output.WriteVarint((ulong)ProtocolVersion);
     output.WriteString(Core.ServerVersion);
     output.WriteString(Core.EngineVersion);
     output.WriteVarint((ulong)Math.Max(1, Core.Options.MaxActiveSessionsPerConnection));
+    output.WriteVarint((ulong)Features);
     return SocketResponse.Success(SqlWireCodec.Instance, output);
   }
 

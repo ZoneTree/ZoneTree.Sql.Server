@@ -19,8 +19,12 @@ sealed class Item
 /// <summary>Builds the requests of docs/protocol.md, field by field.</summary>
 static class Requests
 {
-  public static Message Hello(ulong version, string application) =>
-      new Message().Varint(version, FieldRole.Number).String(application, FieldRole.Name);
+  /// <summary>hello; without features, as a hello that leaves them out.</summary>
+  public static Message Hello(ulong version, string application, ulong? features)
+  {
+    var message = new Message().Varint(version, FieldRole.Number).String(application, FieldRole.Name);
+    return features is { } bits ? message.Varint(bits, FieldRole.Flags) : message;
+  }
 
   public static Message OpenSession(string database, ulong flags) =>
       new Message().String(database, FieldRole.Name).Varint(flags, FieldRole.Flags);

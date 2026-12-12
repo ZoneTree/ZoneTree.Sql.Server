@@ -37,8 +37,11 @@ public sealed class ZoneTreeSqlClient : IAsyncDisposable
   /// <summary>The version of ZoneTree.Sql the server runs.</summary>
   public string EngineVersion { get; private set; }
 
-  /// <summary>The protocol version the client and the server speak.</summary>
+  /// <summary>The protocol version the client and the server speak: the lower of their newest.</summary>
   public int ProtocolVersion { get; private set; }
+
+  /// <summary>The features the client and the server both understand, which the connection may use.</summary>
+  internal WireFeatures Features { get; private set; }
 
   /// <summary>The server's administration: databases, users, sessions and drain, for an administrator.</summary>
   public ZoneTreeSqlClientAdmin Admin { get; }
@@ -153,11 +156,20 @@ public sealed class ZoneTreeSqlClient : IAsyncDisposable
     var request = new WireBuffer(64);
     request.WriteVarint((ulong)WireProtocol.Version);
     request.WriteString(Options.ApplicationName);
+    request.WriteVarint((ulong)WireProtocol.Features);
     var result = await RequestAsync(peer, WireProtocol.Service, WireProtocol.Hello, request, cancellationToken).ConfigureAwait(false);
     var reader = OpenResponse(result.Payload.Span);
-    ProtocolVersion = reader.ReadCount();
+    var version = reader.ReadCount();
+    // A server speaks the client's version when the client's is the lower; any other answer is one this client cannot read.
+    if (version is < WireProtocol.MinVersion or > WireProtocol.Version)
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Protocol,
+          $"The server answered with protocol version {version}; this client speaks versions {WireProtocol.MinVersion} to {WireProtocol.Version}.");
+    ProtocolVersion = version;
     ServerVersion = reader.ReadString();
     EngineVersion = reader.ReadString();
+    reader.ReadCount();
+    // Fields a later server appends are skipped.
+    Features = reader.End ? WireFeatures.None : (WireFeatures)reader.ReadVarint() & WireProtocol.Features;
   }
 
   /// <summary>Opens a session on the database of the options.</summary>

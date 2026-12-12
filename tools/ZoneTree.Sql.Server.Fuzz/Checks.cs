@@ -74,6 +74,8 @@ static class Checks
           reader.ReadString();
           reader.ReadString();
           reader.ReadCount();
+          if ((reader.ReadVarint() & ~(ulong)WireProtocol.Features) != 0)
+            throw new Violation("hello answered features the server does not know");
           break;
         case WireProtocol.OpenSession:
           outcome.Session = (long)reader.ReadVarint();
