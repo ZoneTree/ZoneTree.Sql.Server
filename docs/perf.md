@@ -122,6 +122,25 @@ Unix socket:
   client: encoding and decoding by value, which reading a chunk's columns at once (Z8) addresses.
 - **Writes** at 16 threads reach 0.41 to 0.65 of embedded, and bulk at 4 threads 0.98.
 
+### Notes from the runs that followed
+
+- **The CPU is hybrid:** CPUs 0 to 7 are performance cores (5.4 to 5.5 GHz), 8 to 19 efficiency cores (4.6
+  GHz). Unpinned, where the scheduler puts the client's and the server's threads decides much of a one-thread
+  run: the point query over TCP measured 28,577 ops/s with p99 393 µs unpinned, and 56,594 to 64,821 ops/s with
+  p99 47 to 59 µs pinned to the performance cores (`taskset -c 0-7`, which the harness's processes inherit), with
+  the floor at 72,265 to 72,860. Pin the harness for comparisons.
+- **Inline socket completions** (`DOTNET_SYSTEM_NET_SOCKETS_INLINE_COMPLETIONS=1`, pinned): the point query over
+  TCP runs 75,160 to 75,393 ops/s, p50 12.3 µs and p99 16.4 to 17.4 µs, 87% of the floor's 85,046 to 86,817. .NET
+  completes a TCP socket's operations on the thread pool by default; inline, PureGate.Socket's read loop runs on
+  the socket engine's thread, which costs one hop less per message each way. ztsqld could set it
+  (`System.Net.Sockets.InlineCompletions` in its runtime configuration): PureGate.Socket's read loop only parses
+  frames and queues them, and handlers run on its workers. To decide with a profiler's evidence.
+- **Range keeps a tail** of p99 400 to 600 µs over TCP and over the Unix socket, pinned or not, with completions
+  inline or not, where the point query's is gone: some runs have none (p99 45 to 65 µs), and throughput varies
+  from 4,350 to 27,000 ops/s between identical runs. A larger first GC generation (`DOTNET_GCgen0size`) did not
+  settle it. Finding the cause needs a profiler: `perf` cannot record here, as `kernel.perf_event_paranoid`
+  forbids it.
+
 ## 2026-12-11: the first run
 
 Indicative only: three agents were building and testing on the machine at the same time, which shows in the
