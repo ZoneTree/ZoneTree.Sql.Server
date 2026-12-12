@@ -2,8 +2,7 @@
 
 # ZoneTree.Sql.Server
 
-**The database server for [ZoneTree.Sql](https://github.com/ZoneTree/ZoneTree.Sql): the same SQL, types and
-transactions, shared by any number of processes over TCP or a Unix socket.**
+**A high-performance relational database server with ACID transactions, concurrent SQL sessions, and a low-latency binary protocol over TCP and Unix domain sockets.**
 
 [![NuGet Server](https://img.shields.io/nuget/v/ZoneTree.Sql.Server.svg?label=ZoneTree.Sql.Server)](https://www.nuget.org/packages/ZoneTree.Sql.Server/)
 [![NuGet Client](https://img.shields.io/nuget/v/ZoneTree.Sql.Client.svg?label=ZoneTree.Sql.Client)](https://www.nuget.org/packages/ZoneTree.Sql.Client/)
@@ -11,10 +10,9 @@ transactions, shared by any number of processes over TCP or a Unix socket.**
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
 ![.NET](https://img.shields.io/badge/.NET-10%20%7C%2011-512BD4.svg)
 
-ZoneTree.Sql is an embedded database: one process opens a database and runs its transactions in memory.
-ZoneTree.Sql.Server is that process, serving sessions to everything else. Run it as **ztsqld**, a standalone daemon,
-or host it in your own application with the **ZoneTree.Sql.Server** library. Clients connect with
-**ZoneTree.Sql.Client**, a native API and an ADO.NET provider, or with the **ztsql** shell.
+ZoneTree.Sql.Server combines the [ZoneTree](https://github.com/ZoneTree/ZoneTree) storage engine, [ZoneTree.Sql](https://github.com/ZoneTree/ZoneTree.Sql) relational database engine, and [PureGate.Socket](https://github.com/PureGate/PureGate.Socket) transport. It supports multiplexed sessions, server-side prepared statements, columnar result streaming, atomic batches, and SQL-based administration.
+
+Run it as **ztsqld**, a standalone native executable, or host it within your own application using **ZoneTree.Sql.Server**. Connect through **ZoneTree.Sql.Client**, with its native API and ADO.NET provider, or through the **ztsql** interactive shell.
 
 - **The same results as embedded.** A statement returns the same rows, types and errors through the server as in
   process: SQLite's sqllogictest corpus, 5.9 million records, matches byte for byte.
