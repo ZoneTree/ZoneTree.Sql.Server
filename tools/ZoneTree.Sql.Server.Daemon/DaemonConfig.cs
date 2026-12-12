@@ -107,6 +107,7 @@ sealed class DaemonConfig
     new("storage-ingest-large-transactions", "ZTSQLD_STORAGE_INGEST_LARGE_TRANSACTIONS", static (c, v) => StorageOf(c).IngestLargeTransactions = Boolean(v)),
     new("storage-out-of-row-threshold", "ZTSQLD_STORAGE_OUT_OF_ROW_THRESHOLD", static (c, v) => StorageOf(c).OutOfRowThreshold = ByteSize.Parse(v)),
     new("storage-parallel-scan-threshold", "ZTSQLD_STORAGE_PARALLEL_SCAN_THRESHOLD", static (c, v) => StorageOf(c).ParallelScanThreshold = Long(v)),
+    new("storage-plan-buffer-limit", "ZTSQLD_STORAGE_PLAN_BUFFER_LIMIT", static (c, v) => StorageOf(c).PlanBufferLimit = ByteSize.Parse(v)),
     new("storage-single-file-maximum-extent-size", "ZTSQLD_STORAGE_SINGLE_FILE_MAXIMUM_EXTENT_SIZE", static (c, v) => SingleFileOf(c).MaximumExtentSize = ByteSize.Parse(v)),
     new("storage-single-file-journal-size", "ZTSQLD_STORAGE_SINGLE_FILE_JOURNAL_SIZE", static (c, v) => SingleFileOf(c).JournalSize = ByteSize.Parse(v)),
     new("storage-single-file-range-sync-limit", "ZTSQLD_STORAGE_SINGLE_FILE_RANGE_SYNC_LIMIT", static (c, v) => SingleFileOf(c).RangeSyncLimit = ByteSize.Parse(v)),

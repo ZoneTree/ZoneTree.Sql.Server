@@ -50,10 +50,11 @@ public sealed class ConfigTests
             "rowCacheSize": 0,
             "scanCacheBudget": "1GiB",
             "outOfRowThreshold": "16KiB",
+            "planBufferLimit": "64MiB",
             "singleFile": { "journalSize": "4MiB", "wholeSyncThreshold": -1 }
           },
           "databases": {
-            "Billing": { "synchronous": "normal", "checkpointIntervalSeconds": 600, "singleFile": { "punchThreshold": "1MiB" } }
+            "Billing": { "synchronous": "normal", "checkpointIntervalSeconds": 600, "planBufferLimit": 0, "singleFile": { "punchThreshold": "1MiB" } }
           }
         }
         """);
@@ -68,6 +69,7 @@ public sealed class ConfigTests
         Is.EqualTo((8 << 20, 0, 1L << 30, 16 << 10)));
     Assert.That((shop.SparseArrayStepSize, shop.KeyCacheSize), Is.EqualTo((32, 4096)), "The environment, and a flag over it.");
     Assert.That(shop.CheckpointInterval, Is.EqualTo(TimeSpan.FromMinutes(30)));
+    Assert.That(shop.PlanBufferLimit, Is.EqualTo(64L << 20));
     var container = shop.SingleFileOptions;
     Assert.That((container.JournalSize, container.WholeSyncThreshold, container.MaximumPreallocation, container.PunchThreshold),
         Is.EqualTo((4L << 20, -1L, 0L, 0L)));
@@ -80,6 +82,7 @@ public sealed class ConfigTests
     config.Storage.Apply("billing", billing);
     Assert.That(billing.Synchronous, Is.EqualTo(SynchronousMode.Normal), "Its own, by its name without regard to case.");
     Assert.That(billing.CheckpointInterval, Is.EqualTo(TimeSpan.FromMinutes(10)));
+    Assert.That(billing.PlanBufferLimit, Is.Zero, "Its own: every plan kept.");
     Assert.That(billing.WriteConcurrency, Is.EqualTo(WriteConcurrency.Serialized), "storage's, where it gives none.");
     Assert.That((billing.SingleFileOptions.JournalSize, billing.SingleFileOptions.PunchThreshold), Is.EqualTo((4L << 20, 1L << 20)));
 
@@ -87,6 +90,7 @@ public sealed class ConfigTests
     DaemonConfig.Load(Flags("--data", PathOf("data")), Environment()).Storage.Apply("shop", none);
     Assert.That((none.Synchronous, none.RowCacheSize, none.SingleFileOptions), Is.EqualTo((defaults.Synchronous, defaults.RowCacheSize, (ZoneTree.AbstractFileStream.SingleFile.SingleFileOptions)null)));
     Assert.That(none.CheckpointInterval, Is.EqualTo(TimeSpan.FromMinutes(60)), "ZoneTree.Sql's default: an hour.");
+    Assert.That(none.PlanBufferLimit, Is.EqualTo(16L << 20), "ZoneTree.Sql's default: 16 MiB.");
   }
 
   [Test]
@@ -105,7 +109,7 @@ public sealed class ConfigTests
             "outOfRowThreshold": "4GiB",
             "singleFile": { "maximumExtentSize": 5000, "journalSize": "32KiB", "maximumPreallocation": 1000 }
           },
-          "databases": { "shop": { "rowCacheSize": -5, "parallelScanThreshold": -1 } }
+          "databases": { "shop": { "rowCacheSize": -5, "parallelScanThreshold": -1, "planBufferLimit": -1 } }
         }
         """);
     var e = Assert.Throws<DaemonConfigException>(() => DaemonConfig.Load(Flags("--config", file), Environment()));
@@ -115,6 +119,7 @@ public sealed class ConfigTests
       "storage.compressionBlockSize", "storage.keyCacheSize",
       "storage.outOfRowThreshold", "storage.singleFile.maximumExtentSize", "storage.singleFile.journalSize",
       "storage.singleFile.maximumPreallocation", "databases.shop.rowCacheSize", "databases.shop.parallelScanThreshold",
+      "databases.shop.planBufferLimit",
     }));
     Assert.That(e.Errors, Has.Some.EqualTo("storage.synchronous: 'sometimes' is off, normal or full."));
     Assert.That(e.Errors, Has.Some.EqualTo("storage.compressionBlockSize: 524288 bytes is not from 1 MiB to 64 MiB."));

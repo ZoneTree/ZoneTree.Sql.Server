@@ -86,6 +86,8 @@ sealed class StorageSettings
       options.OutOfRowThreshold = (int)outOfRow;
     if (model.ParallelScanThreshold is { } parallel)
       options.ParallelScanThreshold = parallel;
+    if (model.PlanBufferLimit is { } planBuffers)
+      options.PlanBufferLimit = planBuffers;
     if (model.SingleFile is not { } file)
       return;
     // ZoneTree.Sql gives a database in one file the container's defaults when it has none of its own.
@@ -136,6 +138,7 @@ sealed class StorageSettings
     if (model.OutOfRowThreshold is { } outOfRow && outOfRow is < 0 or > int.MaxValue)
       errors.Add($"{path}.outOfRowThreshold: {Bytes(outOfRow)} is not from 0 to {int.MaxValue} bytes.");
     AtLeast(model.ParallelScanThreshold, 0, $"{path}.parallelScanThreshold", errors);
+    AtLeast(model.PlanBufferLimit, 0, $"{path}.planBufferLimit", errors);
     if (model.SingleFile is not { } file)
       return;
     // As ZoneTree's single-file container checks them, so the daemon refuses them before a database opens.
@@ -237,6 +240,10 @@ sealed class StorageModel
 
   /// <summary>Stored records a scan must span before it runs in parallel; 100,000 by default.</summary>
   public long? ParallelScanThreshold { get; set; }
+
+  /// <summary>The most memory a statement's plan keeps in its batches between executions; 16 MiB by default, 0 for no limit.</summary>
+  [JsonConverter(typeof(ByteSize))]
+  public long? PlanBufferLimit { get; set; }
 
   /// <summary>The container of a database in one file (a .ztdb file).</summary>
   public SingleFileModel SingleFile { get; set; }
