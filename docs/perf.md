@@ -181,9 +181,9 @@ Unix socket:
   the socket engine's thread, which costs one hop less per message each way. ztsqld could set it
   (`System.Net.Sockets.InlineCompletions` in its runtime configuration): PureGate.Socket's read loop only parses
   frames and queues them, and handlers run on its workers. To decide with a profiler's evidence.
-- **Range's tail is the CPU's deep idle states, not the server.** In one process, client and server together,
-  range runs at 26,000 to 27,500 ops/s with p99 61 to 97 µs, and the server's slow-statement log counts 13 to 19
-  requests over 150 µs in 110,000. In separate processes pinned to the eight performance cores, runs flip between
+- **Range's tail is the CPU's deep idle states, not the server.** In one process, client and server together
+  (a probe published with Native AOT on .NET 11, after Z8), range runs at 28,472 to 31,194 ops/s with p99 42.6 to
+  51.0 µs, and the server's slow-statement log counts 15 to 18 requests over 150 µs in 114,000 to 125,000. In separate processes pinned to the eight performance cores, runs flip between
   that and p99 500 to 600 µs at 4,000 to 14,000 ops/s; on four cores they stay good (18,000 to 24,000 ops/s, p99
   106 to 123 µs). The cores' C-states: C1 wakes in 1 µs, C2_ACPI in 127 µs, C3_ACPI in 1,048 µs, under the menu
   governor. A run enters C3 36,000 to 61,000 times on CPUs 0 to 7, the fewest in the best run: with two threads
@@ -191,8 +191,9 @@ Unix socket:
   host caps the deep states (a `latency-performance` tuned profile, `cpupower idle-set -d 3`, or a PM QoS request
   through `/dev/cpu_dma_latency`); comparisons pin the harness to fewer cores, or cap the states while measuring.
 - **Garbage collection:** with the database in memory, a first-generation collection pauses 2 to 5 ms (it scans
-  the engine's old objects), 22 in 4 s of range with server GC's dynamic heap count (DATAS), 4 longer ones with
-  it off, and 70 with workstation GC. Fewer allocations per request mean fewer pauses; the server's own path for
+  the engine's old objects): 24 to 27 in 4 s of range with server GC's dynamic heap count (DATAS), 59 to 101 ms of
+  pauses in all (the AOT probe); in the same probe run on the JIT, 4 longer ones with DATAS off and 70 with
+  workstation GC. Fewer allocations per request mean fewer pauses; the server's own path for
   a point query allocates nothing, and range's bytes are the engine's (2.2 KB per execution embedded) and
   PureGate.Socket's per message.
 - **Scan, where the server's CPU goes** (perf, server process, pinned, Unix socket, 3.8 million rows/s): reading
