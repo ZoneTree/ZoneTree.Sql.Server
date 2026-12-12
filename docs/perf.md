@@ -33,6 +33,52 @@ measured phase.
 | `bulk` | `BEGIN`, 1,000 `INSERT`s, `COMMIT` in one batch |
 | `scan` | Every row of the table, streamed |
 
+## 2026-12-12: batches from the engine's chunks (Z8)
+
+The server stages a batch by copying the columns of the engine's current chunk (ZoneTree.Sql's
+`ZoneTreeSqlStatement.GetChunkColumn` and `Advance`) where it called `GetValue` for each value. Each run as the
+baseline's, pinned to CPUs 0 to 3 (`taskset -c 0-3`), Unix socket, one thread, three times each: before is d40c0f5
+on ZoneTree.Sql 7512ae2, after is this change.
+
+| Run | scan rows/s | scan p50 ms | range ops/s | range p50 µs | range p99 µs | point ops/s | point p50 µs | point p99 µs | server B/op: scan, range, point |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| before 1 | 5,239,911 | 18.9 | 25,694 | 32.8 | 118.8 | 76,512 | 10.8 | 94.2 | 936,241, 2,990, 825 |
+| before 2 | 5,219,900 | 18.9 | 25,881 | 32.8 | 118.8 | 76,112 | 10.8 | 90.1 | 940,186, 2,990, 825 |
+| before 3 | 5,159,921 | 18.9 | 25,536 | 32.8 | 118.8 | 76,441 | 10.8 | 94.2 | 940,091, 2,990, 825 |
+| after 1 | 12,019,822 | 8.1 | 24,951 | 32.8 | 114.7 | 75,758 | 10.8 | 81.9 | 936,701, 2,996, 825 |
+| after 2 | 12,119,701 | 8.1 | 27,996 | 30.7 | 106.5 | 72,878 | 10.8 | 94.2 | 938,316, 2,991, 825 |
+| after 3 | 12,479,652 | 7.9 | 27,912 | 30.7 | 110.6 | 77,080 | 10.8 | 81.9 | 936,380, 2,991, 825 |
+
+Point and range alone, the two builds taking turns:
+
+| Run | point ops/s | point p99 µs | range ops/s | range p50 µs | range p99 µs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| before 4 | 78,452 | 77.8 | 25,633 | 32.8 | 114.7 |
+| after 4 | 75,692 | 90.1 | 27,670 | 30.7 | 114.7 |
+| before 5 | 76,735 | 94.2 | 25,866 | 32.8 | 118.8 |
+| after 5 | 79,464 | 65.5 | 27,827 | 30.7 | 114.7 |
+| before 6 | 77,099 | 90.1 | 25,750 | 32.8 | 118.8 |
+| after 6 | 75,921 | 94.2 | 28,014 | 30.7 | 110.6 |
+
+- **Scan:** 12.0 to 12.5 million rows per second, from 5.2: 2.3 to 2.4 times, 0.46 to 0.50 of the embedded
+  engine's (0.20 before); a scan of 100,000 rows takes 8 ms at the median, from 19.
+- **Range** (50 rows): 27,670 to 28,014 ops/s in five runs of six, from 25,536 to 25,881, and p50 30.7 µs from 32.8.
+- **Point:** unchanged; its runs spread as wide before as after, p50 10.8 µs in every one. In one process, without
+  the transport (a session's execute path on the same data, JIT, steady state, best of seven rounds, three runs
+  each), a point query costs the server 296 to 298 ns from 313 to 317, and the range query 10.2 to 10.6 µs from
+  12.6 to 13.2.
+- **Server bytes per operation:** unchanged. The server's own path allocates nothing for a result's rows, staged in
+  the response or streamed (AllocationTests), and the embedded scan allocates 82 bytes: a scan's 0.9 MB are
+  PureGate.Socket's.
+- **Where the server's time goes** (perf, server process, the same run as the baseline's profile): staging was
+  74% of its samples, 25% of them the engine's steps, 20% its scan, and `Vector.Get` alone 29%; now staging is 49%,
+  of which the engine's scan is 43% and copying the columns 7% (`ColumnStager.AddRows` 2%, measuring rows 1.1%,
+  the fit check 0.4%, buffer writes and copies 3%). The rest is the thread pool's idle spinning, 29% (13% before),
+  and PureGate.Socket's writes. About 8 ns of the server's time per row is the encoding, where it was over 100.
+- **The scan's limit is now the stream, not the server:** the client process spins idle 48% of its samples, the
+  server 29%; neither's own work is saturated, and the rows a stream carries per second are what the stream's pacing
+  and the transport allow.
+
 ## 2026-12-12: the baseline
 
 The first quiet run: nothing else ran on the machine. Intel Core Ultra 7 265KF (20 cores), Ubuntu 26.10, .NET
