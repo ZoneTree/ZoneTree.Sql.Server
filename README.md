@@ -218,6 +218,10 @@ SELECT id, user, statement, statement_ms FROM zt_sessions() WHERE running ORDER 
   `SCRAM-SHA-256$<iterations>:<salt>$<StoredKey>:<ServerKey>`, which the client makes:
   `ZoneTreeSqlClientAdmin.CreatePasswordVerifier(password)`, or ztsql's `.verifier`. Anything else is refused. The
   session list and the slow-statement log show the statement with its `PASSWORD` string masked.
+- **Parameters:** `PASSWORD`, `TO`, `KILL SESSION` and `WITH TIMEOUT` take one in place of the literal, so the
+  verifier never appears in the statement's text: `connection.ExecuteAsync("CREATE USER app PASSWORD @verifier",
+  new { verifier })` with Dapper, or `KILL SESSION ?` with a bound id. A value of the wrong type is refused before
+  anything is done.
 - **Administrators only,** as for the protocol's operations: anyone else gets `Auth`, for the statements and the
   `zt_` functions alike. A server without users trusts every connection.
 - **Outside transactions:** they fail in an explicit transaction and in an atomic batch, since nothing can roll

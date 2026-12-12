@@ -645,19 +645,34 @@ public sealed class SqlAdministrationTests
   public async Task AdoNetAndDapperRunThemToo()
   {
     var connectionString = $"Server=127.0.0.1;Port={port};Database=main;User={Admin};Password={AdminPassword}";
+    ZoneTreeSqlException e;
     await using var connection = new ZoneTreeSqlClientConnection(connectionString);
     await connection.OpenAsync();
     Assert.That(await connection.ExecuteAsync("CREATE DATABASE shop"), Is.EqualTo(0).Or.EqualTo(-1));
-    await connection.ExecuteAsync($"CREATE USER ada PASSWORD '{Verifier("ada-secret")}'");
+    // The values come as parameters too: the verifier stays out of the statement's text.
+    await connection.ExecuteAsync("CREATE USER ada PASSWORD @verifier", new { verifier = Verifier("ada-secret") });
     await connection.ExecuteAsync("GRANT READ ON DATABASE shop TO ada");
     var databases = (await connection.QueryAsync<DatabaseRow>("SELECT name AS Name, sessions AS Sessions FROM zt_databases() ORDER BY name")).ToList();
     Assert.That(databases.Select(d => (d.Name, d.Sessions)), Is.EqualTo(new[] { ("main", 1L), ("shop", 0L) }));
+    await connection.ExecuteAsync("ALTER USER ada PASSWORD @verifier", new { verifier = Verifier("ada-new") });
+    await using (var ada = new ZoneTreeSqlClientConnection($"Server=127.0.0.1;Port={port};Database=shop;User=ada;Password=ada-new"))
+    {
+      await ada.OpenAsync();
+      Assert.That(await ada.ExecuteScalarAsync<long>("SELECT 1"), Is.EqualTo(1));
+    }
     var grants = (await connection.QueryAsync<GrantRow>("SELECT user AS User, database AS Database, role AS Role FROM zt_grants() WHERE user = @user", new { user = "ada" })).ToList();
     Assert.That(grants.Single(), Is.EqualTo(new GrantRow { User = "ada", Database = "shop", Role = "read" }));
     var users = await connection.QueryAsync<(string, bool, string)>("SELECT name, admin, login FROM zt_users() ORDER BY name");
     Assert.That(users, Is.EqualTo(new[] { ("ada", false, "password"), (Admin, true, "password") }));
     host.Backup = (_, _) => Task.FromResult("/backups/shop-1");
     Assert.That(await connection.ExecuteScalarAsync<string>("BACKUP DATABASE shop"), Is.EqualTo("/backups/shop-1"));
+    Assert.That(await connection.ExecuteScalarAsync<string>("BACKUP DATABASE shop TO @name AS SINGLE FILE", new { name = "nightly" }), Is.EqualTo("/backups/shop-1"));
+    Assert.That(host.Backups.Last(), Is.EqualTo(("shop", "nightly", (bool?)true)));
+    var other = await AdminSession();
+    await connection.ExecuteAsync("KILL SESSION @id", new { id = other.Id });
+    Assert.That(await connection.ExecuteScalarAsync<long>("SELECT count(*) FROM zt_sessions() WHERE id = @id", new { id = other.Id }), Is.Zero);
+    e = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await connection.ExecuteAsync("KILL SESSION @id", new { id = "7" }));
+    Assert.That(e.Message, Is.EqualTo("KILL SESSION takes a session's id, an integer from 0: @id is TEXT"));
     using (var command = connection.CreateCommand())
     {
       command.CommandText = "SELECT count(*) FROM zt_sessions() WHERE user = @user";
@@ -667,7 +682,7 @@ public sealed class SqlAdministrationTests
       command.Parameters.Add(parameter);
       Assert.That(await command.ExecuteScalarAsync(), Is.EqualTo(1L));
     }
-    var e = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await connection.ExecuteAsync("DROP DATABASE main"));
+    e = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await connection.ExecuteAsync("DROP DATABASE main"));
     Assert.That(e.Message, Does.Contain("This session is open on the database 'main'"));
     await using (var transaction = await connection.BeginTransactionAsync())
     {
@@ -677,7 +692,7 @@ public sealed class SqlAdministrationTests
     await connection.ExecuteAsync("DROP USER ada");
     await connection.ExecuteAsync("DROP DATABASE shop");
     Assert.That(await connection.ExecuteScalarAsync<long>("SELECT count(*) FROM zt_databases()"), Is.EqualTo(1));
-    Assert.That(await connection.ExecuteScalarAsync<long>("SHUTDOWN WITH TIMEOUT 1"), Is.Zero);
+    Assert.That(await connection.ExecuteScalarAsync<long>("SHUTDOWN WITH TIMEOUT @seconds", new { seconds = 1 }), Is.Zero);
     await server.Drained.WaitAsync(TimeSpan.FromSeconds(10));
   }
 
