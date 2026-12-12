@@ -44,7 +44,8 @@ As of 2026-12-12.
 - **Releases:** ZoneTree.Sql and ZoneTree.Sql.Server stay two products in two repositories, released together at one
   version by ZoneTree.Sql's publish workflow: ZoneTree.Sql, ztsql, ZoneTree.Sql.Server and ZoneTree.Sql.Client. It
   checks out this repository next to its own and refuses to run while their versions differ, and makes each
-  repository its tag and GitHub release, with the notes GitHub writes of its changes. The first is 1.0.1, since
+  repository its tag and GitHub release, with the notes GitHub writes of its changes; this repository's release
+  carries ztsqld as a native executable for Linux x64 and Arm64. The first is 1.0.1, since
   ZoneTree.Sql 1.0.0 is out.
 
 ## Why a server

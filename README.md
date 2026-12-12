@@ -52,9 +52,18 @@ The `ztsql` shell, which works with local databases and with servers:
 dotnet tool install -g ZoneTree.Sql.Cli
 ```
 
-**ztsqld**, the daemon, is a Native AOT executable built from this repository; see
-[Building from source](#building-from-source), or build its container image with the
-[Dockerfile](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/tools/ZoneTree.Sql.Server.Daemon/deploy/Dockerfile).
+**ztsqld**, the daemon, is a native executable that needs no .NET. The
+[releases](https://github.com/ZoneTree/ZoneTree.Sql.Server/releases) have it for Linux x64 and Arm64 (glibc 2.39 or
+later, as on Ubuntu 24.04 or Debian 13), with sample systemd units and a checksum file. Download
+`ztsqld-<version>-linux-x64.tar.gz` or `ztsqld-<version>-linux-arm64.tar.gz`, then:
+
+```bash
+tar -xzf ztsqld-<version>-linux-x64.tar.gz
+sudo install ztsqld /usr/local/bin/
+```
+
+Elsewhere, build it from source (see [Building from source](#building-from-source)), or build its container image
+with the [Dockerfile](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/tools/ZoneTree.Sql.Server.Daemon/deploy/Dockerfile).
 
 The libraries target .NET 10 and 11, and are AOT-compatible and trimmable.
 
@@ -367,8 +376,9 @@ A database in one file also takes `singleFile` settings for its container, such 
 ### systemd, Docker and shutdown
 
 Samples of a systemd unit, a socket unit and a Dockerfile are in
-[tools/ZoneTree.Sql.Server.Daemon/deploy](https://github.com/ZoneTree/ZoneTree.Sql.Server/tree/main/tools/ZoneTree.Sql.Server.Daemon/deploy). Under systemd, ztsqld reports
-readiness and accepts socket-activated sockets.
+[tools/ZoneTree.Sql.Server.Daemon/deploy](https://github.com/ZoneTree/ZoneTree.Sql.Server/tree/main/tools/ZoneTree.Sql.Server.Daemon/deploy);
+the release archives include the two units. Under systemd, ztsqld reports readiness and accepts socket-activated
+sockets.
 
 `SIGTERM`, `SHUTDOWN` or an administrator's drain stops ztsqld gracefully: it accepts no new connections or
 sessions, lets running statements and transactions finish within the drain timeout, rolls back the rest,
