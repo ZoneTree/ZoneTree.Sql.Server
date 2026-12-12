@@ -308,7 +308,7 @@ public sealed class ZoneTreeSqlClientConnectionStringBuilder : DbConnectionStrin
         throw new ArgumentException("Tls Client Key and Tls Client Certificate Password go with Tls Client Certificate.");
       return null;
     }
-    if (string.IsNullOrEmpty(key) && X509Certificate2.GetCertContentType(path) == X509ContentType.Pkcs12)
+    if (string.IsNullOrEmpty(key) && !IsPem(path))
       return X509CertificateLoader.LoadPkcs12FromFile(path, password);
     using var pem = string.IsNullOrEmpty(password)
         ? X509Certificate2.CreateFromPemFile(path, string.IsNullOrEmpty(key) ? null : key)
@@ -316,6 +316,12 @@ public sealed class ZoneTreeSqlClientConnectionStringBuilder : DbConnectionStrin
     // A key the TLS stack can use on every platform, as a PFX's is.
     return X509CertificateLoader.LoadPkcs12(pem.Export(X509ContentType.Pkcs12), null);
   }
+
+  /// <summary>
+  /// A PEM file: text with a -----BEGIN line, which tools may put after other lines; a PFX is binary. Read here, not
+  /// by X509Certificate2.GetCertContentType, which throws on macOS for a PEM file.
+  /// </summary>
+  static bool IsPem(string path) => File.ReadAllBytes(path).AsSpan().IndexOf("-----BEGIN "u8) >= 0;
 
   static void SetServer(ZoneTreeSqlClientOptions options, string value)
   {
