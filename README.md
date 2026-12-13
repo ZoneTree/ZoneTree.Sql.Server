@@ -84,8 +84,8 @@ wget -O "$archive" "$release/$archive" &&
   tar -xzf "$archive"
 ```
 
-On a Linux host with systemd, run the installer included from version 1.0.2 onward.
-If you are building from source, [publish the native executable](#building-from-source) first.
+On a Linux host with systemd, run the installer. If you are building from source,
+[publish the native executable](#building-from-source) first.
 
 ```bash
 sudo ./ztsqld install
