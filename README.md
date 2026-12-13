@@ -25,7 +25,7 @@ Run it as **ztsqld**, a standalone native executable, or host it within your own
   external connection pooler.
 - **Secure by default.** SCRAM-SHA-256 authentication, TLS and mutual TLS, certificate-bound users, per-database
   roles, and no non-loopback network exposure without authentication and TLS unless explicitly allowed.
-- **SQL administration.** `CREATE DATABASE`, `CREATE USER`, `GRANT`, `BACKUP DATABASE`, `KILL SESSION`,
+- **SQL administration.** `CREATE DATABASE`, `CREATE USER`, `GRANT`, `BACKUP DATABASE`, `KILL`,
   `SHUTDOWN`, and live views such as `zt_sessions()`, from any client.
 - **Deployment and operations.** A standalone native executable, interactive systemd installer, Docker sample, graceful shutdown,
   metrics, slow-statement logging, and configurable database storage settings.
@@ -270,7 +270,7 @@ DROP USER IF EXISTS intern;
 GRANT WRITE ON DATABASE shop TO app;                  -- READ, WRITE or OWNER; or ON ALL DATABASES
 REVOKE ON DATABASE shop FROM app;
 
-KILL SESSION 42;                                      -- interrupts its statement and rolls back its transaction
+KILL 42;                                              -- or KILL SESSION 42; interrupts its statement, rolls back its transaction
 SHUTDOWN WITH TIMEOUT 30;                             -- drains the server; returns the sessions it interrupted
 
 SELECT * FROM zt_databases();                         -- name, sessions
@@ -282,7 +282,7 @@ SELECT id, user, statement, statement_ms FROM zt_sessions() WHERE running ORDER 
 - **Passwords never reach the server.** `PASSWORD` takes a SCRAM-SHA-256 verifier in PostgreSQL's format, which the
   client computes: `ZoneTreeSqlClientAdmin.CreatePasswordVerifier(password)`, or `.verifier` in ztsql. Anything else
   is refused. The session list and the slow-statement log mask the `PASSWORD` string.
-- **Parameters work** for `PASSWORD`, `TO`, `KILL SESSION` and `WITH TIMEOUT`, so a verifier need not appear in the
+- **Parameters work** for `PASSWORD`, `TO`, `KILL` and `WITH TIMEOUT`, so a verifier need not appear in the
   statement text: `connection.ExecuteAsync("CREATE USER app PASSWORD @verifier", new { verifier })`.
 - **Administrators only.** Anyone else gets an `Auth` error, for the statements and the `zt_` functions alike.
 - **Outside transactions.** Nothing can roll these statements back, so they fail inside an explicit transaction or

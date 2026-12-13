@@ -134,6 +134,8 @@ sealed class SqlCorpus(int worker, int maxNesting, bool shutdown)
     new("REVOKE ON ALL DATABASES FROM {user}"),
     new("KILL SESSION {n}"),
     new("KILL SESSION ?1", "?1"),
+    new("KILL {n}"),
+    new("KILL @id", "@id"),
     new("CREATE USER {user} PASSWORD ?1", "?1"),
     new("ALTER USER {user} PASSWORD :v", ":v"),
     new("BACKUP DATABASE {copy} TO @name AS SINGLE FILE", "@name"),

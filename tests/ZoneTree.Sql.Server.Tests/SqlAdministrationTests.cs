@@ -421,11 +421,11 @@ public sealed class SqlAdministrationTests
         Is.EqualTo(new[] { "main|4" }));
 
     // KILL SESSION interrupts a running statement; an idle session learns at its next request, and its
-    // transaction rolls back.
+    // transaction rolls back. SESSION may go, as in KILL 42.
     await session.ExecuteAsync($"KILL SESSION {busy.Id}");
     var killed = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await running);
     Assert.That(killed.Message, Does.Contain("an administrator ended it"));
-    await session.ExecuteAsync($"KILL SESSION {transaction.Id}");
+    await session.ExecuteAsync($"KILL {transaction.Id}");
     Assert.That(Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await transaction.CommitAsync()).Code, Is.EqualTo(ZoneTreeSqlErrorCode.Connection));
     using (var check = main.OpenSession())
       Assert.That(check.ExecuteScalar("SELECT count(*) FROM t"), Is.EqualTo(1L));
@@ -669,7 +669,7 @@ public sealed class SqlAdministrationTests
     Assert.That(await connection.ExecuteScalarAsync<string>("BACKUP DATABASE shop TO @name AS SINGLE FILE", new { name = "nightly" }), Is.EqualTo("/backups/shop-1"));
     Assert.That(host.Backups.Last(), Is.EqualTo(("shop", "nightly", (bool?)true)));
     var other = await AdminSession();
-    await connection.ExecuteAsync("KILL SESSION @id", new { id = other.Id });
+    await connection.ExecuteAsync("KILL @id", new { id = other.Id });
     Assert.That(await connection.ExecuteScalarAsync<long>("SELECT count(*) FROM zt_sessions() WHERE id = @id", new { id = other.Id }), Is.Zero);
     e = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await connection.ExecuteAsync("KILL SESSION @id", new { id = "7" }));
     Assert.That(e.Message, Is.EqualTo("KILL SESSION takes a session's id, an integer from 0: @id is TEXT"));
