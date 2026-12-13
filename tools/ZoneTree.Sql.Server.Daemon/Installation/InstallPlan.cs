@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.Versioning;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 
 namespace ZoneTree.Sql.Server.Daemon;
 
@@ -89,8 +91,10 @@ sealed record InstallPlan(ServiceUnit Unit, ConfigFileModel Configuration, strin
     }
     if (ui.Interactive && (!options.Switch("no-start") || !options.Switch("no-enable")))
       ui.Section("Startup");
-    var start = !options.Switch("no-start") && ui.Confirm("Start now?");
-    var enable = !options.Switch("no-enable") && ui.Confirm("Start automatically at boot?");
+    // An installed service keeps its state when the answer is no: nothing here stops or disables it.
+    var start = !options.Switch("no-start") && ui.Confirm(installed == null ? "Start now?" : "Start it now if it is stopped?");
+    var enable = !options.Switch("no-enable") &&
+        ui.Confirm(installed == null ? "Start automatically at boot?" : "Enable it at boot if it is not already?");
     if (config != null)
     {
       if (ui.Interactive && (options.Get("admin") == null ||
@@ -134,7 +138,7 @@ sealed record InstallPlan(ServiceUnit Unit, ConfigFileModel Configuration, strin
     return password;
   }
 
-  public void Review(CliTerminal ui)
+  public void Review(CliTerminal ui, bool installed = false)
   {
     ui.Section("Review installation");
     ui.Row("Executable", Unit.Executable);
@@ -159,7 +163,9 @@ sealed record InstallPlan(ServiceUnit Unit, ConfigFileModel Configuration, strin
       ui.Row("Administrator", Admin);
     }
     ui.Row("Service", ServiceUnit.Name);
-    ui.Row("Startup", (Start ? "Start now" : "Skip start") + (Enable ? "  ·  Enable at boot" : "  ·  Skip enable"));
+    ui.Row("Startup", installed
+        ? (Start ? "Start if stopped" : "Leave running or stopped") + (Enable ? "  ·  Enable at boot" : "  ·  Leave boot setting")
+        : (Start ? "Start now" : "Skip start") + (Enable ? "  ·  Enable at boot" : "  ·  Skip enable"));
     if (SystemAccess != null)
     {
       ui.Section("System database access");
@@ -189,7 +195,9 @@ sealed record InstallPlan(ServiceUnit Unit, ConfigFileModel Configuration, strin
       DaemonConfig.TryParseEndPoint(address, out var endpoint, out _);
       if (endpoint is IPEndPoint ip && ip.Port != 0)
       {
-        var host = ip.Address.Equals(IPAddress.Any) || ip.Address.Equals(IPAddress.Loopback) ? "localhost" :
+        // TCP is TLS only once there is a certificate, and VerifyFull checks the name it holds, not this address.
+        var host = Configuration.Tls is { } certificate && CertificateHost(certificate.Certificate) is { } named ? named :
+            ip.Address.Equals(IPAddress.Any) || ip.Address.Equals(IPAddress.Loopback) ? "localhost" :
             ip.Address.Equals(IPAddress.IPv6Any) ? "[::1]" :
             ip.AddressFamily == AddressFamily.InterNetworkV6 ? $"[{ip.Address}]" : ip.Address.ToString();
         var port = ip.Port == DaemonConfig.DefaultPort ? "" : $":{ip.Port}";
@@ -202,5 +210,22 @@ sealed record InstallPlan(ServiceUnit Unit, ConfigFileModel Configuration, strin
     ui.Command("Status", $"{exe} status");
     ui.Command("Logs", $"{exe} logs --follow");
     ui.Row("Config", Unit.Root.ConfigFile);
+  }
+
+  /// <summary>The certificate's first DNS name, or its common name; null for none, a wildcard, or a file that does not load.</summary>
+  static string CertificateHost(string file)
+  {
+    try
+    {
+      using var certificate = X509Certificate2.CreateFromPem(File.ReadAllText(file));
+      var name = certificate.GetNameInfo(X509NameType.DnsName, forIssuer: false);
+      if (string.IsNullOrEmpty(name) || name.Contains('*') || Uri.CheckHostName(name) == UriHostNameType.Unknown)
+        return null;
+      return IPAddress.TryParse(name, out var address) && address.AddressFamily == AddressFamily.InterNetworkV6 ? $"[{address}]" : name;
+    }
+    catch (Exception e) when (e is CryptographicException or IOException or UnauthorizedAccessException)
+    {
+      return null;
+    }
   }
 }

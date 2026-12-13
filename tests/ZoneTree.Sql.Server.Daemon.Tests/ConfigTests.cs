@@ -203,6 +203,22 @@ public sealed class ConfigTests
   }
 
   [Test]
+  public void TheSampleKeepsNoPathRelativeToTheDirectoryOfInit()
+  {
+    // init runs in one directory, and run in another, or as a service from /.
+    string Relative(string name)
+    {
+      File.WriteAllText(PathOf(name), "");
+      return Path.GetRelativePath(System.Environment.CurrentDirectory, PathOf(name));
+    }
+    var socket = "unix:" + Path.GetRelativePath(System.Environment.CurrentDirectory, PathOf("db.sock"));
+    var sample = DaemonConfig.SampleModel(PathOf("data"), ["127.0.0.1:9663", socket], Relative("server.crt"), Relative("server.key"));
+    Assert.That(sample.Listen, Is.EqualTo(new[] { "127.0.0.1:9663", "unix:" + PathOf("db.sock") }));
+    Assert.That(sample.Tls.Certificate, Is.EqualTo(PathOf("server.crt")));
+    Assert.That(sample.Tls.Key, Is.EqualTo(PathOf("server.key")));
+  }
+
+  [Test]
   public void EditorSchemaCoversEverySettingAndRejectsUnknownProperties()
   {
     using var schema = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "ztsqld.schema.json")));

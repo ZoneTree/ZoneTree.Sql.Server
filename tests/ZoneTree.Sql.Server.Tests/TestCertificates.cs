@@ -30,6 +30,10 @@ public static class TestCertificates
   public static X509Certificate2 Server(X509Certificate2 authority) =>
       Issue(authority, "CN=localhost", ["localhost", "127.0.0.1"], ServerAuthentication, DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(1));
 
+  /// <summary>A server certificate the authority signs for one host name.</summary>
+  public static X509Certificate2 Server(X509Certificate2 authority, string name) =>
+      Issue(authority, $"CN={name}", [name], ServerAuthentication, DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(1));
+
   /// <summary>
   /// A client certificate the authority signs: with DNS names when given (its common name is then the first),
   /// else with the common name alone.

@@ -454,7 +454,8 @@ sealed class DaemonConfig
 
   public static ConfigFileModel SampleModel(string dataRoot, List<string> endpoints, string certificate, string key)
   {
-    List<string> listen = endpoints == null ? [DefaultListen] : [.. endpoints];
+    // run reads the file from any directory, and a service from /: no path may stay relative to init's directory.
+    List<string> listen = endpoints == null ? [DefaultListen] : [.. endpoints.Select(AbsoluteSocket)];
     var socket = "unix:" + Path.Combine(dataRoot, "ztsqld.sock");
     if (!listen.Any(s => s.StartsWith("unix:", StringComparison.Ordinal)) && TryParseEndPoint(socket, out _, out _))
       listen.Add(socket);
@@ -463,7 +464,7 @@ sealed class DaemonConfig
       Schema = SchemaUrl,
       DataRoot = dataRoot,
       Listen = listen,
-      Tls = certificate == null && key == null ? null : new TlsModel { Certificate = certificate, Key = key },
+      Tls = certificate == null && key == null ? null : new TlsModel { Certificate = FullPath(certificate), Key = FullPath(key) },
       MaxConnections = DefaultMaxConnections,
       MaxActiveSessionsPerConnection = DefaultMaxActiveSessionsPerConnection,
       MaxQueryMemoryLimit = 0,
@@ -476,6 +477,9 @@ sealed class DaemonConfig
     Validate(model, null);
     return model;
   }
+
+  static string AbsoluteSocket(string endpoint) =>
+      endpoint.StartsWith("unix:", StringComparison.Ordinal) && endpoint.Length > 5 ? "unix:" + Path.GetFullPath(endpoint[5..]) : endpoint;
 }
 
 /// <summary>Settings that do not hold, every problem on a line of its own.</summary>

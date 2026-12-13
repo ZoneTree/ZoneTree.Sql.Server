@@ -100,7 +100,7 @@ public sealed class ServiceTests
     var certificate = Path.Combine(directory.FullName, "server.crt");
     var key = Path.Combine(directory.FullName, "server.key");
     using var authority = TestCertificates.Authority("test root");
-    using var server = TestCertificates.Server(authority);
+    using var server = TestCertificates.Server(authority, "db.example.test");
     using var privateKey = server.GetECDsaPrivateKey();
     File.WriteAllText(certificate, server.ExportCertificatePem());
     File.WriteAllText(key, privateKey.ExportPkcs8PrivateKeyPem());
@@ -112,7 +112,8 @@ public sealed class ServiceTests
     Assert.That(config.TlsCertificate, Is.EqualTo(certificate));
     Assert.That(config.TlsKey, Is.EqualTo(key));
     Assert.That(config.AllowPlaintextNetworkAccess, Is.False);
-    Assert.That(output.ToString(), Does.Contain("tls=VerifyFull"));
+    // TCP takes TLS only now, and VerifyFull checks the certificate's name, not the listening address.
+    Assert.That(output.ToString(), Does.Contain("zt://admin@db.example.test:9000/main?tls=VerifyFull"));
   }
 
   [Test]
@@ -208,6 +209,47 @@ public sealed class ServiceTests
   }
 
   [Test]
+  public void APurgeTheServiceAccountCannotFinishChangesNothing()
+  {
+    Assert.That(Install(), Is.Zero, output.ToString());
+    host.Undeletable = Path.Combine(unit.Root.Databases, "copied-by-root");
+    Assert.That(Run("uninstall", ["--purge"], Script(unit.Data, "y")), Is.EqualTo(1));
+    Assert.That(output.ToString(), Does.Contain(host.Undeletable));
+    Assert.That(host.Started && host.Enabled, Is.True);
+    Assert.That(File.Exists(host.UnitPath) && File.Exists(unit.Executable) && unit.Root.IsInitialized, Is.True);
+    Assert.That(host.Commands, Has.None.EndsWith("-delete"));
+    host.Undeletable = null;
+    Assert.That(Run("uninstall", ["--purge"], Script(unit.Data, "y")), Is.Zero, output.ToString());
+    Assert.That(Directory.Exists(unit.Data), Is.False);
+  }
+
+  [Test]
+  public void ReinstallingLeavesARunningEnabledServiceAsItIs()
+  {
+    Assert.That(Install(), Is.Zero, output.ToString());
+    Assert.That(Run("install", ["--non-interactive", .. Options, "--no-start", "--no-enable"], password: null), Is.Zero, output.ToString());
+    Assert.That(output.ToString(), Does.Contain("Leave running or stopped").And.Contain("Leave boot setting"));
+    Assert.That(host.Started && host.Enabled, Is.True);
+  }
+
+  [Test]
+  public void WithoutRootPreviewsRunAndChangesAreRefused()
+  {
+    host.Root = false;
+    Assert.That(Run("install", ["--dry-run", .. Options], password: null), Is.Zero, output.ToString());
+    Assert.That(Install(), Is.EqualTo(1));
+    Assert.That(output.ToString(), Does.Contain("sudo"));
+    Assert.That(File.Exists(host.UnitPath) || File.Exists(unit.Executable) || Directory.Exists(unit.Data), Is.False);
+    host.Root = true;
+    Assert.That(Install(), Is.Zero, output.ToString());
+    host.Root = false;
+    Assert.That(Run("upgrade", ["--dry-run"]), Is.Zero, output.ToString());
+    Assert.That(Run("uninstall", ["--dry-run", "--purge"]), Is.Zero, output.ToString());
+    Assert.That(Run("uninstall", ["--non-interactive"]), Is.EqualTo(1));
+    Assert.That(File.Exists(host.UnitPath) && host.Started && unit.Root.IsInitialized, Is.True);
+  }
+
+  [Test]
   public void ManualEditsAndSymlinksBlockRemovalAndUpgrade()
   {
     Assert.That(Install(), Is.Zero);
@@ -253,8 +295,8 @@ public sealed class ServiceTests
     public override void CheckProtectedPath(string path) { }
     protected override void CreateDataDirectory(ServiceUnit service, string group) => Directory.CreateDirectory(service.Data);
     public List<string> Commands { get; } = [];
-    public bool Started, Enabled, FailStart;
-    public string Password;
+    public bool Started, Enabled, FailStart, Root = true;
+    public string Password, Undeletable;
     bool account;
 
     protected override (int Code, string Output, string Error) Execute(string tool, string[] args, string input = null, bool stream = false)
@@ -262,7 +304,7 @@ public sealed class ServiceTests
       Commands.Add($"{tool} {string.Join(' ', args)}");
       switch (tool)
       {
-        case "id": return (0, "0", "");
+        case "id": return (0, Root ? "0" : "1000", "");
         case "getent": return account ? (0, $"{unit.User}:x:123:123:service:/:/usr/sbin/nologin", "") : (2, "", "");
         case "useradd": account = true; break;
         case "stat": return (0, "123", "");
@@ -271,7 +313,7 @@ public sealed class ServiceTests
           Password = input;
           return (Cli.RunAsync(args[4..], key => key == "ZTSQLD_ADMIN_PASSWORD" ? input : null, default).GetAwaiter().GetResult(), "", "");
         case "runuser" when args[3] == "/usr/bin/find" && args[^1] == "-quit":
-          return (0, "", "");
+          return (0, args[4] == unit.Data ? Undeletable ?? "" : "", "");
         case "runuser" when args[3] == "/usr/bin/find" && args[^1] == "-delete":
           Assert.That(args[4], Is.EqualTo(unit.Data));
           foreach (var item in new DirectoryInfo(unit.Data).EnumerateFileSystemInfos())

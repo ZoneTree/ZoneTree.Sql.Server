@@ -339,6 +339,18 @@ class LinuxHost
       throw new IOException($"{unit.User} needs read and write access to database files and rwx on directories. Check {(denied.Length > 0 ? denied : path)}. {error}".TrimEnd());
   }
 
+  /// <summary>
+  /// A purge deletes as the service account, which needs to list and change every directory: checked before
+  /// anything stops, so a purge that could not finish never starts.
+  /// </summary>
+  public void CheckPurgeAccess(ServiceUnit unit)
+  {
+    var (code, denied, error) = Execute("runuser", ["-u", unit.User, "--", "/usr/bin/find", unit.Data, "-xdev", "-type", "d",
+        "(", "!", "-readable", "-o", "!", "-writable", "-o", "!", "-executable", ")", "-print", "-quit"]);
+    if (code != 0 || denied.Length > 0)
+      throw new IOException($"{unit.User} cannot delete everything in {unit.Data}. Give it rwx on {(denied.Length > 0 ? denied : unit.Data)}, or uninstall without --purge. {error}".TrimEnd());
+  }
+
   bool HasDirectoryAccess(ServiceUnit unit) =>
       HasAccess(unit, "-x", unit.Data) && HasAccess(unit, "-r", unit.Data) && HasAccess(unit, "-w", unit.Data);
 

@@ -187,7 +187,7 @@ sealed partial class CliTerminal
         Example($"sudo {exe} uninstall --purge");
         Blank();
         Note("Permanently deletes all data, including backups.");
-        Detail("Type the exact directory path to confirm. Purge refuses mount points and directories containing mounts.");
+        Detail("Type the exact directory path to confirm. Purge refuses mount points, directories containing mounts, and data the service account cannot delete.");
         break;
 
       case "start" or "stop" or "restart" or "status" or "logs":

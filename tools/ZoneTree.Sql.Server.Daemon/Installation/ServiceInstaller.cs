@@ -44,7 +44,7 @@ sealed class ServiceInstaller(LinuxHost host, CliTerminal ui)
     var password = plan.Password(options, ui, env);
     if (installed)
       ui.Note("Keeping the current service settings. Use upgrade to replace the executable.");
-    plan.Review(ui);
+    plan.Review(ui, installed);
     if (!Approved(options.DryRun, installed ? "Apply these startup settings?" : "Install this service?"))
       return;
 
@@ -187,6 +187,7 @@ sealed class ServiceInstaller(LinuxHost host, CliTerminal ui)
       {
         if (host.Account(unit) == null || !unit.Root.IsInitialized || !Directory.Exists(unit.Root.Databases))
           throw new IOException("Refusing to erase an unrecognized data directory.");
+        host.CheckPurgeAccess(unit);
         ui.Note("Permanently erase all databases, users, configuration and backups in this directory.");
         ui.ConfirmPurge(unit.Data);
       }
@@ -198,6 +199,7 @@ sealed class ServiceInstaller(LinuxHost host, CliTerminal ui)
       // The confirmation prompts may have been open while the filesystem changed.
       unit.CheckDataPath();
       DataDirectory.CheckPurgeMounts(unit.Data);
+      host.CheckPurgeAccess(unit);
     }
     ui.Step("Draining active sessions…", () => host.Systemctl("disable", "--now", ServiceUnit.Name), "Stopped and disabled the service");
     if (purge)
