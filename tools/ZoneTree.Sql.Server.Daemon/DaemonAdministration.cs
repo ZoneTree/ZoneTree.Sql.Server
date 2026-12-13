@@ -112,7 +112,10 @@ sealed class DaemonAdministration(DataRoot root, SystemDatabase system, StorageS
         Log.Warn($"checkpoint failed database={entry.Name}: {e.Message}");
       }
       database.Dispose();
-      Log.Info($"closed database name={entry.Name}");
+      if (Log.Terminal is { } ui)
+        ui.Row("Closed", entry.Name);
+      else
+        Log.Info($"closed database name={entry.Name}");
     }
     opened.Clear();
   }

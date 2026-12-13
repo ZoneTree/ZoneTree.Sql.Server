@@ -1,0 +1,236 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql.Server/main/schemas/ztsqld.schema.json",
+  "title": "ZoneTree.Sql Server configuration",
+  "description": "Settings for ztsqld. Environment variables and command-line flags can supply or override settings.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Schema location for editors. The daemon never fetches it."
+    },
+    "dataRoot": {
+      "type": "string",
+      "pattern": "\\S",
+      "description": "Directory containing databases, _system, backups and temp. May also be supplied with --data.",
+      "examples": ["/var/lib/ztsqld"]
+    },
+    "listen": {
+      "type": "array",
+      "description": "TCP addresses and Unix sockets. Non-loopback TCP requires TLS unless plaintext is explicitly enabled. Socket activation overrides this list.",
+      "default": ["127.0.0.1:9663"],
+      "items": {
+        "type": "string",
+        "pattern": "^\\s*(?:unix:.+|(?:\\*|[Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt]|[0-9.]+|\\[[0-9A-Fa-f:.%]+\\])(?::[0-9]{1,5})?)\\s*$",
+        "examples": ["127.0.0.1:9663", "[::1]:9663", "unix:/var/lib/ztsqld/ztsqld.sock"]
+      }
+    },
+    "tls": { "$ref": "#/definitions/tls" },
+    "maxConnections": {
+      "description": "Maximum simultaneous client connections.",
+      "type": "integer", "minimum": 1, "maximum": 2147483647, "default": 1024
+    },
+    "maxActiveSessionsPerConnection": {
+      "description": "Maximum concurrent sessions on one connection.",
+      "type": "integer", "minimum": 1, "maximum": 2147483647, "default": 256
+    },
+    "maxQueryMemoryLimit": {
+      "description": "Memory cap per query in bytes or a size such as 64MiB. Zero removes the cap.",
+      "allOf": [{ "$ref": "#/definitions/bytes" }], "default": 0
+    },
+    "maxDegreeOfParallelism": {
+      "description": "Server limit on query parallelism. Zero removes the cap.",
+      "type": "integer", "minimum": 0, "maximum": 2147483647, "default": 0
+    },
+    "allowPlaintextNetworkAccess": {
+      "description": "Allow TCP connections outside loopback without TLS.",
+      "type": "boolean", "default": false
+    },
+    "unixPeerLogins": {
+      "description": "On Linux, authenticate Unix socket clients by their operating system user name.",
+      "type": "boolean", "default": false
+    },
+    "drainTimeoutSeconds": {
+      "description": "Seconds to let running sessions finish during a graceful shutdown.",
+      "type": "number", "minimum": 0, "maximum": 461168601842.7388, "default": 30
+    },
+    "slowStatementMs": {
+      "description": "Log statements exceeding this duration in milliseconds, including their SQL. Zero disables logging.",
+      "type": "number", "minimum": 0, "maximum": 461168601842738.8, "default": 0
+    },
+    "storage": { "$ref": "#/definitions/storage" },
+    "databases": {
+      "description": "Storage overrides keyed by database name. Names are matched without regard to case.",
+      "type": "object",
+      "propertyNames": { "pattern": "\\S" },
+      "additionalProperties": { "$ref": "#/definitions/storage" }
+    }
+  },
+  "definitions": {
+    "bytes": {
+      "description": "An integer byte count or a size in binary units, for example 256KiB, 4MiB or 1GiB.",
+      "oneOf": [
+        { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        { "$ref": "#/definitions/sizeString" }
+      ]
+    },
+    "tls": {
+      "description": "Server identity and optional client authentication. Use a PFX file or a PEM certificate and private key.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pfx": { "type": "string", "minLength": 1, "description": "PKCS#12 file containing the server certificate and private key." },
+        "password": { "type": "string", "description": "PFX password. Use ZTSQLD_TLS_PASSWORD to keep the password out of the file." },
+        "certificate": { "type": "string", "minLength": 1, "description": "Server certificate in PEM format." },
+        "key": { "type": "string", "minLength": 1, "description": "Private key for the PEM certificate." },
+        "clientCertificates": {
+          "description": "Require a trusted client certificate with verify-ca. With verify-full the certificate must also name the user.",
+          "enum": ["none", "verify-ca", "verify-full"], "default": "none"
+        },
+        "clientCa": { "type": "string", "minLength": 1, "description": "PEM file of trusted client authorities for verify-ca or verify-full." }
+      },
+      "not": { "required": ["pfx"], "anyOf": [{ "required": ["certificate"] }, { "required": ["key"] }] }
+    },
+    "storage": {
+      "description": "Storage settings applied when a database opens. Per-database settings override the server defaults.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "synchronous": {
+          "description": "How commits wait for durable writes.",
+          "enum": ["off", "normal", "full"], "default": "normal"
+        },
+        "autoSyncIntervalMs": {
+          "description": "Milliseconds between periodic log syncs. Zero leaves syncs to the synchronous setting.",
+          "type": "number", "minimum": 0, "maximum": 2147483647, "default": 0
+        },
+        "checkpointIntervalSeconds": {
+          "description": "Seconds between periodic checkpoints. Zero disables them.",
+          "type": "number", "minimum": 0, "maximum": 2147483.647, "default": 3600
+        },
+        "writeConcurrency": {
+          "description": "Allow concurrent optimistic writers or serialize writes.",
+          "enum": ["optimistic", "serialized"], "default": "optimistic"
+        },
+        "busyTimeoutMs": {
+          "description": "Milliseconds a writer waits for another writer. Zero returns immediately.",
+          "type": "number", "minimum": 0, "maximum": 2147483647, "default": 5000
+        },
+        "mutableSegmentMaxItemCount": {
+          "description": "Record limit of the active in-memory segment.",
+          "type": "integer", "minimum": 1, "maximum": 2147483647, "default": 1000000
+        },
+        "sparseArrayStepSize": {
+          "description": "Keep one in-memory search entry for every N disk records.",
+          "type": "integer", "minimum": 1, "maximum": 2147483647, "default": 64
+        },
+        "compressDiskSegments": {
+          "description": "Compress disk segments with Zstd.",
+          "type": "boolean", "default": true
+        },
+        "compressionBlockSize": {
+          "description": "Compressed block size from 1 MiB to 64 MiB.",
+          "oneOf": [
+            { "type": "integer", "minimum": 1048576, "maximum": 67108864 },
+            { "$ref": "#/definitions/sizeString" }
+          ],
+          "default": "4MiB"
+        },
+        "keyCacheSize": {
+          "description": "Key cache entries per disk segment part.",
+          "type": "integer", "minimum": 1, "maximum": 2147483647, "default": 1024
+        },
+        "valueCacheSize": {
+          "description": "Value cache entries per disk segment part.",
+          "type": "integer", "minimum": 1, "maximum": 2147483647, "default": 1024
+        },
+        "rowCacheSize": {
+          "description": "Rows and index entries cached for key lookups. Zero disables the cache.",
+          "type": "integer", "minimum": 0, "maximum": 2147483647, "default": 65536
+        },
+        "scanCacheBudget": {
+          "description": "Bytes a scan reads through the block cache. Omit for unlimited, or use zero to bypass it.",
+          "allOf": [{ "$ref": "#/definitions/bytes" }]
+        },
+        "ingestLargeTransactions": {
+          "description": "Merge large inserts into the disk segment at commit.",
+          "type": "boolean", "default": true
+        },
+        "outOfRowThreshold": {
+          "description": "Largest TEXT or BLOB value stored inline in a row.",
+          "oneOf": [
+            { "type": "integer", "minimum": 0, "maximum": 2147483647 },
+            { "$ref": "#/definitions/sizeString" }
+          ],
+          "default": 4096
+        },
+        "parallelScanThreshold": {
+          "description": "Minimum number of stored records for a scan to run in parallel.",
+          "type": "integer", "minimum": 0, "maximum": 9223372036854775807, "default": 100000
+        },
+        "planBufferLimit": {
+          "description": "Memory a statement plan may retain between executions. Zero removes the limit.",
+          "allOf": [{ "$ref": "#/definitions/bytes" }], "default": "16MiB"
+        },
+        "singleFile": { "$ref": "#/definitions/singleFile" }
+      }
+    },
+    "sizeString": { "type": "string", "pattern": "^\\s*[0-9]+\\s*(?:[kKmMgG](?:[iI]?[bB])?)?\\s*$" },
+    "singleFile": {
+      "description": "Container settings for .ztdb databases.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "maximumExtentSize": {
+          "description": "Largest extent allocated at once. A positive multiple of 4096 bytes.",
+          "oneOf": [
+            { "type": "integer", "minimum": 4096, "multipleOf": 4096 },
+            { "$ref": "#/definitions/sizeString" }
+          ],
+          "default": "4MiB"
+        },
+        "journalSize": {
+          "description": "Journal size for new containers. A multiple of 4096 bytes from 64 KiB to below 1 GiB.",
+          "oneOf": [
+            { "type": "integer", "minimum": 65536, "maximum": 1073741823, "multipleOf": 4096 },
+            { "$ref": "#/definitions/sizeString" }
+          ],
+          "default": "1MiB"
+        },
+        "rangeSyncLimit": {
+          "description": "Maximum unsynced data a range sync writes back by itself.",
+          "allOf": [{ "$ref": "#/definitions/bytes" }], "default": "1MiB"
+        },
+        "wholeSyncThreshold": {
+          "description": "Sync the whole container below this amount of other unsynced data. A negative value disables it.",
+          "oneOf": [
+            { "type": "integer" },
+            { "type": "string", "pattern": "^\\s*-?[0-9]+\\s*(?:[kKmMgG](?:[iI]?[bB])?)?\\s*$" }
+          ],
+          "default": "256KiB"
+        },
+        "truncateThreshold": {
+          "description": "Free tail size that triggers truncation. At least 4096 bytes.",
+          "oneOf": [
+            { "type": "integer", "minimum": 4096 },
+            { "$ref": "#/definitions/sizeString" }
+          ],
+          "default": "16MiB"
+        },
+        "maximumPreallocation": {
+          "description": "Maximum space allocated ahead of use. A multiple of 4096 bytes, or zero to disable.",
+          "oneOf": [
+            { "type": "integer", "minimum": 0, "multipleOf": 4096 },
+            { "$ref": "#/definitions/sizeString" }
+          ],
+          "default": "256MiB"
+        },
+        "punchThreshold": {
+          "description": "Minimum freed extent size for hole punching. Zero disables it.",
+          "allOf": [{ "$ref": "#/definitions/bytes" }], "default": 0
+        }
+      }
+    }
+  }
+}

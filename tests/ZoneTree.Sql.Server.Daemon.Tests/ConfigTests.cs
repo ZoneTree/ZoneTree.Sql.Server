@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Text.Json;
 
 namespace ZoneTree.Sql.Server.Daemon.Tests;
 
@@ -194,12 +195,45 @@ public sealed class ConfigTests
   {
     var data = PathOf("data");
     var file = Write(DaemonConfig.Sample(data));
+    using var sample = JsonDocument.Parse(File.ReadAllText(file));
+    Assert.That(sample.RootElement.GetProperty("$schema").GetString(), Is.EqualTo(DaemonConfig.SchemaUrl));
     var config = DaemonConfig.Load(Flags("--config", file), Environment());
     Assert.That(config.DataRoot, Is.EqualTo(data));
     Assert.That(config.Listen, Is.EqualTo(new[] { "127.0.0.1:9663", "unix:" + Path.Combine(data, "ztsqld.sock") }));
   }
 
+  [Test]
+  public void EditorSchemaCoversEverySettingAndRejectsUnknownProperties()
+  {
+    using var schema = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "ztsqld.schema.json")));
+    var root = schema.RootElement;
+    Assert.That(root.GetProperty("$id").GetString(), Is.EqualTo(DaemonConfig.SchemaUrl));
+    var definitions = root.GetProperty("definitions");
+    Check(root, typeof(ConfigFileModel));
+    Check(definitions.GetProperty("tls"), typeof(TlsModel));
+    Check(definitions.GetProperty("storage"), typeof(StorageModel));
+    Check(definitions.GetProperty("singleFile"), typeof(SingleFileModel));
+    Assert.That(root.GetProperty("properties").GetProperty("databases").GetProperty("additionalProperties")
+        .GetProperty("$ref").GetString(), Is.EqualTo("#/definitions/storage"));
+
+    static void Check(JsonElement schema, Type model)
+    {
+      var properties = ConfigJson.Default.GetTypeInfo(model).Properties.Select(property => property.Name);
+      Assert.That(schema.GetProperty("properties").EnumerateObject().Select(property => property.Name), Is.EquivalentTo(properties), model.Name);
+      Assert.That(schema.GetProperty("additionalProperties").GetBoolean(), Is.False);
+    }
+  }
+
+  [Test]
+  public void ALocalSchemaReferenceIsEditorMetadataOnly()
+  {
+    var file = Write("""{ "$schema": "unavailable.schema.json", "maxConnections": 42 }""");
+    var config = DaemonConfig.Load(Flags("--config", file, "--data", PathOf("data")), Environment());
+    Assert.That(config.MaxConnections, Is.EqualTo(42));
+  }
+
   [TestCase("""{ "dataRoot": "x", "port": 1 }""", "port")]
+  [TestCase("""{ "$schema": "local.json", "dataRoot": "x", "maxConnection": 1 }""", "maxConnection")]
   [TestCase("""{ "dataRoot": "x", """, "ztsqld.json")]
   [TestCase("""{ "dataRoot": "x", "listen": ["db.example.com:9663"] }""", "the host is an IP address")]
   [TestCase("""{ "dataRoot": "x", "listen": ["127.0.0.1:99999"] }""", "no port from 0 to 65535")]

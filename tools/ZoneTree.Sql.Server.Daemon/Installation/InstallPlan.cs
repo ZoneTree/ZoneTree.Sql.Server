@@ -1,0 +1,206 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Runtime.Versioning;
+
+namespace ZoneTree.Sql.Server.Daemon;
+
+/// <summary>A reviewed install. A null configuration means keep the whole existing root, including its users.</summary>
+sealed record InstallPlan(ServiceUnit Unit, ConfigFileModel Configuration, string Admin, bool Start, bool Enable,
+    DataAccessChange Access, SystemAccessChange SystemAccess)
+{
+  [SupportedOSPlatform("linux")]
+  public static InstallPlan Create(ServiceOptions options, ServiceUnit installed, CliTerminal ui, Func<string, string> env,
+      LinuxHost host)
+  {
+    ui.Header(options.DryRun ? "Installation preview" : "Service installation");
+    if (ui.Interactive && installed == null &&
+        (options.Get("bin-dir") == null || options.Get("data") == null || options.Get("service-user") == null))
+      ui.Section("Service");
+    string Setting(string flag, string label, string current, string fallback, Func<string, string> validate) =>
+        options.Get(flag) is { } value ? validate(value) : current ?? ui.Ask(label, fallback, validate);
+    var bin = Setting("bin-dir", "Install directory", installed?.BinDir, "/usr/local/bin", ServiceUnit.DirectoryPath);
+    var data = Setting("data", "Data directory", installed?.Data, env("ZTSQLD_DATA_ROOT") ?? "/var/lib/ztsqld", ServiceUnit.DirectoryPath);
+    var user = Setting("service-user", "Service account", installed?.User, "ztsqld", ServiceUnit.UserName);
+    var unit = new ServiceUnit(bin, data, user);
+    unit.Validate();
+    if (installed != null && unit != installed)
+      throw new ArgumentException($"A service already uses {installed.Data}. Uninstall it before changing paths or the service account.");
+
+    ConfigFileModel config = null;
+    string admin = null;
+    unit.CheckDataPath();
+    var reuse = unit.Root.IsInitialized || installed != null && options.DryRun;
+    if (reuse)
+    {
+      ui.Note("Existing data found. Keep all users, databases and current settings.");
+      if (options.Listen != null || options.Get("tls-certificate") != null || options.Get("tls-key") != null ||
+          options.Get("admin") != null || options.Get("admin-password-file") != null)
+        throw new ArgumentException("Admin and listener options only apply to new data. Omit them to reuse the existing directory.");
+    }
+    else if (installed != null || Directory.Exists(data) && Directory.EnumerateFileSystemEntries(data).Any())
+      throw new IOException($"No _system database in {data}. Refusing to initialize an existing installation or a non-empty directory.");
+
+    var access = host.PlanDataAccess(unit, options.DryRun);
+    if (access != null && !options.DryRun && !options.Switch("grant-data-access"))
+    {
+      if (!ui.Interactive)
+        throw new IOException($"{user} needs access to {data}. Run the wizard or pass --grant-data-access to allow the group and permission changes.");
+      ui.Section("Directory access");
+      ui.Note($"{user} needs read, write and search access to {data}.");
+      access.Review(ui);
+      if (!ui.Confirm("Grant access to the service group?"))
+        throw new OperationCanceledException();
+    }
+    var systemAccess = reuse ? host.PlanSystemAccess(unit, options.DryRun) : null;
+    if (systemAccess != null && !options.DryRun && !options.Switch("take-system-ownership"))
+    {
+      if (!ui.Interactive)
+        throw new IOException($"The existing _system database needs private access for {user}. Run the wizard or explicitly pass --take-system-ownership.");
+      ui.Section("System database access");
+      ui.Note("The service account needs exclusive access to the user and credential database.");
+      systemAccess.Review(unit, ui);
+      if (!ui.Confirm("Transfer _system and its contents to the service account?"))
+        throw new OperationCanceledException();
+    }
+    if (!reuse)
+    {
+      if (ui.Interactive && options.Listen == null)
+        ui.Section("Connections");
+      var listen = options.Listen ?? [ui.Ask("Listen address", DaemonConfig.DefaultListen, value => DaemonConfig.Describe(ParseEndpoint(value, data)))];
+      var needsTls = false;
+      var seen = new HashSet<EndPoint>();
+      foreach (var address in listen)
+      {
+        var endpoint = ParseEndpoint(address, data);
+        if (!seen.Add(endpoint))
+          throw new ArgumentException($"Duplicate listen endpoint {address}.");
+        needsTls |= DaemonConfig.ExposureError(endpoint, false, false) != null;
+      }
+      var certificate = options.Get("tls-certificate");
+      var key = options.Get("tls-key");
+      if (ui.Interactive && (needsTls || certificate != null || key != null))
+      {
+        if (needsTls)
+          ui.Note("Network connections require TLS. Choose PEM files readable by the service account.");
+        certificate ??= ui.Ask("Certificate", "/etc/ztsqld/server.crt", PemFile);
+        key ??= ui.Ask("Private key", "/etc/ztsqld/server.key", PemFile);
+      }
+      config = DaemonConfig.SampleModel(data, listen, certificate == null ? null : PemFile(certificate), key == null ? null : PemFile(key));
+    }
+    if (ui.Interactive && (!options.Switch("no-start") || !options.Switch("no-enable")))
+      ui.Section("Startup");
+    var start = !options.Switch("no-start") && ui.Confirm("Start now?");
+    var enable = !options.Switch("no-enable") && ui.Confirm("Start automatically at boot?");
+    if (config != null)
+    {
+      if (ui.Interactive && (options.Get("admin") == null ||
+          !options.DryRun && options.Get("admin-password-file") == null && env("ZTSQLD_ADMIN_PASSWORD") == null))
+        ui.Section("First administrator");
+      admin = Setting("admin", "Database user", null, "admin", ValidateAdmin);
+    }
+    return new InstallPlan(unit, config, admin, start, enable, access, systemAccess);
+  }
+
+  static string PemFile(string value)
+  {
+    if (!Path.IsPathFullyQualified(value) || !File.Exists(value) || value.Any(char.IsControl))
+      throw new ArgumentException("Supply an absolute path to an existing PEM file.");
+    return Path.GetFullPath(value);
+  }
+
+  static string ValidateAdmin(string value) =>
+      string.IsNullOrWhiteSpace(value) || value.Any(char.IsControl)
+          ? throw new ArgumentException("Choose a non-empty administrator name without control characters.") : value;
+
+  static EndPoint ParseEndpoint(string value, string data)
+  {
+    if (!DaemonConfig.TryParseEndPoint(value, out var endpoint, out var error))
+      throw new ArgumentException(error);
+    if (value.Any(char.IsControl) || endpoint is UnixDomainSocketEndPoint && !value.StartsWith("unix:/", StringComparison.Ordinal))
+      throw new ArgumentException("Use an IP address and port, or unix:/absolute/path.");
+    if (endpoint is UnixDomainSocketEndPoint unix && !unix.ToString().StartsWith(data + "/", StringComparison.Ordinal))
+      throw new ArgumentException($"Place the Unix socket under {data} so the service can write it.");
+    return endpoint;
+  }
+
+  public string Password(ServiceOptions options, CliTerminal ui, Func<string, string> env)
+  {
+    if (Configuration == null || options.DryRun)
+      return null;
+    var password = options.Get("admin-password-file") is { } file
+        ? File.ReadAllText(file).TrimEnd('\r', '\n') : env("ZTSQLD_ADMIN_PASSWORD") ?? ui.Password(Admin);
+    if (string.IsNullOrEmpty(password) || password.Contains('\r') || password.Contains('\n'))
+      throw new ArgumentException("The administrator password must be a single non-empty line.");
+    return password;
+  }
+
+  public void Review(CliTerminal ui)
+  {
+    ui.Section("Review installation");
+    ui.Row("Executable", Unit.Executable);
+    ui.Row("Account", Unit.User);
+    ui.Row("Data", Unit.Data);
+    Access?.Review(ui);
+    ui.Row("Config", Unit.Root.ConfigFile);
+    if (Configuration == null)
+      ui.Row("Database", "Keep existing data, users and configuration");
+    else
+    {
+      foreach (var address in Configuration.Listen)
+      {
+        if (address.StartsWith("unix:", StringComparison.Ordinal))
+          ui.Row("Unix socket", address[5..]);
+        else
+          ui.Row("Listen", address);
+      }
+      if (Configuration.Tls != null)
+        ui.Row("TLS", Configuration.Tls.Certificate);
+      ui.Row("Database", "main");
+      ui.Row("Administrator", Admin);
+    }
+    ui.Row("Service", ServiceUnit.Name);
+    ui.Row("Startup", (Start ? "Start now" : "Skip start") + (Enable ? "  ·  Enable at boot" : "  ·  Skip enable"));
+    if (SystemAccess != null)
+    {
+      ui.Section("System database access");
+      SystemAccess.Review(Unit, ui);
+    }
+  }
+
+  public string[] InitArguments()
+  {
+    List<string> args = [Unit.Executable, "init", "--data", Unit.Data, "--admin", Admin];
+    foreach (var address in Configuration.Listen)
+      args.AddRange(["--listen", address]);
+    if (Configuration.Tls is { } tls)
+      args.AddRange(["--tls-certificate", tls.Certificate, "--tls-key", tls.Key]);
+    return [.. args];
+  }
+
+  public void NextSteps(CliTerminal ui)
+  {
+    var exe = Unit.BinDir == "/usr/local/bin" ? "ztsqld" : Unit.Executable;
+    if (!Start)
+      ui.Command("Start", $"sudo {exe} start");
+    if (Configuration != null)
+    {
+      var user = Uri.EscapeDataString(Admin);
+      var address = Configuration.Listen[0];
+      DaemonConfig.TryParseEndPoint(address, out var endpoint, out _);
+      if (endpoint is IPEndPoint ip && ip.Port != 0)
+      {
+        var host = ip.Address.Equals(IPAddress.Any) || ip.Address.Equals(IPAddress.Loopback) ? "localhost" :
+            ip.Address.Equals(IPAddress.IPv6Any) ? "[::1]" :
+            ip.AddressFamily == AddressFamily.InterNetworkV6 ? $"[{ip.Address}]" : ip.Address.ToString();
+        var port = ip.Port == DaemonConfig.DefaultPort ? "" : $":{ip.Port}";
+        var tls = Configuration.Tls == null ? "" : "?tls=VerifyFull";
+        ui.Command("Connect", $"ztsql 'zt://{user}@{host}{port}/main{tls}'");
+      }
+      else if (endpoint is UnixDomainSocketEndPoint socket)
+        ui.Command("Connect", $"ztsql 'zt+unix://{user}@{Uri.EscapeDataString(socket.ToString()).Replace("%2F", "/")}?database=main'");
+    }
+    ui.Command("Status", $"{exe} status");
+    ui.Command("Logs", $"{exe} logs --follow");
+    ui.Row("Config", Unit.Root.ConfigFile);
+  }
+}

@@ -21,12 +21,25 @@ static class Daemon
   public static async Task<int> RunAsync(DaemonConfig config, Func<string, string> environment, CancellationToken stop, Action<ZoneTreeSqlServer> started = null)
   {
     var root = new DataRoot(config.DataRoot);
+    var ui = Log.Terminal;
     if (!root.IsInitialized)
     {
+      if (ui != null)
+        return ui.Failure("run", $"{root.Path} has not been initialized.",
+            example: $"{Cli.Executable} init --data {Cli.Quote(root.Path)} --admin admin");
       Log.Error($"the data root {root.Path} has no _system database: run ztsqld init --data {root.Path} --admin <name> first");
       return 1;
     }
-    Log.Info($"starting version={Cli.Version} root={root.Path} config={config.ConfigFile ?? "-"}");
+    if (ui == null)
+      Log.Info($"starting version={Cli.Version} root={root.Path} config={config.ConfigFile ?? "-"}");
+    else
+    {
+      ui.Title("Foreground server");
+      ui.Blank();
+      ui.Row("Data", root.Path);
+      if (config.ConfigFile != null)
+        ui.Row("Config", config.ConfigFile);
+    }
     X509Certificate2 certificate = null;
     X509Certificate2Collection clientRoots = null;
     SystemDatabase system = null;
@@ -88,10 +101,23 @@ static class Daemon
       var tls = certificate == null ? ""
           : config.TlsClientCertificates == ZoneTreeSqlClientCertificateMode.None ? " tls=on"
           : $" tls=on client-certificates={DaemonConfig.Describe(config.TlsClientCertificates)}";
-      foreach (var endpoint in server.LocalEndPoints)
-        Log.Info($"listening endpoint={DaemonConfig.Describe(endpoint)}{(endpoint is IPEndPoint ? tls : "")}");
-      Log.Info($"ready databases={options.Databases.Count} users={system.Count}");
-      Systemd.Notify("READY=1\nSTATUS=Serving");
+      if (ui == null)
+      {
+        foreach (var endpoint in server.LocalEndPoints)
+          Log.Info($"listening endpoint={DaemonConfig.Describe(endpoint)}{(endpoint is IPEndPoint ? tls : "")}");
+        Log.Info($"ready databases={options.Databases.Count} users={system.Count}");
+      }
+      else
+      {
+        foreach (var endpoint in server.LocalEndPoints)
+          ui.Row(endpoint is IPEndPoint ? "TCP" : "Unix socket", endpoint + (endpoint is IPEndPoint ? tls : ""));
+        ui.Row("Users", system.Count.ToString(CultureInfo.InvariantCulture));
+        ui.Blank();
+        ui.Done("Ready. Press Ctrl+C to shut down gracefully.");
+        ui.Blank();
+      }
+      var addresses = string.Join(", ", server.LocalEndPoints.Select(DaemonConfig.Describe));
+      Systemd.Notify($"READY=1\nSTATUS=Serving {addresses.Replace('\n', ' ').Replace('\r', ' ')}");
       started?.Invoke(server);
 
       var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -100,9 +126,13 @@ static class Daemon
         if (await Task.WhenAny(stopped.Task, server.Drained).ConfigureAwait(false) == stopped.Task)
         {
           Systemd.Notify("STOPPING=1\nSTATUS=Draining");
-          Log.Info($"draining timeout={config.DrainTimeout.TotalSeconds:0.###}s sessions={server.SessionCount}");
+          if (ui == null)
+            Log.Info($"draining timeout={config.DrainTimeout.TotalSeconds:0.###}s sessions={server.SessionCount}");
+          else
+            ui.Section("Shutting down");
           var interrupted = await server.DrainAsync(config.DrainTimeout).ConfigureAwait(false);
-          Log.Info($"drained interrupted={interrupted}");
+          if (ui == null || interrupted > 0)
+            Log.Info($"drained interrupted={interrupted}");
         }
         else
         {
@@ -110,11 +140,12 @@ static class Daemon
           Log.Info($"drained by an administrator interrupted={await server.DrainAsync().ConfigureAwait(false)}");
         }
       }
-      return 0;
     }
     catch (Exception e) when (e is ArgumentException or ZoneTreeSqlException or IOException or SocketException or UnauthorizedAccessException
         or InvalidDataException or CryptographicException)
     {
+      if (ui != null)
+        return ui.Failure("run", e.Message);
       Log.Error(e.Message);
       return 1;
     }
@@ -130,8 +161,11 @@ static class Daemon
         foreach (var clientRoot in clientRoots)
           clientRoot.Dispose();
       }
-      Log.Info("stopped");
+      if (ui == null)
+        Log.Info("stopped");
     }
+    ui?.Finish("Server stopped.");
+    return 0;
   }
 
   /// <summary>Opens every database under databases/; one that does not open is logged and left out.</summary>
@@ -156,7 +190,10 @@ static class Daemon
         database.Dispose();
         continue;
       }
-      Log.Info($"opened database name={name} path={path}");
+      if (Log.Terminal is { } ui)
+        ui.Row("Database", name);
+      else
+        Log.Info($"opened database name={name} path={path}");
     }
   }
 

@@ -7,6 +7,10 @@ namespace ZoneTree.Sql.Server.Daemon;
 static class Log
 {
   static readonly Lock Sync = new();
+  static readonly AsyncLocal<CliTerminal> foreground = new();
+
+  /// <summary>Only a foreground run gets the terminal layout. Service and redirected logs stay structured.</summary>
+  public static CliTerminal Terminal { get => foreground.Value; set => foreground.Value = value; }
 
   /// <summary>Where lines go; standard output unless a test captures them.</summary>
   public static TextWriter Output { get; set; } = Console.Out;
@@ -19,10 +23,14 @@ static class Log
 
   static void Write(string level, string message)
   {
-    var line = $"{DateTime.UtcNow:yyyy-MM-ddTHH:mm:ss.fffZ} {level,-5} {message}";
     lock (Sync)
     {
-      Output.WriteLine(line);
+      if (Terminal is { } ui)
+      {
+        ui.Event(level, message);
+        return;
+      }
+      Output.WriteLine($"{DateTime.UtcNow:yyyy-MM-ddTHH:mm:ss.fffZ} {level,-5} {message}");
       Output.Flush();
     }
   }

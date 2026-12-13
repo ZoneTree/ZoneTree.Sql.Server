@@ -1,0 +1,318 @@
+using System.Runtime.InteropServices;
+using System.Text.Json;
+
+namespace ZoneTree.Sql.Server.Daemon;
+
+sealed partial class CliTerminal
+{
+  int Width => !Console.IsOutputRedirected && Console.WindowWidth > 0 ? Math.Min(Console.WindowWidth, 100) : 88;
+
+  void Example(string command) => output.WriteLine($"     {Accent(command)}");
+
+  void Text(string text, int indent = 5)
+  {
+    var width = Math.Max(24, Width - indent - 1);
+    var words = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+    var line = "";
+    foreach (var word in words)
+    {
+      if (line.Length > 0 && line.Length + 1 + word.Length > width)
+      {
+        output.WriteLine(line);
+        line = "";
+        output.Write(new string(' ', indent));
+      }
+      line = line.Length == 0 ? word : line + " " + word;
+    }
+    output.WriteLine(line);
+  }
+
+  void Detail(string text)
+  {
+    output.Write("     ");
+    Text(text);
+  }
+
+  void Item(string name, string description, int column = 22)
+  {
+    // On narrow terminals keep the flag intact and put its argument with the description.
+    var space = name.IndexOf(' ');
+    if (name.Length + 5 > Width && space > 0)
+    {
+      description = name[(space + 1)..] + " " + description;
+      name = name[..space];
+    }
+    output.Write($"     {Accent(name)}");
+    var minWidth = description.Contains(' ') ? Math.Min(description.Length, 29) : description.Length;
+    if (name.Length + 2 > column || Width < column + 6 + minWidth)
+    {
+      output.Write("\n       ");
+      Text(description, 7);
+    }
+    else
+    {
+      output.Write(new string(' ', column - name.Length));
+      Text(description, column + 5);
+    }
+  }
+
+  public void Welcome()
+  {
+    var exe = Cli.Executable;
+    Title();
+    if (OperatingSystem.IsLinux() && Cli.IsNative)
+    {
+      if (File.Exists(new LinuxHost().UnitPath))
+      {
+        Section("Manage the service");
+        Example($"{exe} status");
+        Example($"{exe} logs --follow");
+      }
+      else
+      {
+        Section("Install as a service");
+        Example($"sudo {exe} install");
+      }
+    }
+    Section("Run locally");
+    if (!new DataRoot("./data").IsInitialized)
+      Example($"{exe} init --data ./data --admin admin");
+    Example($"{exe} run --data ./data");
+    Blank();
+    Command("All commands", $"{exe} --help");
+    Blank();
+  }
+
+  public void VersionInfo(string server, string engine)
+  {
+    if (Console.IsOutputRedirected)
+    {
+      output.WriteLine($"ztsqld {Cli.Version} (ZoneTree.Sql.Server {server}, ZoneTree.Sql {engine})");
+      return;
+    }
+    var build = Cli.IsNative ? "Native AOT" : RuntimeInformation.FrameworkDescription;
+    Title($"ztsqld  {Muted("·")}  {RuntimeInformation.RuntimeIdentifier}  {Muted("·")}  {build}");
+    Blank();
+    Item("ZoneTree.Sql.Server", server);
+    Item("ZoneTree.Sql", engine);
+    Blank();
+  }
+
+  public int Help(string topic)
+  {
+    var exe = Cli.Executable;
+    switch (topic)
+    {
+      case null or "help" or "--help" or "-h":
+        Title($"{exe} {Accent("<command>")} {Muted("[options]")}");
+        Section("Local server");
+        Item("init", "Create a database and its first administrator.");
+        Item("run", "Start the server in the foreground.");
+        Section("Linux service");
+        Item("install", "Set up systemd with the wizard or flags.");
+        Item("status", "Show the service state and listening addresses.");
+        Item("logs [--follow]", "Read recent log entries or follow them live.");
+        Item("start, stop, restart", "Control the service.");
+        Item("upgrade", "Install a new release and restart a running server.");
+        Item("uninstall", "Remove the service and keep the data.");
+        Section("Help and output");
+        Item("-h, --help", "List commands or use <command> --help for details.");
+        Item("--version", "Show daemon, server and engine versions.");
+        Item("--no-color", "Disable colors. Also honors NO_COLOR.");
+        Blank();
+        Command("Setup", $"{exe} install --help");
+        Command("Configuration", $"{exe} run --help");
+        break;
+
+      case "init":
+        Title("Initialize a data directory");
+        Section("Usage");
+        Example($"{exe} init --data <dir> --admin <name>");
+        Blank();
+        Detail("Creates main, the _system user database and ztsqld.json offline. Refuses an already initialized directory.");
+        Section("Options");
+        Item("--data <dir>", "Data directory. Defaults to ZTSQLD_DATA_ROOT.", 27);
+        Item("--admin <name>", "First administrator. Use the hidden password prompt or set ZTSQLD_ADMIN_PASSWORD.", 27);
+        ListenerHelp();
+        Section("Example");
+        Example($"{exe} init --data ./data --admin admin");
+        Example($"{exe} run --data ./data");
+        break;
+
+      case "run":
+        RunHelp();
+        break;
+
+      case "install":
+        Title("Install a systemd service");
+        Section("Interactive setup");
+        Example($"sudo {exe} install");
+        Blank();
+        Detail("Supply any settings you already know. The wizard asks for the rest and shows a plan before applying changes.");
+        Section("Service");
+        Item("--bin-dir <dir>", "Executable directory [/usr/local/bin]. Use a root-owned path without group or public write access.", 27);
+        Item("--data <dir>", "Absolute path [/var/lib/ztsqld]. The wizard asks before changing directory access.", 27);
+        Item("--service-user <user>", "Linux service account [ztsqld]", 27);
+        Item("--grant-data-access", "Allow changing this directory's group to the service account's primary group and granting it rwx when needed. Keeps the owner, parents and contents unchanged.", 27);
+        Item("--take-system-ownership", "Transfer an existing _system directory and its contents to the service account and make _system private (0700). Application databases are checked separately and left unchanged.", 27);
+        Item("--no-start", "Skip starting the service now.", 27);
+        Item("--no-enable", "Skip automatic startup at boot.", 27);
+        Section("New data directory");
+        Item("--admin <name>", "First database administrator [admin]", 27);
+        Item("--admin-password-file <file>", "One line in a protected file. Takes precedence over ZTSQLD_ADMIN_PASSWORD.", 27);
+        ListenerHelp();
+        Detail("A new data directory uses mode 0750. The account needs access through parent directories, read and write access to the data, and readable TLS files.");
+        Detail("To reuse existing data, omit administrator and listener options. For socket activation, use the manual systemd units.");
+        Section("Unattended setup");
+        Example($"sudo {exe} install --non-interactive \\");
+        Example("  --admin-password-file /run/secrets/ztsqld");
+        break;
+
+      case "upgrade":
+        Title("Upgrade the systemd service");
+        Section("From the new release");
+        Example($"sudo {exe} upgrade");
+        Blank();
+        Detail("Drain a running server, replace its executable and wait for it to report ready. A stopped service stays stopped.");
+        Detail("Back up the data first. If startup fails, rollback restores the previous executable only.");
+        break;
+
+      case "uninstall":
+        Title("Remove the systemd service");
+        Section("Keep your data");
+        Example($"sudo {exe} uninstall");
+        Blank();
+        Detail("Stop and disable the service, then remove the unit and executable. Keep the service account, databases, configuration and backups.");
+        Section("Erase the data directory");
+        Example($"sudo {exe} uninstall --purge");
+        Blank();
+        Note("Permanently deletes all data, including backups.");
+        Detail("Type the exact directory path to confirm. Purge refuses mount points and directories containing mounts.");
+        break;
+
+      case "start" or "stop" or "restart" or "status" or "logs":
+        Title("Linux / systemd");
+        Section("Usage");
+        var sudo = topic is "status" or "logs" ? "" : "sudo ";
+        Example($"{sudo}{exe} {topic}");
+        Blank();
+        Detail(topic switch
+        {
+          "start" => "Start the server and wait for it to report ready.",
+          "stop" => "Drain active sessions, checkpoint databases and stop the server.",
+          "restart" => "Stop the server gracefully, then start with the current configuration.",
+          "status" => "Show the service state, startup setting and process details. Returns zero when running.",
+          _ => "Show the last 50 journal entries for ztsqld.service."
+        });
+        if (topic == "logs")
+        {
+          Section("Follow live");
+          Example($"{exe} logs --follow");
+          Detail("Press Ctrl+C to stop following.");
+        }
+        break;
+
+      case "version" or "--version":
+        Title("Version information");
+        Blank();
+        Example($"{exe} --version");
+        Detail("Show the daemon, server and engine versions.");
+        break;
+
+      default:
+        return Failure(null, $"Unknown command '{topic}'.", 2);
+    }
+    if (topic is "install" or "upgrade" or "uninstall")
+    {
+      Section("Options");
+      Item("--dry-run", "Preview without changes or passwords.");
+      Item("--non-interactive", "Use supplied options and defaults without prompts. Required to apply changes with redirected input or output.");
+      Item("--no-color", "Disable colors.");
+    }
+    Blank();
+    return 0;
+  }
+
+  void ListenerHelp()
+  {
+    Item("--listen <endpoint>", "Repeat for multiple addresses. Defaults to loopback TCP on port 9663 and a Unix socket.", 27);
+    Item("--tls-certificate <pem>", "Server certificate for TCP. Required outside loopback.", 27);
+    Item("--tls-key <pem>", "Private key for the server certificate.", 27);
+  }
+
+  void RunHelp()
+  {
+    Title("Run a foreground server");
+    Section("Usage");
+    Example($"{Cli.Executable} run --data ./data");
+    Example($"{Cli.Executable} run --config /etc/ztsqld.json");
+    Blank();
+    Detail("With a configuration, run is optional. The server opens databases/<name> directories and <name>.ztdb files for users in _system.");
+    Detail("Set --config or ZTSQLD_CONFIG, or use ztsqld.json in the data directory or current directory. Flags override environment variables, which override the file.");
+    Section("Connections");
+    Item("--config <file>", "Configuration file [ZTSQLD_CONFIG]", 27);
+    Option("data <dir>", "dataRoot", "Initialized data directory.");
+    Option("listen <endpoint>", "listen", $"Repeat for host:port or unix:/path [{DaemonConfig.DefaultListen}]. Separate environment values with commas.");
+    Option("unix-peer-logins", "unixPeerLogins", "On Linux, use the OS user name for passwordless Unix socket login. By default sockets require a password.");
+    Section("TLS");
+    Option("tls-certificate <pem>", "tls.certificate", "Server certificate for TCP.");
+    Option("tls-key <pem>", "tls.key", "Private key for the PEM certificate.");
+    Option("tls-pfx <file>", "tls.pfx", "PKCS#12 certificate and key instead of PEM files.");
+    Option("tls-password <password>", "tls.password", "PFX password. Prefer the environment variable.");
+    Option("tls-client-certificates", "tls.clientCertificates", "none (default), verify-ca or verify-full.");
+    Option("tls-client-ca <pem>", "tls.clientCa", "Required signing authorities for both verification modes.");
+    Option("allow-plaintext-network-access", "allowPlaintextNetworkAccess", "Allow non-loopback TCP without TLS.");
+    Blank();
+    Detail("Both modes verify the client certificate against the trusted CA. Only verify-full allows certificate-only login. It also checks the user name against the certificate's DNS names, falling back to the common name if none are present.");
+    Section("Limits and monitoring");
+    Option("max-connections <n>", "maxConnections", $"Connection limit [{DaemonConfig.DefaultMaxConnections}]", 34);
+    Option("max-active-sessions-per-connection <n>", "maxActiveSessionsPerConnection", $"Active session limit per connection [{DaemonConfig.DefaultMaxActiveSessionsPerConnection}]", 34);
+    Option("max-query-memory-limit <size>", "maxQueryMemoryLimit", "Bytes or a size such as 64MiB [unlimited]", 34);
+    Option("max-degree-of-parallelism <n>", "maxDegreeOfParallelism", "Query parallelism [unlimited]", 34);
+    Option("drain-timeout <seconds>", "drainTimeoutSeconds", $"Graceful shutdown timeout [{DaemonConfig.DefaultDrainTimeoutSeconds:0}]", 34);
+    Option("slow-statement-ms <ms>", "slowStatementMs", "Log slow SQL including literal values [off]", 34);
+    Section("Storage");
+    Detail("Set defaults in storage and overrides in databases.<name>. Settings apply when a database opens. Omitted values keep the engine defaults.");
+    Detail("For environment variables, uppercase the flag name, replace hyphens with underscores and prefix ZTSQLD_.");
+    Example("ZTSQLD_STORAGE_ROW_CACHE_SIZE=65536");
+    StorageOptions(typeof(StorageModel), "storage");
+    Section("Single-file storage");
+    Example("ZTSQLD_STORAGE_SINGLE_FILE_JOURNAL_SIZE=4MiB");
+    StorageOptions(typeof(SingleFileModel), "storage.singleFile");
+    Section("Service and shutdown");
+    Detail("Under systemd, NOTIFY_SOCKET receives readiness and LISTEN_FDS supplies sockets in place of listen.");
+    Detail("Ctrl+C, SIGTERM or an administrator's drain stops new sessions. Running work gets the drain timeout to finish. The server rolls back unfinished transactions, checkpoints and closes databases, then exits with code 0.");
+  }
+
+  void Option(string option, string json, string description, int column = 27)
+  {
+    Item("--" + option, description, column);
+    var variable = DaemonConfig.VariableFor(option.Split(' ')[0]);
+    var separator = json.Length + variable.Length + 12 <= Width ? "  ·  " : "\n       ";
+    output.WriteLine($"       {Muted(json + separator + variable)}");
+  }
+
+  void StorageOptions(Type model, string section)
+  {
+    Blank();
+    var prefix = JsonNamingPolicy.KebabCaseLower.ConvertName(section.Replace('.', '-')) + "-";
+    foreach (var property in ConfigJson.Default.GetTypeInfo(model).Properties)
+    {
+      if (property.PropertyType == typeof(SingleFileModel))
+        continue;
+      var flag = prefix + JsonNamingPolicy.KebabCaseLower.ConvertName(property.Name);
+      var value = flag switch
+      {
+        "storage-synchronous" => "off|normal|full",
+        "storage-write-concurrency" => "optimistic|serialized",
+        "storage-compress-disk-segments" or "storage-ingest-large-transactions" => "true|false",
+        "storage-auto-sync-interval-ms" or "storage-busy-timeout-ms" => "ms",
+        "storage-checkpoint-interval-seconds" => "seconds",
+        "storage-mutable-segment-max-item-count" or "storage-sparse-array-step-size" or "storage-key-cache-size"
+            or "storage-value-cache-size" or "storage-row-cache-size" or "storage-parallel-scan-threshold" => "n",
+        _ => "size"
+      };
+      Item($"--{flag} <{value}>", section + "." + property.Name, 46);
+    }
+  }
+}

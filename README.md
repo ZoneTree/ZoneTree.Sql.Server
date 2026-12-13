@@ -27,7 +27,7 @@ Run it as **ztsqld**, a standalone native executable, or host it within your own
   roles, and no non-loopback network exposure without authentication and TLS unless explicitly allowed.
 - **SQL administration.** `CREATE DATABASE`, `CREATE USER`, `GRANT`, `BACKUP DATABASE`, `KILL SESSION`,
   `SHUTDOWN`, and live views such as `zt_sessions()`, from any client.
-- **Deployment and operations.** A standalone native executable, systemd and Docker samples, graceful shutdown,
+- **Deployment and operations.** A standalone native executable, interactive systemd installer, Docker sample, graceful shutdown,
   metrics, slow-statement logging, and configurable database storage settings.
 
 ## Performance
@@ -68,13 +68,33 @@ dotnet tool install -g ZoneTree.Sql.Cli
 
 **ztsqld**, the daemon, is a native executable that needs no .NET. The
 [releases](https://github.com/ZoneTree/ZoneTree.Sql.Server/releases) have it for Linux x64 and Arm64 (glibc 2.39 or
-later, as on Ubuntu 24.04 or Debian 13), with sample systemd units and a checksum file. Download
-`ztsqld-<version>-linux-x64.tar.gz` or `ztsqld-<version>-linux-arm64.tar.gz`, then:
+later, as on Ubuntu 24.04 or Debian 13), with sample systemd units and a checksum file. Set `ZTSQLD_VERSION`
+to the release number without the leading `v`. Use `linux-arm64` for Arm64.
 
 ```bash
-tar -xzf ztsqld-<version>-linux-x64.tar.gz
-sudo install ztsqld /usr/local/bin/
+export ZTSQLD_VERSION=1.0.2
+ZTSQLD_PLATFORM=linux-x64
+release="https://github.com/ZoneTree/ZoneTree.Sql.Server/releases/download/v${ZTSQLD_VERSION}"
+archive="ztsqld-${ZTSQLD_VERSION}-${ZTSQLD_PLATFORM}.tar.gz"
+checksums="ztsqld-${ZTSQLD_VERSION}-SHA256SUMS.txt"
+
+wget -O "$archive" "$release/$archive" &&
+  wget -O "$checksums" "$release/$checksums" &&
+  sha256sum --check --ignore-missing "$checksums" &&
+  tar -xzf "$archive"
 ```
+
+On a Linux host with systemd, run the installer included from version 1.0.2 onward.
+If you are building from source, [publish the native executable](#building-from-source) first.
+
+```bash
+sudo ./ztsqld install
+ztsql zt://admin@localhost/main
+```
+
+Try `./ztsqld install --dry-run` to preview the wizard without root or a password.
+To install just the executable, use `sudo install ztsqld /usr/local/bin/`.
+See [Manage the systemd service](#manage-the-systemd-service) for unattended setup and upgrades.
 
 Elsewhere, build it from source (see [Building from source](#building-from-source)), or build its container image
 with the [Dockerfile](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/tools/ZoneTree.Sql.Server.Daemon/deploy/Dockerfile).
@@ -85,9 +105,14 @@ The libraries target .NET 10 and 11, and are AOT-compatible and trimmable.
 
 ### Run a server
 
+Use `./ztsqld --help` for commands and `./ztsqld <command> --help` for options and examples.
+
+If you installed the service above, skip to connecting. For a foreground server, run the extracted executable
+from the terminal with a data directory you own.
+
 ```bash
-ztsqld init --data /var/lib/ztsqld --admin admin   # asks for the password, or reads ZTSQLD_ADMIN_PASSWORD
-ztsqld run --data /var/lib/ztsqld                  # listens on 127.0.0.1:9663 and a Unix socket in the data root
+./ztsqld init --data ./data --admin admin   # asks for the password, or reads ZTSQLD_ADMIN_PASSWORD
+./ztsqld run --data ./data                  # listens on 127.0.0.1:9663 and a Unix socket in the data root
 ```
 
 `init` creates the data root with its users and a database named `main`, and writes a `ztsqld.json` to edit. Then
@@ -311,13 +336,18 @@ database copied there is served at the next start.
 ### Configuration
 
 Settings come from `ztsqld.json`, then `ZTSQLD_*` environment variables, then command-line flags, each overriding
-the one before. `ztsqld --help` lists them all. The file accepts comments and trailing commas, and refuses unknown
-keys, so a misspelled setting stops the start rather than being ignored.
+the one before. `ztsqld run --help` lists the settings. The file accepts comments and trailing commas, and refuses unknown
+keys, so a misspelled setting stops the start.
+
+New files from `init` and `install` include a `$schema` link for editor completion and validation. Add the same
+line to an existing file to use the [JSON Schema](schemas/ztsqld.schema.json). The daemon ignores this
+optional metadata and never downloads the schema.
 
 ```json
 {
+  "$schema": "https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql.Server/main/schemas/ztsqld.schema.json",
   "dataRoot": "/var/lib/ztsqld",
-  "listen": ["0.0.0.0:9663", "unix:/run/ztsqld/ztsqld.sock"],
+  "listen": ["0.0.0.0:9663", "unix:/var/lib/ztsqld/ztsqld.sock"],
   "tls": { "certificate": "/etc/ztsqld/server.crt", "key": "/etc/ztsqld/server.key" },
   "slowStatementMs": 100,
   "storage": {
@@ -396,6 +426,21 @@ A database in one file also takes `singleFile` settings for its container, such 
 | `maximumPreallocation` | `256MiB` | The most space allocated ahead of use; a multiple of 4096, `0` for none |
 | `punchThreshold` | `0` | Freed extents at least this large are punched out of the file; `0` for never |
 
+### Manage the systemd service
+
+Run `sudo ./ztsqld install` for the wizard or `./ztsqld install --help` for all options.
+For unattended setup, supply the administrator password in a protected file.
+
+```bash
+sudo ./ztsqld install --non-interactive --admin-password-file /run/secrets/ztsqld_password
+ztsqld status
+ztsqld logs --follow
+sudo ztsqld restart
+```
+
+Back up your data and run `sudo ./ztsqld upgrade` from the new release to upgrade.
+`sudo ztsqld uninstall` removes the service and keeps your data, configuration and service account.
+
 ### systemd, Docker and shutdown
 
 Samples of a systemd unit, a socket unit and a Dockerfile are in
@@ -467,11 +512,16 @@ dotnet test -c Release
 The build uses the ZoneTree.Sql and PureGate.Socket packages, or their sources when the repositories are cloned next
 to this one (`../ZoneTree.Sql`, `../PureGate.Socket`); `-p:UsePackages=true` forces the packages.
 
-ztsqld as a native executable (on Linux, Native AOT needs `clang` and `zlib1g-dev`):
+For service installation, publish the standalone native executable. On Linux, Native AOT needs `clang`
+and `zlib1g-dev`. From the repository root, run
 
 ```bash
-dotnet publish tools/ZoneTree.Sql.Server.Daemon -c Release -r linux-x64 -o out   # out/ztsqld
+cd tools/ZoneTree.Sql.Server.Daemon
+dotnet publish -c Release -r linux-x64
+sudo ./bin/Release/net11.0/linux-x64/publish/ztsqld install
 ```
+
+For Arm64, replace `linux-x64` with `linux-arm64`. Both `publish/` and `native/` contain the standalone executable.
 
 ## License
 

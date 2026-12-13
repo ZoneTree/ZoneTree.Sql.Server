@@ -95,7 +95,7 @@ sealed class SystemDatabase : IZoneTreeSqlUserStore, IDisposable
   }
 
   /// <summary>The directory's mode: the users' keys are for the daemon's user alone.</summary>
-  const UnixFileMode OwnerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+  internal const UnixFileMode OwnerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
 
   void Load()
   {

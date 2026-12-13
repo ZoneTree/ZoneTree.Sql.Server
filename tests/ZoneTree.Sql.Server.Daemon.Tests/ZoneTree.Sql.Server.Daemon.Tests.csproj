@@ -21,6 +21,7 @@
   <!-- The certificates the server's tests make, for mutual TLS. -->
   <ItemGroup>
     <Compile Include="../ZoneTree.Sql.Server.Tests/TestCertificates.cs" Link="TestCertificates.cs" />
+    <None Include="../../schemas/ztsqld.schema.json" Link="ztsqld.schema.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

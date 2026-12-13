@@ -13,6 +13,8 @@ namespace ZoneTree.Sql.Server.Daemon;
 /// </summary>
 sealed class DaemonConfig
 {
+  public const string SchemaUrl = "https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql.Server/main/schemas/ztsqld.schema.json";
+  public const string MissingDataRoot = "No data root: set dataRoot in ztsqld.json, ZTSQLD_DATA_ROOT, or --data.";
   public const int DefaultPort = 9663;
   public const string DefaultListen = "127.0.0.1:9663";
   public const int DefaultMaxConnections = 1024;
@@ -121,8 +123,10 @@ sealed class DaemonConfig
   public static IEnumerable<(string Flag, bool IsSwitch, bool IsList)> Flags =>
       Settings.Select(s => (s.Flag, s.IsSwitch, s.IsList)).Prepend(("config", false, false));
 
-  /// <summary>The environment variables the daemon reads, for --help.</summary>
+  /// <summary>The environment variables that configure a server.</summary>
   public static IEnumerable<string> Variables => Settings.Select(s => s.Variable).Prepend("ZTSQLD_CONFIG");
+
+  public static string VariableFor(string flag) => Settings.First(s => s.Flag == flag).Variable;
 
   static TlsModel Tls(ConfigFileModel c) => c.Tls ??= new TlsModel();
 
@@ -156,11 +160,7 @@ sealed class DaemonConfig
       {
         model = JsonSerializer.Deserialize(File.ReadAllText(path), ConfigJson.Default.ConfigFileModel) ?? new ConfigFileModel();
       }
-      catch (JsonException e)
-      {
-        errors.Add($"{path}: {e.Message}");
-      }
-      catch (IOException e)
+      catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException)
       {
         errors.Add($"{path}: {e.Message}");
       }
@@ -206,7 +206,7 @@ sealed class DaemonConfig
     var errors = new List<string>();
     string dataRoot = null;
     if (string.IsNullOrWhiteSpace(model.DataRoot))
-      errors.Add("No data root: set dataRoot in ztsqld.json, ZTSQLD_DATA_ROOT, or --data.");
+      errors.Add(MissingDataRoot);
     else
       dataRoot = Path.GetFullPath(model.DataRoot);
 
@@ -446,16 +446,24 @@ sealed class DaemonConfig
   }
 
   /// <summary>A sample configuration for a data root, as <c>ztsqld init</c> writes it.</summary>
-  public static string Sample(string dataRoot)
+  public static string Sample(string dataRoot, List<string> endpoints = null, string certificate = null, string key = null)
   {
-    var listen = new List<string> { DefaultListen };
+    var model = SampleModel(dataRoot, endpoints, certificate, key);
+    return JsonSerializer.Serialize(model, ConfigJson.Default.ConfigFileModel) + Environment.NewLine;
+  }
+
+  public static ConfigFileModel SampleModel(string dataRoot, List<string> endpoints, string certificate, string key)
+  {
+    List<string> listen = endpoints == null ? [DefaultListen] : [.. endpoints];
     var socket = "unix:" + Path.Combine(dataRoot, "ztsqld.sock");
-    if (TryParseEndPoint(socket, out _, out _))
+    if (!listen.Any(s => s.StartsWith("unix:", StringComparison.Ordinal)) && TryParseEndPoint(socket, out _, out _))
       listen.Add(socket);
     var model = new ConfigFileModel
     {
+      Schema = SchemaUrl,
       DataRoot = dataRoot,
       Listen = listen,
+      Tls = certificate == null && key == null ? null : new TlsModel { Certificate = certificate, Key = key },
       MaxConnections = DefaultMaxConnections,
       MaxActiveSessionsPerConnection = DefaultMaxActiveSessionsPerConnection,
       MaxQueryMemoryLimit = 0,
@@ -465,7 +473,8 @@ sealed class DaemonConfig
       DrainTimeoutSeconds = DefaultDrainTimeoutSeconds,
       SlowStatementMs = 0,
     };
-    return JsonSerializer.Serialize(model, ConfigJson.Default.ConfigFileModel) + Environment.NewLine;
+    Validate(model, null);
+    return model;
   }
 }
 
@@ -478,6 +487,10 @@ sealed class DaemonConfigException(IReadOnlyList<string> errors) : Exception(str
 /// <summary>ztsqld.json as written: every property optional.</summary>
 sealed class ConfigFileModel
 {
+  /// <summary>Editor metadata only. The daemon never fetches a schema.</summary>
+  [JsonPropertyName("$schema")]
+  public string Schema { get; set; }
+
   /// <summary>The directory with databases/ and _system.</summary>
   public string DataRoot { get; set; }
 

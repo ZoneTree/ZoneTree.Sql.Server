@@ -24,6 +24,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="ZoneTree.Sql.Server.Daemon.Tests" />
+    <EmbeddedResource Include="deploy/ztsqld.service" LogicalName="ztsqld.service" />
   </ItemGroup>
 
 </Project>
