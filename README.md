@@ -1,4 +1,4 @@
-![ZoneTree.Sql.Server for .NET](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql.Server/main/docs/images/banner.png)
+![ZoneTree.Sql.Server multiplexes multiple SQL sessions over one connection](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql.Server/main/docs/images/banner.png)
 
 # ZoneTree.Sql.Server
 
@@ -9,17 +9,23 @@
 ![.NET](https://img.shields.io/badge/.NET-10%20%7C%2011-512BD4.svg)
 [![Join Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/d9aDtzVNNv)
 
-**ZoneTree.Sql.Server is a relational database server for .NET with concurrent writers,
-parallel queries and serializable transactions by default.** Run it as a standalone
-native executable or serve a [ZoneTree.Sql](https://github.com/ZoneTree/ZoneTree.Sql)
-database your application already has open.
+**ZoneTree.Sql.Server is a high-performance relational database server with
+concurrent writers, parallel queries and serializable transactions by default.**
+
+Run `ztsqld` as a standalone server. If your application already uses
+[ZoneTree.Sql](https://github.com/ZoneTree/ZoneTree.Sql), you can host the server
+in the same process and give remote clients access to the same database.
 
 A checkout service can record sales while a dashboard aggregates millions of rows.
 Each SQL session has its own transaction and consistent view of the data. Multiple
 sessions can run concurrently over one TCP connection or Unix domain socket.
-Connect with the native C# API, ADO.NET, Dapper or the `ztsql` shell.
 
-[Quick start](#quick-start) · [Run ztsqld](#run-ztsqld) · [Performance](#performance) · [Server docs](https://zonetree.dev/docs/server/) · [SQL docs](https://zonetree.dev/docs/sql/) · [Administration](#administration)
+The [wire protocol](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/protocol.md)
+is language-independent. Today you can connect with the `ztsql` shell or use the
+.NET client through its native C# API, ADO.NET or Dapper. We plan to add clients
+for other languages.
+
+[Run ztsqld](#run-ztsqld) · [.NET quick start](#quick-start) · [Performance](#performance) · [Server docs](https://zonetree.dev/docs/server/) · [SQL docs](https://zonetree.dev/docs/sql/) · [Administration](#administration)
 
 [![On one 20-core machine, ZoneTree.Sql.Server led PostgreSQL and MySQL in all 52 median query latency comparisons, 18 reader throughput tests and three SQL dump imports.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql.Server/main/docs/images/readme-overview.svg)](#performance)
 
@@ -32,7 +38,7 @@ used SQL dumps with one `INSERT` per row.
 
 ## Quick start
 
-Run a server and client in one console app. This example starts a temporary shop on a
+Run a server and client in one .NET console app. This example starts a temporary shop on a
 free loopback port, signs in as a user with write access, inserts two products in one
 transaction and looks up the stock level.
 
@@ -279,7 +285,7 @@ on the same session and handle conflicts by retrying the complete transaction.
 
 [SQL reference](https://zonetree.dev/docs/sql/) · [Differences from SQLite](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/differences.md)
 
-## How the client works
+## How the .NET client works
 
 - **One connection, many sessions.** Share a `ZoneTreeSqlClient` and open one session
   per concurrent operation. Each session runs one request at a time and keeps its
@@ -293,7 +299,15 @@ on the same session and handle conflicts by retrying the complete transaction.
 - **Cancellation.** The client can cancel a running statement. Session and cursor
   control requests have separate capacity so they can proceed while SQL workers are busy.
 
-[Wire protocol](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/protocol.md) · [PureGate.Socket](https://github.com/PureGate/PureGate.Socket) · [Design decisions](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/plan.md)
+## Building a client in another language
+
+Start with the [PureGate.Socket wire format](https://github.com/PureGate/PureGate.Socket/blob/main/docs/PROTOCOL.md)
+for framing, multiplexing and flow control. The [SQL wire protocol](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/protocol.md)
+defines authentication, session management, query execution and result encoding.
+The [.NET client](https://github.com/ZoneTree/ZoneTree.Sql.Server/tree/main/src/ZoneTree.Sql.Client)
+provides a working implementation.
+
+[Design decisions](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/plan.md)
 
 ## Connection strings
 
