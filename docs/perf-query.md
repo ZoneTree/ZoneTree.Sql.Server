@@ -148,10 +148,6 @@ ZT means ZoneTree.Sql.Server and PG means PostgreSQL.
 </details>
 
 The [latency CSV](../benchmarks/reference/servers/warm.csv) includes execution counts.
-We compared the latest ZoneTree.Sql.Server run with saved PostgreSQL and MySQL
-measurements from the same host, datasets and client workload. Each engine's
-numbers come from one pass. Scheduling and background activity can change close
-results, especially at the 95th percentile on short runs.
 
 ## CPU and memory under sustained load
 
@@ -284,7 +280,9 @@ python3 scripts/readme_charts.py
 - Each database uses the same [rows and indexes](perf-imports.md#what-we-loaded).
   ZoneTree.Sql.Server runs `VACUUM`, `ANALYZE` and a full checkpoint, PostgreSQL runs
   `VACUUM ANALYZE` and `CHECKPOINT`, and MySQL runs `OPTIMIZE TABLE` and `ANALYZE TABLE`.
-  We restart the private servers and run one engine at a time.
+  We restart each server before timing.
+- We measured each engine in a separate pass on the same host with the same client
+  workload. Small differences can vary between runs, especially at p95.
 - The [SQL and inputs](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/benchmarks/ZoneTree.Sql.Query/Queries.cs)
   come directly from the embedded suite. The client adjusts parameter markers, double precision
   casts and identifier quoting. MySQL uses `div_precision_increment=10` so integer averages
