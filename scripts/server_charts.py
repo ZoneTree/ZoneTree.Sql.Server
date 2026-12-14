@@ -90,7 +90,9 @@ def readers(data):
         for tick in range(5):
             y = 326 - 38 * tick
             chart.line(left, y, left + 230, y)
-            chart.text(left - 9, y + 5, f"{limit*tick/4000:g}k" if tick else "0", 15, anchor="end")
+            rate = limit * tick / 4
+            label = f"{rate/1_000_000:g}M" if rate >= 1_000_000 else f"{rate/1000:g}k"
+            chart.text(left - 9, y + 5, label if tick else "0", 15, anchor="end")
         for n in READERS:
             chart.text(left + (n-1)*230/19, 350, n, 14, anchor="middle")
         chart.text(left + 115, 377, "Readers", 16, anchor="middle")
