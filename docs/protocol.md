@@ -7,22 +7,19 @@ The code is in `src/Protocol/`, compiled into both the server and the client.
 
 ## Compatibility
 
-Version 1 is the protocol of ZoneTree.Sql.Server 1.0, and it stays as this document describes it. A later
-release keeps working with 1.0 peers, both ways, by these rules:
+ZoneTree.Sql.Server 1.0.3 and its matching client use protocol version 1. Streaming imports are part of
+this version. Use the matching CLI and server together. The client sends `insert.import` directly and
+does not retry the file one statement at a time if the server rejects the operation.
 
-- **A new capability takes a feature bit**, which hello offers and settles (`hello`); a connection without the
-  bit behaves as version 1 does here. A new operation, field or flag goes behind one.
-- **hello only grows at its end:** a field a later version adds follows `features`, and older peers skip it.
-- **A change no bit can carry takes a new version.** A server keeps speaking every version from its oldest, and
-  a connection speaks the lower of the two sides' newest, so a 1.0 client keeps connecting to later servers, and
-  a later client to a 1.0 server.
-- An operation a server does not know fails with PureGate.Socket's `unsupported_operation`.
+The `hello` exchange selects a protocol version and any feature bits shared by both peers. An unknown
+operation fails with PureGate.Socket's `unsupported_operation`.
 
 ## Services
 
 | Service | Operations | Run by |
 | --- | --- | --- |
-| `sql` | `hello`, `session.open`, `execute`, and the streams `cursor.stream` and `value.stream` | The general handlers |
+| `sql` | `hello`, `session.open`, `execute`, `insert.import`, and the streams `cursor.stream` and `value.stream` | The general handlers |
+| `sql` | `insert.stream` | The client, on the connection that offered the upload |
 | `sqlctl` | `session.close`, `cursor.close`, and the administration operations `admin.*` | A handler lane of their own, so they are served while SQL holds every general handler |
 
 The client sets no deadline on its requests (`Timeout.InfiniteTimeSpan`): statement timeouts travel in the
@@ -125,10 +122,32 @@ Request: `session:varint`. The session's open transaction rolls back.
 ### Sessions the server ends
 
 An administrator's kill, a dropped database, a removed user and a drain end sessions on the server. The session
-stays known to its connection until its client closes it: its next request (`execute`, `cursor.stream`) fails with
+stays known to its connection until its client closes it: its next request (`execute`, `insert.import`, `cursor.stream`) fails with
 `Connection` and a message that says why ("The session was ended: an administrator ended it."), as for a lost
 connection, so the client does not use the session again. A request running when the session ends is interrupted,
 and its response is that error too: what its statements did may or may not stay.
+
+### insert.import and insert.stream
+
+The client sends `session:varint upload:varint` to `insert.import` in an open transaction. The server opens
+`insert.stream` with `upload:varint` on the same connection. The client offers each upload id once. The server
+receives only the SQL bytes and has no access to the client's file paths.
+
+Each record is a nonempty UTF-8 line followed by LF. A line may span any number of transport frames.
+The server assembles split lines before decoding and parsing them. It allows 30 seconds to open the stream
+and 30 seconds of inactivity while waiting for more data. Flow control bounds read-ahead.
+
+Each line must contain one `INSERT` without `RETURNING`. The session executes statements in order and stops at
+the first SQL error. The normal response after the status byte is
+
+```text
+state:u8 changes:varint lastInsertRowid:zigzag completed:varint failed:u8 [error]
+```
+
+The state bit `1` indicates an open transaction. `completed` counts statements executed successfully before the
+first failure. When `failed` is `1`, the error belongs to the next statement. The caller controls commit and
+rollback. A transport or protocol failure leaves the completed count unknown. Stop the script and roll back
+any remaining transaction before retrying.
 
 ### execute
 
@@ -341,7 +360,7 @@ flags      = 1 in an explicit transaction | 2 read-only | 4 running a request
 
 ## Sessions and order
 
-A session runs one request at a time: the client sends its next `execute` only after the previous response.
+A session runs one request at a time: the client sends its next `execute` or `insert.import` only after the previous response.
 `cursor.stream` and `value.stream` reads and `cursor.close` may come between, and the server orders them with the
 session's requests.
 

@@ -32,6 +32,8 @@ static class WireProtocol
   public const string Hello = "hello";
   public const string OpenSession = "session.open";
   public const string Execute = "execute";
+  public const string ImportInserts = "insert.import";
+  public const string InsertStream = "insert.stream";
   public const string CursorStream = "cursor.stream";
   public const string ValueStream = "value.stream";
 

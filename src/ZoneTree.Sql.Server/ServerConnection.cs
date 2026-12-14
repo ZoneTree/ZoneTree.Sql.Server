@@ -41,6 +41,15 @@ sealed class ServerConnection(ServerCore core, SocketPeer peer)
       {
         switch (request.Operation)
         {
+          case WireProtocol.ImportInserts:
+            {
+              var reader = new WireReader(request.Payload.Span);
+              var session = FindSession(reader.ReadVarint());
+              var upload = reader.ReadVarint();
+              if (!reader.End)
+                throw new WireFormatException("Trailing input in insert import.");
+              return session.ImportInsertsAsync(upload, cancellationToken);
+            }
           case WireProtocol.Execute:
             {
               var reader = new WireReader(request.Payload.Span);
@@ -254,7 +263,7 @@ sealed class ServerConnection(ServerCore core, SocketPeer peer)
     }
   }
 
-  static SocketResponse Failure(Exception e)
+  internal static SocketResponse Failure(Exception e)
   {
     var output = new WireBuffer(128);
     output.WriteByte((byte)WireStatus.Error);

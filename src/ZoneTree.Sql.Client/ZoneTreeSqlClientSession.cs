@@ -9,7 +9,7 @@ namespace ZoneTree.Sql.Client;
 /// settings and temporary tables. It runs one request at a time, as an embedded session belongs to one thread at
 /// a time; open more sessions for concurrent work, over the same connection.
 /// </summary>
-public sealed class ZoneTreeSqlClientSession : IAsyncDisposable
+public sealed partial class ZoneTreeSqlClientSession : IAsyncDisposable
 {
   /// <summary>The statements an ADO.NET command takes for a text, at most this many kept idle.</summary>
   const int MaxIdleStatements = 256;

@@ -10,7 +10,7 @@ namespace ZoneTree.Sql.Server;
 /// PureGate.Socket worker that received them, one at a time per session (the gate); only a durable commit's sync
 /// is awaited, through ZoneTree.Sql's asynchronous execution.
 /// </summary>
-sealed class ServerSession
+sealed partial class ServerSession
 {
   /// <summary>The rows of one batch at most, so a scan of narrow rows still streams.</summary>
   const int MaxBatchRows = 64 * 1024;
@@ -1012,6 +1012,7 @@ sealed class ServerSession
     if (reason != null)
       Interlocked.CompareExchange(ref endReason, reason, null);
     closed = true;
+    CancelImport();
     Sql.Interrupt();
     // A statement that started just as the session closed, after an interrupt that no statement took, runs on
     // (ZoneTree.Sql drops a stale interrupt): interrupt again until the running request lets the session go.

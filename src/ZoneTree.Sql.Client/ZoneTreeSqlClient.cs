@@ -19,10 +19,12 @@ namespace ZoneTree.Sql.Client;
 public sealed class ZoneTreeSqlClient : IAsyncDisposable
 {
   readonly SocketClient socket;
+  internal InsertUploads Uploads { get; }
   int disposed;
 
-  ZoneTreeSqlClient(ZoneTreeSqlClientOptions options, SocketClient socket)
+  ZoneTreeSqlClient(ZoneTreeSqlClientOptions options, SocketClient socket, InsertUploads uploads)
   {
+    Uploads = uploads;
     Options = options;
     this.socket = socket;
     Admin = new ZoneTreeSqlClientAdmin(this);
@@ -84,8 +86,9 @@ public sealed class ZoneTreeSqlClient : IAsyncDisposable
     }
     if (tls != ZoneTreeSqlTlsMode.Disable)
       fabric = WithTls(fabric, options, tls);
-    var socket = new SocketClient(endpoint, handler: null, fabric);
-    var client = new ZoneTreeSqlClient(options, socket);
+    var uploads = new InsertUploads();
+    var socket = new SocketClient(endpoint, uploads, fabric);
+    var client = new ZoneTreeSqlClient(options, socket, uploads);
     try
     {
       await client.HelloAsync(cancellationToken).ConfigureAwait(false);
