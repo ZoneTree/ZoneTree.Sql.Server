@@ -460,6 +460,11 @@ checkpoints and closes the databases, and exits with 0.
 
 ### Tuning a host for latency
 
+For bursts of short calls over plain loopback TCP, the client can read replies on the synchronous calling
+thread and the server can temporarily use a dedicated thread for the connection. At low concurrency the
+two ends briefly poll for data to reduce wake-up latency. This can use more CPU. Polling backs off for
+slower replies and higher concurrency. Idle connections, TLS and Unix sockets use asynchronous reads.
+
 - **Deep CPU idle states** can take up to a millisecond to wake from, and a request that wakes a sleeping core waits
   for it. On the machine in [perf.md](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf.md), they
   moved a range query's p99 from about 100 µs to 500 µs. Cap them as you would for any database: a

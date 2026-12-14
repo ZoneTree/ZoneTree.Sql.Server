@@ -63,6 +63,7 @@ public sealed class ZoneTreeSqlClient : IAsyncDisposable
     {
       NodeId = string.IsNullOrEmpty(options.User) ? "client" : options.User,
       Codec = SqlWireCodec.Instance,
+      OptimizeLocalRequests = true,
       // A statement may run as long as it needs: statement timeouts travel in the protocol, cancellation
       // through the token, and the heartbeat finds a dead connection.
       RequestTimeout = Timeout.InfiniteTimeSpan,

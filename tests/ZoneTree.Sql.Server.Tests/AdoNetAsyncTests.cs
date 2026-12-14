@@ -244,10 +244,14 @@ public sealed class ReadOnlyAndCancelTests : AdoNetTestBase
     using var first = Open();
     using var other = Open();
     using var command = first.CreateCommand();
-    command.CommandText = Endless;
     command.CommandTimeout = 10;
     var reading = Task.Factory.StartNew(() =>
     {
+      // Start a burst of synchronous calls on the shared socket before the blocking read.
+      command.CommandText = "SELECT 1";
+      for (var i = 0; i < 32; ++i)
+        command.ExecuteScalar();
+      command.CommandText = Endless;
       using var reader = command.ExecuteReader();
     }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 

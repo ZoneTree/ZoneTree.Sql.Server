@@ -163,6 +163,7 @@ public sealed class ZoneTreeSqlServer : IAsyncDisposable
   {
     NodeId = options.NodeId,
     Codec = SqlWireCodec.Instance,
+    OptimizeLocalRequests = true,
     MaxConnections = options.MaxConnections,
     MaxConcurrentHandlers = Math.Max(1, options.MaxActiveSessionsPerConnection),
     // An execute request carries its parameters inline, up to this; a larger one is refused before it is sent.
