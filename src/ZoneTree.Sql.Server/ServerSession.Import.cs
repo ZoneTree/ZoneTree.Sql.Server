@@ -10,7 +10,6 @@ namespace ZoneTree.Sql.Server;
 
 sealed partial class ServerSession
 {
-  static readonly UTF8Encoding StrictUtf8 = new(false, true);
   volatile CancellationTokenSource importCancellation;
 
   void CancelImport()
@@ -129,14 +128,14 @@ sealed partial class ServerSession
           if (pending.Length != 0)
           {
             pending.WriteBytes(input[..length]);
-            inserts.Add(StrictUtf8.GetString(pending.WrittenSpan));
+            inserts.AddUtf8(pending.WrittenSpan);
             pending.Clear();
           }
           else
           {
             if (length == 0)
               throw new WireFormatException("Empty INSERT line.");
-            inserts.Add(StrictUtf8.GetString(input[..length]));
+            inserts.AddUtf8(input[..length]);
           }
           if (inserts.Full)
             Flush();

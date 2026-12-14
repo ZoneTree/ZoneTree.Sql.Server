@@ -3,6 +3,31 @@ namespace ZoneTree.Sql.Server.Tests;
 public sealed class InsertStreamTests : ServerTestBase
 {
   [Test]
+  public async Task ReusesTheInputBufferOnlyAfterEncodingThePreviousLine()
+  {
+    await Session.ExecuteAsync("CREATE TABLE t(id INTEGER PRIMARY KEY, s TEXT); BEGIN");
+    var buffer = new char[50000];
+    var text = new string('界', 49000) + "🎈";
+    var id = 0;
+    ReadOnlyMemory<char>? Next()
+    {
+      Array.Clear(buffer);
+      if (++id > 40)
+        return null;
+      var line = $"INSERT INTO t VALUES({id},'{(id == 2 ? text : "short")}');";
+      line.CopyTo(buffer);
+      return buffer.AsMemory(0, line.Length);
+    }
+
+    var result = await Session.ImportInsertLinesAsync(Next);
+    Assert.That(result.Error, Is.Null);
+    Assert.That(result.Completed, Is.EqualTo(40));
+    Assert.That(await Session.ExecuteScalarAsync("SELECT s FROM t WHERE id=2"), Is.EqualTo(text));
+    Assert.That(await Session.ExecuteScalarAsync("SELECT count(*) FROM t WHERE s='short'"), Is.EqualTo(39));
+    await Session.RollbackAsync();
+  }
+
+  [Test]
   public async Task StreamsAcrossFramesInTheExistingTransaction()
   {
     await Session.ExecuteAsync("CREATE TABLE t(id INTEGER PRIMARY KEY, s TEXT, d DATE); BEGIN");

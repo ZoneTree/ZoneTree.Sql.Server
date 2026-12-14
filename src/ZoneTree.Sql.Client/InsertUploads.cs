@@ -16,8 +16,19 @@ public sealed partial class ZoneTreeSqlClientSession
   /// prefix and the error of the next statement, if any. Transport failures throw and must
   /// never be retried blindly. The caller owns commit and rollback.
   /// </summary>
-  public async ValueTask<(long Completed, ZoneTreeSqlException Error)> ImportInsertsAsync(
+  public ValueTask<(long Completed, ZoneTreeSqlException Error)> ImportInsertsAsync(
       Func<string> readLine, CancellationToken cancellationToken = default)
+  {
+    ArgumentNullException.ThrowIfNull(readLine);
+    return ImportInsertLinesAsync(() => readLine()?.AsMemory(), cancellationToken);
+  }
+
+  /// <summary>
+  /// Streams INSERTs like <see cref="ImportInsertsAsync"/>. The callback may reuse the
+  /// returned memory on its next invocation. Return null at the end of the stream.
+  /// </summary>
+  public async ValueTask<(long Completed, ZoneTreeSqlException Error)> ImportInsertLinesAsync(
+      Func<ReadOnlyMemory<char>?> readLine, CancellationToken cancellationToken = default)
   {
     ArgumentNullException.ThrowIfNull(readLine);
     if (!InTransaction || ResetPending)
@@ -100,7 +111,7 @@ sealed class InsertUploads : ISocketPeerHandler
 }
 
 /// <summary>Encode into the transport's own buffer. Only a line crossing a frame needs a second buffer.</summary>
-sealed class InsertUpload(Func<string> readLine) : Stream
+sealed class InsertUpload(Func<ReadOnlyMemory<char>?> readLine) : Stream
 {
   readonly Lock gate = new();
   ReadOnlyMemory<char> pending;
@@ -142,22 +153,23 @@ sealed class InsertUpload(Func<string> readLine) : Stream
         }
         if (pending.IsEmpty)
         {
-          var line = readLine();
-          if (line == null)
+          var input = readLine();
+          if (!input.HasValue)
           {
             eof = true;
             break;
           }
-          if (line.Length == 0 || line.AsSpan().ContainsAny('\r', '\n'))
+          var line = input.Value;
+          if (line.IsEmpty || line.Span.ContainsAny('\r', '\n'))
             throw new ArgumentException("Expected a single nonempty INSERT line.");
           ++lines;
           if (line.Length <= (buffer.Length - written - 1) / 3)
           {
-            written += Encoding.UTF8.GetBytes(line, buffer[written..]);
+            written += Encoding.UTF8.GetBytes(line.Span, buffer[written..]);
             buffer[written++] = (byte)'\n';
             continue;
           }
-          pending = line.AsMemory();
+          pending = line;
         }
 
         // Encode a long line in bounded chunks, keeping surrogate pairs together.
