@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFrameworks></TargetFrameworks>
+    <TargetFramework>net11.0</TargetFramework>
+    <AssemblyName>server-compare</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <PublishAot>true</PublishAot>
+    <ServerGarbageCollection>true</ServerGarbageCollection>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/ZoneTree.Sql.Client/ZoneTree.Sql.Client.csproj" />
+    <PackageReference Include="MySqlConnector" />
+    <PackageReference Include="Npgsql" />
+    <!-- This opt-in benchmark and ztsql use the same sibling checkout. -->
+    <Compile Include="../../../ZoneTree.Sql/benchmarks/ZoneTree.Sql.Query/Queries.cs" Link="Queries.cs" />
+  </ItemGroup>
+</Project>

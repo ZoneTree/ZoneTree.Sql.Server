@@ -32,16 +32,22 @@ Run it as **ztsqld**, a standalone native executable, or host it within your own
 
 ## Performance
 
-Measured with .NET 11, Native AOT, Release builds, server and client on one machine:
+Compare ZoneTree.Sql.Server with PostgreSQL and MySQL on Sakila, Northwind and Employees.
+The [SQL import report](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf-imports.md)
+covers elapsed time, memory and disk usage. The
+[query report](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf-query.md)
+covers prepared and ad hoc latency and throughput with up to 20 concurrent readers.
+
+The separate native API benchmarks below use .NET 11 Release Native AOT on one machine.
 
 | Workload | Result | Setup |
 | --- | --- | --- |
-| Point query by key | 76,000 queries/s; 10.8 µs median | 1 client thread, Unix socket, pinned to performance cores |
-| Range query, 50 rows | 28,000 queries/s; 30.7 µs median | 1 client thread, Unix socket, pinned to performance cores |
+| Point query by key | 76_000 queries/s; 10.8 µs median | 1 client thread, Unix socket, pinned to performance cores |
+| Range query, 50 rows | 28_000 queries/s; 30.7 µs median | 1 client thread, Unix socket, pinned to performance cores |
 | Table scan | 12 million rows/s | 1 client thread, Unix socket, pinned to performance cores |
-| Point query by key | 75,000 queries/s; p99 17 µs | 1 client thread, TCP with inline completions, pinned to performance cores |
-| Point query by key | 276,000 queries/s | 16 client threads, TCP |
-| Transfer: an atomic batch of two updates | 174,000 transactions/s | 16 client threads, TCP |
+| Point query by key | 75_000 queries/s; p99 17 µs | 1 client thread, TCP with inline completions, pinned to performance cores |
+| Point query by key | 276_000 queries/s | 16 client threads, TCP |
+| Transfer: an atomic batch of two updates | 174_000 transactions/s | 16 client threads, TCP |
 
 The methods, the full tables and how to run the benchmarks are in
 [perf.md](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf.md).
