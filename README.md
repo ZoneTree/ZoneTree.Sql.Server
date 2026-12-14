@@ -38,98 +38,125 @@ used SQL dumps with one `INSERT` per row.
 
 ## Quick start
 
-Run a server and client in one .NET console app. This example starts a temporary shop on a
-free loopback port, signs in as a user with write access, inserts two products in one
-transaction and looks up the stock level.
+Run these two .NET console apps in separate terminals. The server stores the
+`shop` database on disk. The client records a shipment and reads the total.
 
-Both libraries support .NET 10 and 11, trimming and Native AOT. If you already have a server, install just
-[ZoneTree.Sql.Client](https://www.nuget.org/packages/ZoneTree.Sql.Client/) and
-[connect to it](#connect-to-a-running-server).
+Use .NET 10 or 11. The Bash commands prompt for a password in each terminal.
+Use the same password for both apps.
+
+### 1. Start the server
 
 ```bash
-dotnet new console -n Shop
-cd Shop
+dotnet new console -n ShopServer
+cd ShopServer
 dotnet add package ZoneTree.Sql.Server
-dotnet add package ZoneTree.Sql.Client
 ```
 
-Replace `Program.cs` with the following code and run `dotnet run`.
+Replace `ShopServer/Program.cs` with the following code.
 
 ```csharp
 using System.Net;
-using System.Security.Cryptography;
 using ZoneTree.Sql;
-using ZoneTree.Sql.Client;
 using ZoneTree.Sql.Server;
 
-using var db = ZoneTreeSqlDatabase.OpenInMemory();
-var password = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
-var users = new ZoneTreeSqlUserList();
-users.Set(ZoneTreeSqlServerUser.Create("app", password,
-    new Dictionary<string, ZoneTreeSqlRole> { ["shop"] = ZoneTreeSqlRole.Write }));
+using var shop = ZoneTreeSqlDatabase.Open("data/shop");
+await using var server = await StartServerAsync(shop);
 
-var options = new ZoneTreeSqlServerOptions { Users = users };
-options.EndPoints.Add(new IPEndPoint(IPAddress.Loopback, 0));
-options.Databases["shop"] = db;
-await using var server = await ZoneTreeSqlServer.StartAsync(options);
+Console.WriteLine("Listening on 127.0.0.1:9663. Press Enter to stop.");
+Console.ReadLine();
 
-var address = new ZoneTreeSqlClientConnectionStringBuilder
+static ValueTask<ZoneTreeSqlServer> StartServerAsync(ZoneTreeSqlDatabase shop)
 {
-    Server = "127.0.0.1",
-    Port = ((IPEndPoint)server.LocalEndPoints[0]).Port,
-    Database = "shop",
-    User = "app",
-    Password = password
-};
+    var options = new ZoneTreeSqlServerOptions { Users = CreateUsers() };
+    options.Databases["shop"] = shop;
+    options.EndPoints.Add(new IPEndPoint(IPAddress.Loopback, 9663));
+    return ZoneTreeSqlServer.StartAsync(options);
+}
 
-await using var client = await ZoneTreeSqlClient.ConnectAsync(address.ConnectionString);
-await using var session = await client.OpenSessionAsync();
-await session.ExecuteAsync("""
-    CREATE TABLE products (
-        sku TEXT PRIMARY KEY,
-        stock INTEGER NOT NULL CHECK (stock >= 0),
-        price DECIMAL(10, 2) NOT NULL
-    )
-    """);
-
-var shipment = session.CreateBatch();
-shipment.Atomic = true;
-const string insert = "INSERT INTO products (sku, stock, price) VALUES (?1, ?2, ?3)";
-shipment.Add(insert, "keyboard", 12, 49.90m);
-shipment.Add(insert, "mouse", 8, 19.90m);
-await shipment.ExecuteAsync();
-
-await using var query = session.Prepare("SELECT stock, price FROM products WHERE sku = ?1");
-query.Bind(1, "keyboard");
-if (await query.StepAsync())
-    Console.WriteLine($"Keyboards in stock: {query.GetInt64(0)} at {query.GetDecimal(1):F2} each");
+static ZoneTreeSqlUserList CreateUsers()
+{
+    var password = Environment.GetEnvironmentVariable("ZTSQL_PASSWORD")
+        ?? throw new InvalidOperationException("Set ZTSQL_PASSWORD.");
+    var roles = new Dictionary<string, ZoneTreeSqlRole> { ["shop"] = ZoneTreeSqlRole.Write };
+    var users = new ZoneTreeSqlUserList();
+    users.Set(ZoneTreeSqlServerUser.Create("app", password, roles));
+    return users;
+}
 ```
 
-The query returns 12 keyboards at 49.90 each. The server commits the whole shipment
-in **one round trip**. If another writer causes a transaction conflict, the server can
-retry the entire atomic batch without another client request. `MaxAttempts` defaults to 10.
+Run the server and leave it running.
 
-The example disposes the client, server and in-memory database when the program exits.
-To serve persistent data, register an open `ZoneTreeSqlDatabase` from your application
-in `options.Databases`. The host owns the database and closes it after the server stops.
+```bash
+read -rsp "Shop password: " ZTSQL_PASSWORD
+echo
+export ZTSQL_PASSWORD
+dotnet run
+```
 
-### ADO.NET and Dapper
+### 2. Run the client
 
-Run `dotnet add package Dapper`, add `using Dapper;` at the top of `Program.cs` and
-append this code. It reads the same shop through a separate session.
+In a second terminal, start from the parent directory of `ShopServer`.
+
+```bash
+dotnet new console -n ShopClient
+cd ShopClient
+dotnet add package ZoneTree.Sql.Client
+```
+
+Replace `ShopClient/Program.cs` with the following code.
 
 ```csharp
-await using var connection = new ZoneTreeSqlClientConnection(address.ConnectionString);
-await connection.OpenAsync();
-var value = await connection.QuerySingleAsync<decimal>(
-    "SELECT stock * price FROM products WHERE sku = @sku",
-    new { sku = "keyboard" });
-Console.WriteLine($"Keyboard inventory value: {value:F2}");
+using ZoneTree.Sql.Client;
+
+await using var client = await ConnectAsync();
+await using var shop = await client.OpenSessionAsync();
+
+await RecordShipmentAsync("keyboard", 12);
+var total = await TotalReceivedAsync("keyboard");
+Console.WriteLine($"Keyboards received: {total}");
+
+static ValueTask<ZoneTreeSqlClient> ConnectAsync()
+{
+    return ZoneTreeSqlClient.ConnectAsync(new ZoneTreeSqlClientOptions
+    {
+        Host = "127.0.0.1",
+        Database = "shop",
+        User = "app",
+        Password = Environment.GetEnvironmentVariable("ZTSQL_PASSWORD")
+            ?? throw new InvalidOperationException("Set ZTSQL_PASSWORD.")
+    });
+}
+
+async Task RecordShipmentAsync(string sku, int quantity)
+{
+    await shop.ExecuteAsync("CREATE TABLE IF NOT EXISTS shipments (sku TEXT, quantity INTEGER)");
+    await shop.ExecuteAsync("INSERT INTO shipments VALUES (?1, ?2)", sku, quantity);
+}
+
+async Task<long> TotalReceivedAsync(string sku)
+{
+    return (long)await shop.ExecuteScalarAsync(
+        "SELECT SUM(quantity) FROM shipments WHERE sku = ?1", sku);
+}
 ```
 
-The result is `598.80`. The provider supports commands, data readers, transactions,
-`DbBatch` and cancellation. By default, ADO.NET connections with the same connection
-string share a physical connection. Closing one returns its session to the pool.
+```bash
+read -rsp "Shop password: " ZTSQL_PASSWORD
+echo
+export ZTSQL_PASSWORD
+dotnet run
+```
+
+The first run prints `Keyboards received: 12`. Press Enter in the server terminal
+to stop it, then run `dotnet run` there again. Run `dotnet run` in the client
+terminal once more. The total is now **24** because the server reopened
+`ShopServer/data/shop`.
+
+Both libraries support Native AOT and trimming. For more examples, see
+[prepared statements](https://zonetree.dev/docs/server/client/#sessions-and-statements),
+[atomic batches](https://zonetree.dev/docs/server/client/#atomic-batches),
+[ADO.NET](https://zonetree.dev/docs/server/client/#ado-net) and
+[Dapper](https://zonetree.dev/docs/server/client/#dapper).
 
 ## Run ztsqld
 
@@ -171,30 +198,8 @@ Connect as the application user from the shell.
 ztsql zt://app@127.0.0.1/shop "SELECT 42"
 ```
 
-For a .NET application, install just the client package.
-
-```bash
-dotnet add package ZoneTree.Sql.Client
-```
-
-Supply the application password through your secret store. This standalone
-example reads it from `ZTSQL_PASSWORD` and runs a parameterized query.
-
-```csharp
-using ZoneTree.Sql.Client;
-
-var options = new ZoneTreeSqlClientOptions
-{
-    Host = "127.0.0.1",
-    Database = "shop",
-    User = "app",
-    Password = Environment.GetEnvironmentVariable("ZTSQL_PASSWORD")
-        ?? throw new InvalidOperationException("Set ZTSQL_PASSWORD for the app user.")
-};
-await using var client = await ZoneTreeSqlClient.ConnectAsync(options);
-await using var session = await client.OpenSessionAsync();
-Console.WriteLine(await session.ExecuteScalarAsync("SELECT ?1 + ?2", 40, 2));
-```
+You can also run the [ShopClient example](#2-run-the-client) against this
+server. Use the password you set for `app`.
 
 ### Import a SQL dump
 
