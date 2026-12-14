@@ -1,538 +1,410 @@
-![ZoneTree.Sql.Server: high-performance SQL database server](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql.Server/main/docs/images/banner.png)
+![ZoneTree.Sql.Server for .NET](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql.Server/main/docs/images/banner.png)
 
 # ZoneTree.Sql.Server
-
-**A high-performance relational database server with ACID transactions, concurrent SQL sessions, and a low-latency binary protocol over TCP and Unix domain sockets.**
 
 [![NuGet Server](https://img.shields.io/nuget/v/ZoneTree.Sql.Server.svg?label=ZoneTree.Sql.Server)](https://www.nuget.org/packages/ZoneTree.Sql.Server/)
 [![NuGet Client](https://img.shields.io/nuget/v/ZoneTree.Sql.Client.svg?label=ZoneTree.Sql.Client)](https://www.nuget.org/packages/ZoneTree.Sql.Client/)
 [![Build and Test](https://github.com/ZoneTree/ZoneTree.Sql.Server/actions/workflows/dotnet.yml/badge.svg)](https://github.com/ZoneTree/ZoneTree.Sql.Server/actions/workflows/dotnet.yml)
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
 ![.NET](https://img.shields.io/badge/.NET-10%20%7C%2011-512BD4.svg)
+[![Join Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/d9aDtzVNNv)
 
-ZoneTree.Sql.Server combines the [ZoneTree](https://github.com/ZoneTree/ZoneTree) storage engine, [ZoneTree.Sql](https://github.com/ZoneTree/ZoneTree.Sql) relational database engine, and [PureGate.Socket](https://github.com/PureGate/PureGate.Socket) transport. It supports multiplexed sessions, server-side prepared statements, columnar result streaming, atomic batches, and SQL-based administration.
+**ZoneTree.Sql.Server is a relational database server for .NET with concurrent writers,
+parallel queries and serializable transactions by default.** Run it as a standalone
+native executable or serve a [ZoneTree.Sql](https://github.com/ZoneTree/ZoneTree.Sql)
+database your application already has open.
 
-Run it as **ztsqld**, a standalone native executable, or host it within your own application using **ZoneTree.Sql.Server**. Connect through **ZoneTree.Sql.Client**, with its native API and ADO.NET provider, or through the **ztsql** interactive shell.
+A checkout service can record sales while a dashboard aggregates millions of rows.
+Each SQL session has its own transaction and consistent view of the data. Multiple
+sessions can run concurrently over one TCP connection or Unix domain socket.
+Connect with the native C# API, ADO.NET, Dapper or the `ztsql` shell.
 
-- **Low latency.** A point query takes 10.8 µs at the median over a Unix socket. Prepared statements send only
-  a statement identifier and parameters after the initial preparation. Results travel in columnar batches that
-  the client reads in place, with streaming at the reader's pace and incremental reads of large values.
-- **SQL and transactions.** SQLite-style SQL, strict column types, and ACID transactions with serializable isolation
-  by default, powered by ZoneTree.Sql.
-- **Atomic batches in one round trip.** Execute multiple statements as a single transaction, with automatic
-  server-side retries on transaction conflicts.
-- **Many sessions, one connection.** Multiplexed connections allow clients to run concurrent sessions without an
-  external connection pooler.
-- **Secure by default.** SCRAM-SHA-256 authentication, TLS and mutual TLS, certificate-bound users, per-database
-  roles, and no non-loopback network exposure without authentication and TLS unless explicitly allowed.
-- **SQL administration.** `CREATE DATABASE`, `CREATE USER`, `GRANT`, `BACKUP DATABASE`, `KILL`,
-  `SHUTDOWN`, and live views such as `zt_sessions()`, from any client.
-- **Deployment and operations.** A standalone native executable, interactive systemd installer, Docker sample, graceful shutdown,
-  metrics, slow-statement logging, and configurable database storage settings.
+[Quick start](#quick-start) · [Run ztsqld](#run-ztsqld) · [Performance](#performance) · [Server docs](https://zonetree.dev/docs/server/) · [SQL docs](https://zonetree.dev/docs/sql/) · [Administration](#administration)
 
-## Performance
+[![On one 20-core machine, ZoneTree.Sql.Server led PostgreSQL and MySQL in all 52 median query latency comparisons, 18 reader throughput tests and three SQL dump imports.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql.Server/main/docs/images/readme-overview.svg)](#performance)
 
-Compare ZoneTree.Sql.Server with PostgreSQL and MySQL on Sakila, Northwind and Employees.
-The [SQL import report](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf-imports.md)
-covers elapsed time, memory and disk usage. The
-[query report](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf-query.md)
-covers prepared and ad hoc latency and throughput with up to 20 concurrent readers.
+Across Sakila, Northwind and Employees, ZoneTree.Sql.Server beat PostgreSQL and
+MySQL on median latency for **all 26 queries**, both prepared and ad hoc. It led
+at every tested reader count, reaching **894_796 employee lookups per second**.
+It also loaded **3_919_015 Employees rows in 3.20 seconds**. These tests ran over
+loopback TCP. The [import comparison](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf-imports.md)
+used SQL dumps with one `INSERT` per row.
 
-The separate native API benchmarks below use .NET 11 Release Native AOT on one machine.
+## Quick start
 
-| Workload | Result | Setup |
-| --- | --- | --- |
-| Point query by key | 76_000 queries/s; 10.8 µs median | 1 client thread, Unix socket, pinned to performance cores |
-| Range query, 50 rows | 28_000 queries/s; 30.7 µs median | 1 client thread, Unix socket, pinned to performance cores |
-| Table scan | 12 million rows/s | 1 client thread, Unix socket, pinned to performance cores |
-| Point query by key | 75_000 queries/s; p99 17 µs | 1 client thread, TCP with inline completions, pinned to performance cores |
-| Point query by key | 276_000 queries/s | 16 client threads, TCP |
-| Transfer: an atomic batch of two updates | 174_000 transactions/s | 16 client threads, TCP |
+Run a server and client in one console app. This example starts a temporary shop on a
+free loopback port, signs in as a user with write access, inserts two products in one
+transaction and looks up the stock level.
 
-The methods, the full tables and how to run the benchmarks are in
-[perf.md](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf.md).
+Both libraries support .NET 10 and 11, trimming and Native AOT. If you already have a server, install just
+[ZoneTree.Sql.Client](https://www.nuget.org/packages/ZoneTree.Sql.Client/) and
+[connect to it](#connect-to-a-running-server).
 
-## Install
+```bash
+dotnet new console -n Shop
+cd Shop
+dotnet add package ZoneTree.Sql.Server
+dotnet add package ZoneTree.Sql.Client
+```
 
-The client, for applications that connect to a server:
+Replace `Program.cs` with the following code and run `dotnet run`.
+
+```csharp
+using System.Net;
+using System.Security.Cryptography;
+using ZoneTree.Sql;
+using ZoneTree.Sql.Client;
+using ZoneTree.Sql.Server;
+
+using var db = ZoneTreeSqlDatabase.OpenInMemory();
+var password = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+var users = new ZoneTreeSqlUserList();
+users.Set(ZoneTreeSqlServerUser.Create("app", password,
+    new Dictionary<string, ZoneTreeSqlRole> { ["shop"] = ZoneTreeSqlRole.Write }));
+
+var options = new ZoneTreeSqlServerOptions { Users = users };
+options.EndPoints.Add(new IPEndPoint(IPAddress.Loopback, 0));
+options.Databases["shop"] = db;
+await using var server = await ZoneTreeSqlServer.StartAsync(options);
+
+var address = new ZoneTreeSqlClientConnectionStringBuilder
+{
+    Server = "127.0.0.1",
+    Port = ((IPEndPoint)server.LocalEndPoints[0]).Port,
+    Database = "shop",
+    User = "app",
+    Password = password
+};
+
+await using var client = await ZoneTreeSqlClient.ConnectAsync(address.ConnectionString);
+await using var session = await client.OpenSessionAsync();
+await session.ExecuteAsync("""
+    CREATE TABLE products (
+        sku TEXT PRIMARY KEY,
+        stock INTEGER NOT NULL CHECK (stock >= 0),
+        price DECIMAL(10, 2) NOT NULL
+    )
+    """);
+
+var shipment = session.CreateBatch();
+shipment.Atomic = true;
+const string insert = "INSERT INTO products (sku, stock, price) VALUES (?1, ?2, ?3)";
+shipment.Add(insert, "keyboard", 12, 49.90m);
+shipment.Add(insert, "mouse", 8, 19.90m);
+await shipment.ExecuteAsync();
+
+await using var query = session.Prepare("SELECT stock, price FROM products WHERE sku = ?1");
+query.Bind(1, "keyboard");
+if (await query.StepAsync())
+    Console.WriteLine($"Keyboards in stock: {query.GetInt64(0)} at {query.GetDecimal(1):F2} each");
+```
+
+The query returns 12 keyboards at 49.90 each. The server commits the whole shipment
+in **one round trip**. If another writer causes a transaction conflict, the server can
+retry the entire atomic batch without another client request. `MaxAttempts` defaults to 10.
+
+The example disposes the client, server and in-memory database when the program exits.
+To serve persistent data, register an open `ZoneTreeSqlDatabase` from your application
+in `options.Databases`. The host owns the database and closes it after the server stops.
+
+### ADO.NET and Dapper
+
+Run `dotnet add package Dapper`, add `using Dapper;` at the top of `Program.cs` and
+append this code. It reads the same shop through a separate session.
+
+```csharp
+await using var connection = new ZoneTreeSqlClientConnection(address.ConnectionString);
+await connection.OpenAsync();
+var value = await connection.QuerySingleAsync<decimal>(
+    "SELECT stock * price FROM products WHERE sku = @sku",
+    new { sku = "keyboard" });
+Console.WriteLine($"Keyboard inventory value: {value:F2}");
+```
+
+The result is `598.80`. The provider supports commands, data readers, transactions,
+`DbBatch` and cancellation. By default, ADO.NET connections with the same connection
+string share a physical connection. Closing one returns its session to the pool.
+
+## Run ztsqld
+
+The standalone `ztsqld` daemon owns the data directory, user accounts and backups. Its native
+Linux x64 and Arm64 builds run without a .NET runtime. Download the archive for your
+system from [Releases](https://github.com/ZoneTree/ZoneTree.Sql.Server/releases),
+[verify and extract it](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/server-guide.md#install-the-daemon)
+or [build from source](#building-from-source).
+
+For a foreground server, run these commands from the directory containing `ztsqld`.
+The first command asks for an administrator password and creates the `main` database.
+
+```bash
+./ztsqld init --data ./data --admin admin
+./ztsqld run --data ./data
+```
+
+In a second terminal, install the matching [ztsql shell](https://www.nuget.org/packages/ZoneTree.Sql.Cli/)
+and sign in. The shell asks for the password.
+
+```bash
+dotnet tool install --global ZoneTree.Sql.Cli
+ztsql zt://admin@127.0.0.1/main
+```
+
+Create a database and give a new user write access to it. `.set-user` prompts for the new password.
+
+```text
+CREATE DATABASE shop;
+.set-user app --role shop=write
+.quit
+```
+
+### Connect to a running server
+
+Connect as the application user from the shell.
+
+```bash
+ztsql zt://app@127.0.0.1/shop "SELECT 42"
+```
+
+For a .NET application, install just the client package.
 
 ```bash
 dotnet add package ZoneTree.Sql.Client
 ```
 
-The server library, to serve databases from your own process:
-
-```bash
-dotnet add package ZoneTree.Sql.Server
-```
-
-The `ztsql` shell, which works with local databases and with servers:
-
-```bash
-dotnet tool install -g ZoneTree.Sql.Cli
-```
-
-**ztsqld**, the daemon, is a native executable that needs no .NET. The
-[releases](https://github.com/ZoneTree/ZoneTree.Sql.Server/releases) have it for Linux x64 and Arm64 (glibc 2.39 or
-later, as on Ubuntu 24.04 or Debian 13), with sample systemd units and a checksum file. Set `ZTSQLD_VERSION`
-to the release number without the leading `v`. Use `linux-arm64` for Arm64.
-
-```bash
-export ZTSQLD_VERSION=1.0.4
-ZTSQLD_PLATFORM=linux-x64
-release="https://github.com/ZoneTree/ZoneTree.Sql.Server/releases/download/v${ZTSQLD_VERSION}"
-archive="ztsqld-${ZTSQLD_VERSION}-${ZTSQLD_PLATFORM}.tar.gz"
-checksums="ztsqld-${ZTSQLD_VERSION}-SHA256SUMS.txt"
-
-wget -O "$archive" "$release/$archive" &&
-  wget -O "$checksums" "$release/$checksums" &&
-  sha256sum --check --ignore-missing "$checksums" &&
-  tar -xzf "$archive"
-```
-
-On a Linux host with systemd, run the installer. If you are building from source,
-[publish the native executable](#building-from-source) first.
-
-```bash
-sudo ./ztsqld install
-ztsql zt://admin@localhost/main
-```
-
-Try `./ztsqld install --dry-run` to preview the wizard without root or a password.
-To install just the executable, use `sudo install ztsqld /usr/local/bin/`.
-See [Manage the systemd service](#manage-the-systemd-service) for unattended setup and upgrades.
-
-Elsewhere, build it from source (see [Building from source](#building-from-source)), or build its container image
-with the [Dockerfile](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/tools/ZoneTree.Sql.Server.Daemon/deploy/Dockerfile).
-
-The libraries target .NET 10 and 11, and are AOT-compatible and trimmable.
-
-## Quick start
-
-### Run a server
-
-Use `./ztsqld --help` for commands and `./ztsqld <command> --help` for options and examples.
-
-If you installed the service above, skip to connecting. For a foreground server, run the extracted executable
-from the terminal with a data directory you own.
-
-```bash
-./ztsqld init --data ./data --admin admin   # asks for the password, or reads ZTSQLD_ADMIN_PASSWORD
-./ztsqld run --data ./data                  # listens on 127.0.0.1:9663 and a Unix socket in the data root
-```
-
-`init` creates the data root with its users and a database named `main`, and writes a `ztsqld.json` to edit. Then
-connect as the administrator and create the application database and user:
-
-```bash
-ztsql zt://admin@localhost/main
-```
-
-Generate a password verifier with the `.verifier` command in ztsql, then substitute its output below.
-
-```sql
-CREATE DATABASE shop;
-CREATE USER app PASSWORD 'SCRAM-SHA-256$4096:...';   -- a verifier from ztsql's .verifier, never the password
-GRANT WRITE ON DATABASE shop TO app;
-```
-
-### Connect from .NET
+Supply the application password through your secret store. This standalone
+example reads it from `ZTSQL_PASSWORD` and runs a parameterized query.
 
 ```csharp
 using ZoneTree.Sql.Client;
 
-await using var client = await ZoneTreeSqlClient.ConnectAsync("Server=localhost;Database=shop;User=app;Password=...");
+var options = new ZoneTreeSqlClientOptions
+{
+    Host = "127.0.0.1",
+    Database = "shop",
+    User = "app",
+    Password = Environment.GetEnvironmentVariable("ZTSQL_PASSWORD")
+        ?? throw new InvalidOperationException("Set ZTSQL_PASSWORD for the app user.")
+};
+await using var client = await ZoneTreeSqlClient.ConnectAsync(options);
 await using var session = await client.OpenSessionAsync();
-
-await session.ExecuteAsync("CREATE TABLE products (name TEXT, price DECIMAL(10, 2))");
-await session.ExecuteAsync("INSERT INTO products VALUES (?1, ?2)", "Keyboard", 49.90m);
-
-var query = session.Prepare("SELECT name, price FROM products WHERE price < ?1 ORDER BY name");
-query.Bind(1, 100m);
-while (await query.StepAsync())
-    Console.WriteLine($"{query.GetString(0)}: {query.GetDecimal(1)}");
+Console.WriteLine(await session.ExecuteScalarAsync("SELECT ?1 + ?2", 40, 2));
 ```
 
-The native API mirrors ZoneTree.Sql's embedded one: typed binders and getters that do not box, `GetUtf8` to read
-text without making a string, and errors as `ZoneTreeSqlException` with the engine's codes.
+### Import a SQL dump
 
-### ADO.NET and Dapper
+Use `-f` to send a script to an empty database. `--bail` stops at the first error.
 
-```csharp
-using Dapper;
-using ZoneTree.Sql.Client;
-
-await using var connection = new ZoneTreeSqlClientConnection("Server=localhost;Database=shop;User=app;Password=...");
-await connection.OpenAsync();
-var cheap = await connection.QueryAsync<Product>("SELECT name, price FROM products WHERE price < @max", new { max = 30m });
+```bash
+ztsql --bail zt://app@127.0.0.1/shop -f shop.sql
 ```
 
-`ZoneTreeSqlClientConnection`, `ZoneTreeSqlClientCommand`, `ZoneTreeSqlClientDataReader` and the rest behave like
-ZoneTree.Sql's own ADO.NET provider, with the same parameters, values, transactions and errors. Connections with the
-same connection string share one connection to the server, and a closed connection's session returns to a pool. A
-command created per call, as Dapper creates them, still sends only its statement's number and parameters after the
-first time.
+Inside a transaction, `ztsql` streams consecutive single-line inserts to the server,
+which executes them in order. The interactive `.read` command uses the same path.
+See [SQL dump compatibility](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/compatibility.md)
+for type aliases, SQLite dump directives and how to resolve ambiguous `NUMBER` columns.
 
-### A transaction in one round trip
+## Performance
 
-```csharp
-var transfer = session.CreateBatch();
-transfer.Atomic = true;
-transfer.Add("UPDATE accounts SET balance = balance - ?1 WHERE id = ?2", 25, 1);
-transfer.Add("UPDATE accounts SET balance = balance + ?1 WHERE id = ?2", 25, 2);
-await transfer.ExecuteAsync();   // one transaction; the server retries it on a conflict
-```
+We compared ZoneTree.Sql.Server, PostgreSQL and MySQL on a 20-core Intel Core Ultra 7
+265KF with NVMe storage and Linux x64. The client and server ran on the same host,
+one engine at a time, over TCP without TLS. The query suite used a .NET 11 Release
+Native AOT client with each engine's ADO.NET provider.
 
-An ADO.NET `DbBatch` does the same, with `Atomic` on the batch.
+### From point lookups to parallel reports
 
-### Host the server in your application
+The client read every column of every row. Results matched across **191 inputs** in
+both prepared and ad hoc mode. ZoneTree.Sql.Server led on **52 of 52 medians** and
+**49 of 52 p95 latencies**. The chart covers the 24 core prepared queries. The full
+report includes two more queries that fetch every column of a film.
 
-```csharp
-using System.Net;
-using ZoneTree.Sql;
-using ZoneTree.Sql.Server;
+[![Prepared query speedups against the faster of PostgreSQL and MySQL for each query, from 1.06× for a film title lookup to 8.70× for peak salary per employee.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql.Server/main/docs/images/readme-queries.svg)](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf-query.md#full-results)
 
-using var db = ZoneTreeSqlDatabase.Open("data/shop");
+Returning the highest salary for each of **300_024 employees** took ZoneTree.Sql.Server
+**23.30 ms**, PostgreSQL 202.67 ms and MySQL 204.62 ms. A prepared film title lookup
+took 10.57 µs, 11.21 µs and 20.11 µs, respectively. Small differences can vary between runs.
 
-var options = new ZoneTreeSqlServerOptions();
-options.EndPoints.Add(new IPEndPoint(IPAddress.Loopback, 9663));
-options.Databases["shop"] = db;
-await using var server = await ZoneTreeSqlServer.StartAsync(options);
-```
+[All median and p95 timings](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf-query.md#full-results) · [Run the comparisons](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf-query.md#run-the-benchmarks)
 
-An application can serve the database it already has open, with its own functions and collations, to tools and
-other processes. Users, TLS, limits and the administration host are options of `ZoneTreeSqlServerOptions`.
+### Concurrent readers
+
+With 20 readers, ZoneTree.Sql.Server completed **403_140 four-table order lookups
+per second**. PostgreSQL completed 203_684 and MySQL completed 49_640. Employee
+lookups peaked at **894_796 queries per second** with 16 readers.
+
+[![Queries per second across six reader counts. ZoneTree.Sql.Server led the film range, order details and employee lookups at every tested count.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql.Server/main/docs/images/server-readers.svg)](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf-query.md#concurrent-readers)
+
+A [separate CPU study](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf-query.md#cpu-and-memory-under-sustained-load)
+compared three ways of handling local requests in ZoneTree.Sql.Server. Compared with the
+background reader, the default transport reduced combined client and server CPU
+time per query by **48.7%** at the median across 12 workloads. At 20 readers, it used more cores and resident memory
+while completing 2.87× to 4.21× as many queries per second.
+
+### SQL dump imports
+
+With one `INSERT` per row, ZoneTree.Sql.Server loaded **1_224_565 rows per second**
+on Employees. The time includes starting the CLI, creating tables, committing the
+data and building secondary indexes.
+
+[![SQL dump import times. ZoneTree.Sql.Server loaded Sakila in 0.245 seconds, Northwind in 0.602 seconds and Employees in 3.200 seconds.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql.Server/main/docs/images/server-imports.svg)](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf-imports.md)
+
+Each engine used its own command-line client. This compares `ztsql` streaming
+inserts with `psql` and `mysql` executing individual statements. PostgreSQL `COPY`,
+MySQL `LOAD DATA` and multi-row inserts are outside this comparison.
+
+[Import time, CPU, peak memory and disk](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf-imports.md)
+
+### Concurrent writes
+
+In a [separate native API benchmark](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf.md),
+16 client threads completed **174_012 transfers per second** against an in-memory
+database over loopback TCP. Each transfer sent two updates as one atomic batch.
+The same setup handled **187_733 individually committed inserts per second**.
+
+## SQL and transactions
+
+The server runs the [ZoneTree.Sql engine](https://github.com/ZoneTree/ZoneTree.Sql)
+with SQLite-style SQL and strict column types. It supports joins, common table
+expressions, window functions, indexes, constraints, triggers and views. Its
+vectorized executor can split scans, joins, aggregates and sorts across cores.
+
+[ZoneTree](https://github.com/ZoneTree/ZoneTree) provides multi-version concurrency
+control (MVCC). Independent writers can commit concurrently while readers retain
+a consistent snapshot. ACID transactions default to serializable isolation.
+Use `BEGIN`, `COMMIT`, `ROLLBACK` and savepoints for explicit control, or
+`BEGIN ISOLATION LEVEL SNAPSHOT` to opt into snapshot isolation.
+
+Use an atomic batch when all statements are known up front. When the application
+needs to inspect a result before choosing the next statement, keep the transaction
+on the same session and handle conflicts by retrying the complete transaction.
+
+[SQL reference](https://zonetree.dev/docs/sql/) · [Differences from SQLite](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/differences.md)
+
+## How the client works
+
+- **One connection, many sessions.** Share a `ZoneTreeSqlClient` and open one session
+  per concurrent operation. Each session runs one request at a time and keeps its
+  own transaction, temporary tables and settings.
+- **Prepared statements.** The first execution sends SQL text. Later executions in
+  that session can send a statement number and new parameters. Call `ResetAsync()`
+  before rebinding and stepping through the next result.
+- **Streaming results.** The server sends columnar batches at the reader's pace.
+  Typed getters avoid boxing. `GetUtf8` lets you read text without allocating a string.
+  Large text and binary values support incremental reads.
+- **Cancellation.** The client can cancel a running statement. Session and cursor
+  control requests have separate capacity so they can proceed while SQL workers are busy.
+
+[Wire protocol](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/protocol.md) · [PureGate.Socket](https://github.com/PureGate/PureGate.Socket) · [Design decisions](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/plan.md)
 
 ## Connection strings
 
-| Key | Meaning | Default |
-| --- | --- | --- |
-| `Server` | Host name or address; `host:port` sets the port; a path starting with `/` is a Unix socket | `localhost` |
-| `Port` | TCP port | `9663` |
-| `Unix Socket` | Path of the server's Unix socket, instead of TCP | |
-| `Database` | The database sessions open | The server's default |
-| `User`, `Password` | Credentials; the password is used for SCRAM-SHA-256 and never sent | |
-| `Tls` | `Auto`, `Disable`, `Require`, `VerifyCA` or `VerifyFull` | `Auto` |
-| `Tls Root Certificate` | A certificate file (PEM or DER) trusted as a root besides the system's | |
-| `Tls Client Certificate` | The client's certificate and key: a PFX file, or a PEM file | |
-| `Tls Client Key` | The PEM key of a PEM client certificate, when it is in a file of its own | |
-| `Tls Client Certificate Password` | The password of a PFX file or of an encrypted PEM key | |
-| `Application Name` | A name administrators see for the connection's sessions | |
-| `Read Only` | Sessions open read-only | `false` |
-| `Command Timeout` | Seconds each step of a command may take; `0` for no limit | `30` |
-| `Connect Timeout` | Seconds connecting may take, and how long an open waits for a pooled session | `15` |
-| `Fetch Size` | The most bytes of rows a statement's response carries; `0` leaves it to the server | `0` |
-| `Pooling` | Closed connections' sessions return to a pool | `true` |
-| `Max Sessions` | The most sessions a connection string's pool holds | `100` |
+| Where | Example |
+| --- | --- |
+| Local TCP | `Server=127.0.0.1;Port=9663;Database=shop;User=app` |
+| Remote TCP with certificate verification | `Server=db.example.com;Database=shop;User=app;Tls=VerifyFull` |
+| Unix socket | `Unix Socket=/var/lib/ztsqld/ztsqld.sock;Database=shop;User=app` |
 
-`Tls=Auto` uses no TLS on loopback and Unix sockets and `VerifyFull` everywhere else; with a client certificate it
-uses TLS on loopback too.
+Add credentials with `ZoneTreeSqlClientConnectionStringBuilder`. The default `Tls=Auto`
+uses full certificate verification for remote TCP. It uses plaintext on loopback
+unless the client supplies a certificate. Unix sockets rely on file permissions.
+
+[All connection string options](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/server-guide.md#connection-strings)
 
 ## Security
 
-| Feature | What it does |
-| --- | --- |
-| **Users** | Log in with SCRAM-SHA-256 during the connection handshake. The server stores salted keys only, never a password, and the client refuses a server that cannot prove it holds the user's credential. |
-| **Roles per database** | `Read` (read-only sessions), `Write` (queries, DML and DDL, without database-wide settings or access to the server's files) and `Owner` (database-wide settings too). Administrators own every database and run the administration. |
-| **TLS** | On TCP endpoints, with the server's certificate. Unix sockets are protected by their file permissions. |
-| **Mutual TLS** | `VerifyCA` requires a client certificate signed by the authorities you trust; `VerifyFull` also requires that it names the user (a DNS subject alternative name, or else the common name). A user with a password then needs both. |
-| **Certificate-only users** | Log in with their certificate alone, through a `VerifyFull` endpoint only; anywhere else their login fails like a wrong password. |
-| **Peer logins** | On Linux, a Unix socket client may log in as the user named like its operating system user, without a password. |
-| **Login backoff** | After a wrong password, further attempts for that user name take turns 250 ms apart, doubling to 2 s, however many connections try. |
-| **Safe defaults** | A server without users, or without TLS, refuses addresses other than loopback unless explicitly allowed (`AllowUnauthenticatedNetworkAccess`, `AllowPlaintextNetworkAccess`). |
+The server supports SCRAM-SHA-256 login, TLS, mutual TLS, certificate-only accounts
+and Linux peer authentication on Unix sockets. A password login sends a proof and
+the server stores a verifier. Grant `Read`, `Write` or `Owner` per database.
 
-Revocation of client certificates is not checked: remove the user, or replace the authority. The memory and
-parallelism caps you set hold for every role.
+By default, the server refuses to listen beyond loopback without both authentication
+and TLS. For a network deployment, configure a server certificate and the trusted
+client authorities if you require mutual TLS.
 
-```csharp
-var users = new ZoneTreeSqlUserList();
-users.Set(ZoneTreeSqlServerUser.Create("app", password, new Dictionary<string, ZoneTreeSqlRole> { ["shop"] = ZoneTreeSqlRole.Write }));
-users.Set(ZoneTreeSqlServerUser.CreateForCertificate("reports", new Dictionary<string, ZoneTreeSqlRole> { ["shop"] = ZoneTreeSqlRole.Read }));
-options.Users = users;
-options.TlsCertificate = certificate;
-options.TlsClientCertificateMode = ZoneTreeSqlClientCertificateMode.VerifyFull;
-options.TlsClientCertificateRoots.Add(clientAuthority);
-```
-
-A client with a certificate: `Server=db.example.com;Database=shop;User=reports;Tls Client Certificate=reports.pfx`.
+[Authentication, certificates and roles](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/server-guide.md#security)
 
 ## Administration
 
-### With SQL
-
-An administrator runs these from a session on any database, through any client: the native API, ADO.NET, Dapper
-or ztsql.
+Administrators can manage databases, users, permissions and online backups through
+SQL, the client API or `ztsql`. Run these statements in an administrator session
+outside a transaction.
 
 ```sql
-CREATE DATABASE IF NOT EXISTS shop;                   -- add SINGLE FILE for a database in one file
-DROP DATABASE IF EXISTS archive;
-BACKUP DATABASE shop TO 'nightly' AS SINGLE FILE;     -- online; returns where the backup is
+SELECT id, user, database, statement, statement_ms
+FROM zt_sessions()
+WHERE running
+ORDER BY statement_ms DESC;
 
-CREATE USER app PASSWORD 'SCRAM-SHA-256$4096:...';    -- add ADMIN for an administrator
-CREATE USER reports WITH CERTIFICATE;                 -- logs in with its client certificate alone
-ALTER USER app PASSWORD 'SCRAM-SHA-256$4096:...';     -- or WITH CERTIFICATE, ADMIN, NOADMIN
-DROP USER IF EXISTS intern;
-
-GRANT WRITE ON DATABASE shop TO app;                  -- READ, WRITE or OWNER; or ON ALL DATABASES
-REVOKE ON DATABASE shop FROM app;
-
-KILL 42;                                              -- or KILL SESSION 42; interrupts its statement, rolls back its transaction
-SHUTDOWN WITH TIMEOUT 30;                             -- drains the server; returns the sessions it interrupted
-
-SELECT * FROM zt_databases();                         -- name, sessions
-SELECT * FROM zt_users();                             -- name, admin, login
-SELECT * FROM zt_grants();                            -- user, database, role
-SELECT id, user, statement, statement_ms FROM zt_sessions() WHERE running ORDER BY statement_ms DESC;
+BACKUP DATABASE shop TO 'nightly' AS SINGLE FILE;
 ```
 
-- **Passwords never reach the server.** `PASSWORD` takes a SCRAM-SHA-256 verifier in PostgreSQL's format, which the
-  client computes: `ZoneTreeSqlClientAdmin.CreatePasswordVerifier(password)`, or `.verifier` in ztsql. Anything else
-  is refused. The session list and the slow-statement log mask the `PASSWORD` string.
-- **Parameters work** for `PASSWORD`, `TO`, `KILL` and `WITH TIMEOUT`, so a verifier need not appear in the
-  statement text: `connection.ExecuteAsync("CREATE USER app PASSWORD @verifier", new { verifier })`.
-- **Administrators only.** Anyone else gets an `Auth` error, for the statements and the `zt_` functions alike.
-- **Outside transactions.** Nothing can roll these statements back, so they fail inside an explicit transaction or
-  an atomic batch.
-- **Nothing waits for itself.** A session cannot drop its own database, kill itself, or drop the user it is logged
-  in as. `SHUTDOWN` drains every other session, replies, then ends its own; ztsqld exits after a drain, and can
-  close the connection before the reply arrives.
-- `zt_sessions()` has `id`, `user`, `database`, `application`, `client`, `age_ms`, `transaction_ms`, `statement`,
-  `statement_ms`, `cursors`, `in_transaction`, `read_only` and `running`. Like the other `zt_` functions, its rows
-  filter, sort and join like any table's.
+A backup opens as a database. Use `zt_databases()`, `zt_users()` and `zt_grants()`
+to inspect the server. `KILL SESSION` interrupts a session and rolls back its open
+transaction. `SHUTDOWN` drains the server before it closes the databases.
 
-### With the client API
+### Running ztsqld
 
-```csharp
-await using var admin = await ZoneTreeSqlClient.ConnectAsync("Unix Socket=/var/lib/ztsqld/ztsqld.sock;User=admin;Password=...");
-await admin.Admin.CreateDatabaseAsync("shop");
-await admin.Admin.SetUserAsync("app", password, isAdmin: false,
-    new Dictionary<string, ZoneTreeSqlClientRole> { ["shop"] = ZoneTreeSqlClientRole.Write });
-foreach (var s in await admin.Admin.ListSessionsAsync())
-    Console.WriteLine($"{s.Id} {s.User} {s.Database} {s.Statement}");
-await admin.Admin.KillSessionAsync(42);
-var location = await admin.Admin.BackupDatabaseAsync("shop");
-await admin.Admin.DrainAsync(TimeSpan.FromSeconds(30));
-```
+Use `./ztsqld install --dry-run` to preview the Linux systemd installer.
+`sudo ./ztsqld install` runs the interactive wizard. For unattended installs, the
+daemon accepts an administrator password file. Docker and systemd service and
+socket examples are in the [deployment directory](https://github.com/ZoneTree/ZoneTree.Sql.Server/tree/main/tools/ZoneTree.Sql.Server.Daemon/deploy).
 
-### With ztsql
+The daemon reads `ztsqld.json`, then environment variables, then command-line flags.
+You can set storage and durability defaults for the server and override them for
+individual databases.
 
-Connected to a server, ztsql runs SQL as it does locally and adds administration commands: `.databases`, `.use`,
-`.create-database`, `.drop-database`, `.users`, `.set-user`, `.remove-user`, `.verifier`, `.sessions`, `.kill` and
-`.drain`. It connects with `ztsql zt://user@host/database`,
-`ztsql "zt+unix://user@/path/to/socket?database=name"` or `ztsql --server "<connection string>"`, and reads the
-password from `ZTSQL_PASSWORD` or asks for it.
+[Administration commands](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/server-guide.md#administration) · [Configuration](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/server-guide.md#configuration) · [Storage settings](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/server-guide.md#storage-settings) · [Manage the systemd service](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/server-guide.md#manage-the-systemd-service)
 
-## Running ztsqld
+### Observability
 
-### The data root
+Use `.sessions` in the shell or query `zt_sessions()` to find long-running statements.
+Set `slowStatementMs` to log slow requests. The `ZoneTree.Sql.Server` meter reports
+statement durations, errors, rows sent, connections, sessions and open transactions.
 
-```
-/var/lib/ztsqld/
-  databases/<name>        a database in a directory
-  databases/<name>.ztdb   a database in one file
-  backups/                backups, which open as databases
-  _system/                users and their roles, readable by the daemon's user only
-  temp/                   spill files of single-file databases
-  ztsqld.json             the configuration
-```
+[Metrics and logging](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/server-guide.md#observability)
 
-ztsqld serves every database under `databases/`. Databases created with `CREATE DATABASE` appear there, and a
-database copied there is served at the next start.
+## Correctness and recovery
 
-### Configuration
-
-Settings come from `ztsqld.json`, then `ZTSQLD_*` environment variables, then command-line flags, each overriding
-the one before. `ztsqld run --help` lists the settings. The file accepts comments and trailing commas, and refuses unknown
-keys, so a misspelled setting stops the start.
-
-New files from `init` and `install` include a `$schema` link for editor completion and validation. Add the same
-line to an existing file to use the [JSON Schema](schemas/ztsqld.schema.json). The daemon ignores this
-optional metadata and never downloads the schema.
-
-```json
-{
-  "$schema": "https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql.Server/main/schemas/ztsqld.schema.json",
-  "dataRoot": "/var/lib/ztsqld",
-  "listen": ["0.0.0.0:9663", "unix:/var/lib/ztsqld/ztsqld.sock"],
-  "tls": { "certificate": "/etc/ztsqld/server.crt", "key": "/etc/ztsqld/server.key" },
-  "slowStatementMs": 100,
-  "storage": {
-    "synchronous": "normal",
-    "rowCacheSize": 262144
-  },
-  "databases": {
-    "billing": { "synchronous": "full" }
-  }
-}
-```
-
-| ztsqld.json | Environment | Flag | Default |
-| --- | --- | --- | --- |
-| `dataRoot` | `ZTSQLD_DATA_ROOT` | `--data` | |
-| `listen` | `ZTSQLD_LISTEN` | `--listen` | `127.0.0.1:9663` |
-| `tls.pfx`, `tls.password` | `ZTSQLD_TLS_PFX`, `ZTSQLD_TLS_PASSWORD` | `--tls-pfx`, `--tls-password` | |
-| `tls.certificate`, `tls.key` | `ZTSQLD_TLS_CERTIFICATE`, `ZTSQLD_TLS_KEY` | `--tls-certificate`, `--tls-key` | |
-| `tls.clientCertificates` | `ZTSQLD_TLS_CLIENT_CERTIFICATES` | `--tls-client-certificates` | `none` |
-| `tls.clientCa` | `ZTSQLD_TLS_CLIENT_CA` | `--tls-client-ca` | |
-| `maxConnections` | `ZTSQLD_MAX_CONNECTIONS` | `--max-connections` | `1024` |
-| `maxActiveSessionsPerConnection` | `ZTSQLD_MAX_ACTIVE_SESSIONS_PER_CONNECTION` | `--max-active-sessions-per-connection` | `256` |
-| `maxQueryMemoryLimit` | `ZTSQLD_MAX_QUERY_MEMORY_LIMIT` | `--max-query-memory-limit` | No cap |
-| `maxDegreeOfParallelism` | `ZTSQLD_MAX_DEGREE_OF_PARALLELISM` | `--max-degree-of-parallelism` | No cap |
-| `allowPlaintextNetworkAccess` | `ZTSQLD_ALLOW_PLAINTEXT_NETWORK_ACCESS` | `--allow-plaintext-network-access` | `false` |
-| `unixPeerLogins` | `ZTSQLD_UNIX_PEER_LOGINS` | `--unix-peer-logins` | `false` |
-| `drainTimeoutSeconds` | `ZTSQLD_DRAIN_TIMEOUT` | `--drain-timeout` | `30` |
-| `slowStatementMs` | `ZTSQLD_SLOW_STATEMENT_MS` | `--slow-statement-ms` | Off |
-
-- **Endpoints** are `host:port` (the host an IP address, `localhost` or `*`) or `unix:/path`. A network address
-  other than loopback needs TLS, or `allowPlaintextNetworkAccess`.
-- **Client certificates** are `none`, `verify-ca` or `verify-full`, and need `tls.clientCa`, the PEM file of the
-  authorities that sign them.
-- **Sizes** are bytes, as a number or with a unit: `"64MiB"`.
-
-### Storage settings
-
-`storage` sets ZoneTree.Sql's storage options for every database ztsqld serves, and `databases.<name>` overrides them
-for one database. A setting given by neither keeps ZoneTree.Sql's default. A database takes its settings when it
-opens, so changes apply at the next start. Each `storage` setting also has an environment variable and a flag:
-`rowCacheSize` is `ZTSQLD_STORAGE_ROW_CACHE_SIZE` and `--storage-row-cache-size`.
-
-| Setting | Default | What it controls |
-| --- | --- | --- |
-| `synchronous` | `normal` | How commits wait for the disk. `off`: a crash may lose the latest commits. `normal`: commits survive a process crash. `full`: commits survive a power loss. |
-| `autoSyncIntervalMs` | `0` | Periodic syncs of the write-ahead log, bounding what a power loss can take under `normal`; `0` for none |
-| `checkpointIntervalSeconds` | `3600` | How often the records held in memory move to disk, so a database that writes little neither keeps them in memory nor makes a restart replay a long log; `0` turns it off |
-| `writeConcurrency` | `optimistic` | `optimistic`: writers run in parallel and a conflict is a retryable error. `serialized`: one writer at a time. |
-| `busyTimeoutMs` | `5000` | How long a writer waits for another |
-| `mutableSegmentMaxItemCount` | `1000000` | Records held in the in-memory segment before it moves toward disk |
-| `sparseArrayStepSize` | `64` | Every n-th disk record is kept in memory to narrow searches; smaller is faster and uses more memory |
-| `compressDiskSegments` | `true` | Zstd compression of disk segments; off reads faster and uses more disk |
-| `compressionBlockSize` | `4MiB` | The size of a compressed block, 1 MiB to 64 MiB |
-| `keyCacheSize`, `valueCacheSize` | `1024` | Cache slots per disk segment part |
-| `rowCacheSize` | `65536` | Rows and index entries kept for reads by key; `0` turns it off |
-| `scanCacheBudget` | No limit | Bytes a table scan reads through the block cache; `0` caches nothing for scans |
-| `ingestLargeTransactions` | `true` | Large inserts merge straight into disk segments at commit |
-| `outOfRowThreshold` | `4096` | The longest TEXT or BLOB value, in bytes, kept inside its row |
-| `parallelScanThreshold` | `100000` | Records a scan must span before it runs in parallel |
-| `planBufferLimit` | `16MiB` | The most memory a statement's plan keeps in its batches between executions. A larger plan, such as a join of dozens of tables, is released after it runs and planned again next time. `0` keeps every plan. |
-
-New records collect in memory, logged to the write-ahead log, until 1 million of them (`mutableSegmentMaxItemCount`)
-or a checkpoint moves them to disk. Besides the periodic checkpoint, `PRAGMA wal_checkpoint` starts one at once and
-`PRAGMA wal_checkpoint(FULL)` waits for it; on a server with users, it needs the Owner role.
-
-A database in one file also takes `singleFile` settings for its container, such as
-`"singleFile": { "journalSize": "4MiB" }` (`ZTSQLD_STORAGE_SINGLE_FILE_JOURNAL_SIZE`):
-
-| Setting | Default | What it controls |
-| --- | --- | --- |
-| `maximumExtentSize` | `4MiB` | The largest extent a file gets at once; a multiple of 4096 |
-| `journalSize` | `1MiB` | The journal of a new container; a multiple of 4096 from 64 KiB to 1 GiB |
-| `rangeSyncLimit` | `1MiB` | The most unsynced data of one file a sync writes back on its own |
-| `wholeSyncThreshold` | `256KiB` | Below this much unsynced data elsewhere, a sync covers the whole container; negative for never |
-| `truncateThreshold` | `16MiB` | The free tail at which the file is truncated |
-| `maximumPreallocation` | `256MiB` | The most space allocated ahead of use; a multiple of 4096, `0` for none |
-| `punchThreshold` | `0` | Freed extents at least this large are punched out of the file; `0` for never |
-
-### Manage the systemd service
-
-Run `sudo ./ztsqld install` for the wizard or `./ztsqld install --help` for all options.
-For unattended setup, supply the administrator password in a protected file.
-
-```bash
-sudo ./ztsqld install --non-interactive --admin-password-file /run/secrets/ztsqld_password
-ztsqld status
-ztsqld logs --follow
-sudo ztsqld restart
-```
-
-Back up your data and run `sudo ./ztsqld upgrade` from the new release to upgrade.
-`sudo ztsqld uninstall` removes the service and keeps your data, configuration and service account.
-
-### systemd, Docker and shutdown
-
-Samples of a systemd unit, a socket unit and a Dockerfile are in
-[tools/ZoneTree.Sql.Server.Daemon/deploy](https://github.com/ZoneTree/ZoneTree.Sql.Server/tree/main/tools/ZoneTree.Sql.Server.Daemon/deploy);
-the release archives include the two units. Under systemd, ztsqld reports readiness and accepts socket-activated
-sockets.
-
-`SIGTERM`, `SHUTDOWN` or an administrator's drain stops ztsqld gracefully: it accepts no new connections or
-sessions, lets running statements and transactions finish within the drain timeout, rolls back the rest,
-checkpoints and closes the databases, and exits with 0.
-
-### Tuning a host for latency
-
-For bursts of short calls over plain loopback TCP, the client can read replies on the synchronous calling
-thread and the server can temporarily use a dedicated thread for the connection. At low concurrency the
-two ends briefly poll for data to reduce wake-up latency. This can use more CPU. Polling backs off for
-slower replies and higher concurrency. Idle connections, TLS and Unix sockets use asynchronous reads.
-
-- **Deep CPU idle states** can take up to a millisecond to wake from, and a request that wakes a sleeping core waits
-  for it. On the machine in [perf.md](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf.md), they
-  moved a range query's p99 from about 100 µs to 500 µs. Cap them as you would for any database: a
-  `latency-performance` tuned profile, `cpupower idle-set`, or a PM QoS request through `/dev/cpu_dma_latency`.
-- **Inline socket completions** (`DOTNET_SYSTEM_NET_SOCKETS_INLINE_COMPLETIONS=1`) complete TCP reads and writes on
-  .NET's socket threads instead of the thread pool. A point query over TCP ran about 15% faster, with p99 down from
-  about 40 µs to 17 µs. Those threads are few, and with TLS they also decrypt, so measure under your own load. Unix
-  sockets do not need it.
-
-## Observability
-
-- **Metrics** are published under the meter `ZoneTree.Sql.Server`, beside PureGate.Socket's `PureGate.Socket`:
-  execute durations, statements, errors by code, rows sent, connections, sessions, open transactions and the age of
-  the oldest. Collect them with OpenTelemetry (`AddMeter("ZoneTree.Sql.Server")`) or
-  `dotnet-counters monitor --counters ZoneTree.Sql.Server`. Nothing is measured until a listener subscribes.
-- **The slow-statement log** reports each request that runs longer than a threshold, with its session, user,
-  client address, database, SQL, duration, rows and error (`slowStatementMs` in ztsqld; `SlowStatementThreshold` and
-  `SlowStatementLog` in the library).
-- **Sessions** are listed live, with what each one runs and for how long, by `zt_sessions()`, `.sessions` in ztsql
-  and `ListSessionsAsync`.
-
-## Correctness
-
-- **SQL result parity.** Running SQLite's sqllogictest corpus (5.9 million records) through the server produces
-  byte-identical results to running it directly through ZoneTree.Sql, including with every value stored out of row
-  and every result streamed a row at a time. This measures server-to-engine parity, not SQLite compatibility.
-- **Transaction and crash recovery.** Chaos tests cut connections and kill sessions during money transfers; crash
-  tests kill ztsqld with `SIGKILL` mid-commit. Every acknowledged transfer in these tests is present exactly once
-  after recovery.
-- **Protocol robustness.** The protocol fuzzer has exercised more than 200 million malformed and valid frames,
-  both at the request handler and over sockets.
-
-The tools, their options and their results are in
-[testing.md](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/testing.md).
-
-## Documentation
-
-- [protocol.md](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/protocol.md): the wire protocol, and
-  how it stays compatible across releases.
-- [perf.md](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf.md): benchmarks and measurements.
-- [testing.md](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/testing.md): how correctness is
-  checked.
-- [plan.md](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/plan.md): the design and the decisions
-  behind it.
-- [ZoneTree.Sql](https://github.com/ZoneTree/ZoneTree.Sql): the SQL dialect, types, and the ztsql shell.
+- **SQL results.** The server matched the embedded engine across 5_939_794
+  sqllogictest records, including a run with one row per result batch. Both paths
+  had the same 82 differences from SQLite's expected results.
+- **Transactions.** Tests interrupted connections and killed sessions during
+  7.3 million acknowledged transfers. Twelve more rounds killed the daemon
+  mid-commit. Every acknowledged transfer in these tests survived exactly once.
+- **Protocol.** The fuzzer exercises the request handler and real sockets. A
+  handler run with 52 million frames completed without a failure after the fixes
+  documented in the [testing report](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/testing.md).
 
 ## Building from source
 
+Clone the three repositories side by side to build against local sources.
+Use the .NET 11 SDK with the .NET 10 and 11 runtimes for the test suite.
+
 ```bash
+git clone https://github.com/ZoneTree/ZoneTree.Sql.git
+git clone https://github.com/PureGate/PureGate.Socket.git
 git clone https://github.com/ZoneTree/ZoneTree.Sql.Server.git
 cd ZoneTree.Sql.Server
 dotnet build -c Release
-dotnet test -c Release
+dotnet test -c Release --no-build
 ```
 
-The build uses the ZoneTree.Sql and PureGate.Socket packages, or their sources when the repositories are cloned next
-to this one (`../ZoneTree.Sql`, `../PureGate.Socket`); `-p:UsePackages=true` forces the packages.
+If a sibling checkout is absent, the build uses its NuGet package.
+Pass `-p:UsePackages=true` to use published packages for both dependencies.
 
-For service installation, publish the standalone native executable. On Linux, Native AOT needs `clang`
-and `zlib1g-dev`. From the repository root, run
+To publish a native Linux x64 daemon, install the
+[Native AOT prerequisites](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites)
+and run the following from the server repository. For Arm64, use `linux-arm64`.
 
 ```bash
-cd tools/ZoneTree.Sql.Server.Daemon
-dotnet publish -c Release -r linux-x64
-sudo ./bin/Release/net11.0/linux-x64/publish/ztsqld install
+dotnet publish tools/ZoneTree.Sql.Server.Daemon -c Release -r linux-x64 -o publish
+./publish/ztsqld --help
 ```
 
-For Arm64, replace `linux-x64` with `linux-arm64`. Both `publish/` and `native/` contain the standalone executable.
+Run `python3 scripts/readme_charts.py` to regenerate the overview, query speedups
+and CPU charts from the reference CSVs. The script uses the sibling ZoneTree.Sql checkout.
+
+## Documentation and community
+
+[Server documentation](https://zonetree.dev/docs/server/) · [SQL documentation](https://zonetree.dev/docs/sql/) · [Server guide](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/server-guide.md) · [Issues](https://github.com/ZoneTree/ZoneTree.Sql.Server/issues) · [Discord](https://discord.gg/d9aDtzVNNv)
 
 ## License
 

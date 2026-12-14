@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="428" viewBox="0 0 1060 428" role="img" aria-labelledby="title desc" font-family="Inter, Arial, sans-serif">
+  <title id="title">SQL over loopback TCP</title>
+  <desc id="desc">Counts show how often ZoneTree.Sql.Server led. Each panel also compares one example across the three engines.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2="1">
+      <stop offset="0" stop-color="#132741" />
+      <stop offset="1" stop-color="#091523" />
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="1060.00" height="428" rx="20" fill="url(#bg)" />
+  <text x="36" y="50" fill="#f4f8ff" font-size="30" font-weight="700" text-anchor="start">SQL over loopback TCP</text>
+  <text x="36" y="81" fill="#adc1d9" font-size="17" font-weight="400" text-anchor="start">Sakila, Northwind and Employees   ·   One 20-core host   ·   Each panel has its own scale</text>
+  <line x1="36" x2="1024" y1="105" y2="105" stroke="#2a4059" />
+  <rect x="521" y="38" width="12.00" height="12" rx="3" fill="#53e5c1" />
+  <text x="541" y="50" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="start">ZoneTree.Sql.Server</text>
+  <rect x="757" y="38" width="12.00" height="12" rx="3" fill="#85b8ff" />
+  <text x="777" y="50" fill="#85b8ff" font-size="18" font-weight="600" text-anchor="start">PostgreSQL</text>
+  <rect x="929" y="38" width="12.00" height="12" rx="3" fill="#ffba76" />
+  <text x="949" y="50" fill="#ffba76" font-size="18" font-weight="600" text-anchor="start">MySQL</text>
+  <text x="36" y="160" fill="#53e5c1" font-size="34" font-weight="700" text-anchor="start">52 / 52</text>
+  <text x="36" y="187" fill="#f4f8ff" font-size="18" font-weight="600" text-anchor="start">lowest median latency</text>
+  <text x="36" y="232" fill="#f4f8ff" font-size="21" font-weight="700" text-anchor="start">Four-table order lookup</text>
+  <text x="36" y="256" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="start">Prepared   ·   Lower is better</text>
+  <text x="36" y="294" fill="#f4f8ff" font-size="16" font-weight="400" text-anchor="start">ZoneTree</text>
+  <text x="336" y="294" fill="#53e5c1" font-size="17" font-weight="700" text-anchor="end">30.78 µs</text>
+  <rect x="36" y="303" width="300.00" height="8" rx="4" fill="#2a4059" />
+  <rect x="36" y="303" width="139.12" height="8" rx="4" fill="#53e5c1" />
+  <text x="36" y="339" fill="#f4f8ff" font-size="16" font-weight="400" text-anchor="start">PostgreSQL</text>
+  <text x="336" y="339" fill="#85b8ff" font-size="17" font-weight="700" text-anchor="end">66.37 µs</text>
+  <rect x="36" y="348" width="300.00" height="8" rx="4" fill="#2a4059" />
+  <rect x="36" y="348" width="300.00" height="8" rx="4" fill="#85b8ff" />
+  <text x="36" y="384" fill="#f4f8ff" font-size="16" font-weight="400" text-anchor="start">MySQL</text>
+  <text x="336" y="384" fill="#ffba76" font-size="17" font-weight="700" text-anchor="end">61.06 µs</text>
+  <rect x="36" y="393" width="300.00" height="8" rx="4" fill="#2a4059" />
+  <rect x="36" y="393" width="276.00" height="8" rx="4" fill="#ffba76" />
+  <line x1="358" x2="358" y1="126" y2="402" stroke="#2a4059" />
+  <text x="380" y="160" fill="#53e5c1" font-size="34" font-weight="700" text-anchor="start">18 / 18</text>
+  <text x="380" y="187" fill="#f4f8ff" font-size="18" font-weight="600" text-anchor="start">highest throughput</text>
+  <text x="380" y="232" fill="#f4f8ff" font-size="21" font-weight="700" text-anchor="start">Employee lookup</text>
+  <text x="380" y="256" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="start">20 readers   ·   Higher is better</text>
+  <text x="380" y="294" fill="#f4f8ff" font-size="16" font-weight="400" text-anchor="start">ZoneTree</text>
+  <text x="680" y="294" fill="#53e5c1" font-size="17" font-weight="700" text-anchor="end">848_502 queries/s</text>
+  <rect x="380" y="303" width="300.00" height="8" rx="4" fill="#2a4059" />
+  <rect x="380" y="303" width="300.00" height="8" rx="4" fill="#53e5c1" />
+  <text x="380" y="339" fill="#f4f8ff" font-size="16" font-weight="400" text-anchor="start">PostgreSQL</text>
+  <text x="680" y="339" fill="#85b8ff" font-size="17" font-weight="700" text-anchor="end">577_311 queries/s</text>
+  <rect x="380" y="348" width="300.00" height="8" rx="4" fill="#2a4059" />
+  <rect x="380" y="348" width="204.12" height="8" rx="4" fill="#85b8ff" />
+  <text x="380" y="384" fill="#f4f8ff" font-size="16" font-weight="400" text-anchor="start">MySQL</text>
+  <text x="680" y="384" fill="#ffba76" font-size="17" font-weight="700" text-anchor="end">543_106 queries/s</text>
+  <rect x="380" y="393" width="300.00" height="8" rx="4" fill="#2a4059" />
+  <rect x="380" y="393" width="192.02" height="8" rx="4" fill="#ffba76" />
+  <line x1="702" x2="702" y1="126" y2="402" stroke="#2a4059" />
+  <text x="724" y="160" fill="#53e5c1" font-size="34" font-weight="700" text-anchor="start">3 / 3</text>
+  <text x="724" y="187" fill="#f4f8ff" font-size="18" font-weight="600" text-anchor="start">fastest SQL dump load</text>
+  <text x="724" y="232" fill="#f4f8ff" font-size="21" font-weight="700" text-anchor="start">Employees import</text>
+  <text x="724" y="256" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="start">One INSERT per row   ·   Lower is better</text>
+  <text x="724" y="294" fill="#f4f8ff" font-size="16" font-weight="400" text-anchor="start">ZoneTree</text>
+  <text x="1024" y="294" fill="#53e5c1" font-size="17" font-weight="700" text-anchor="end">3.20 s</text>
+  <rect x="724" y="303" width="300.00" height="8" rx="4" fill="#2a4059" />
+  <rect x="724" y="303" width="17.49" height="8" rx="4" fill="#53e5c1" />
+  <text x="724" y="339" fill="#f4f8ff" font-size="16" font-weight="400" text-anchor="start">PostgreSQL</text>
+  <text x="1024" y="339" fill="#85b8ff" font-size="17" font-weight="700" text-anchor="end">50.68 s</text>
+  <rect x="724" y="348" width="300.00" height="8" rx="4" fill="#2a4059" />
+  <rect x="724" y="348" width="276.91" height="8" rx="4" fill="#85b8ff" />
+  <text x="724" y="384" fill="#f4f8ff" font-size="16" font-weight="400" text-anchor="start">MySQL</text>
+  <text x="1024" y="384" fill="#ffba76" font-size="17" font-weight="700" text-anchor="end">54.91 s</text>
+  <rect x="724" y="393" width="300.00" height="8" rx="4" fill="#2a4059" />
+  <rect x="724" y="393" width="300.00" height="8" rx="4" fill="#ffba76" />
+</svg>

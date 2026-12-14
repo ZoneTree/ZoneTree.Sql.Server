@@ -9,7 +9,7 @@ The client ran 26 queries as both prepared statements and ad hoc SQL. All three
 engines returned matching results for all 191 inputs in both modes. ZoneTree.Sql.Server
 also had the lowest 95th percentile latency in **49 of 52 cases**.
 
-[SQL imports](perf-imports.md) · [Full results](#full-results) · [Run the benchmarks](#run-the-benchmarks)
+[SQL imports](perf-imports.md) · [Full results](#full-results) · [CPU and memory](#cpu-and-memory-under-sustained-load) · [Run the benchmarks](#run-the-benchmarks)
 
 ## From a lookup to a report
 
@@ -153,6 +153,94 @@ measurements from the same host, datasets and client workload. Each engine's
 numbers come from one pass. Scheduling and background activity can change close
 results, especially at the 95th percentile on short runs.
 
+## CPU and memory under sustained load
+
+**The default loopback transport used less CPU time per completed query in all 12
+workloads.** The median reduction across workloads was **48.7%** for the server and
+client combined. Most of the savings came from letting the calling thread read the
+reply and a dedicated server thread handle consecutive requests.
+
+This separate experiment compared three configurations of ZoneTree.Sql.Server on
+the same 20-core host. The client always made synchronous ADO.NET calls. The
+configurations changed how the two ends of the connection waited for data.
+
+| Transport | How it waits |
+| --- | --- |
+| Async reader | A background reader receives frames and signals the waiting caller. |
+| Synchronous | During bursts of calls, the caller reads its own replies. Both ends can sleep in the kernel while waiting for data. |
+| Adaptive (default) | The same synchronous path can briefly poll for data before sleeping. This applies to plain loopback TCP. |
+
+![Combined CPU time per query for three ZoneTree.Sql.Server transports at 1, 4, 8 and 20 readers. Both synchronous configurations used less CPU per query than the async reader in every workload.](images/server-cpu.svg)
+
+The table shows the median percentage change from the async reader. Each of the
+12 query and reader-count combinations has equal weight. For CPU and latency,
+a negative value means less time.
+
+| Transport | Queries/s | Median latency | p95 latency | Server CPU/query | Client CPU/query | Combined CPU/query |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Synchronous | +129.5% | −31.6% | −69.9% | −50.2% | −50.9% | −48.7% |
+| Adaptive | +130.7% | −48.3% | −69.5% | −49.5% | −50.1% | −48.7% |
+
+### When polling helps
+
+With **1 or 4 readers**, adding adaptive polling to synchronous reads increased
+throughput by 10.1% and reduced median latency by 23.3%, at a cost of 3.5% more CPU
+per query. Those are medians across six comparisons. The largest CPU trade-off was
+the four-table Northwind lookup with four readers. Polling improved throughput by
+5.0% while increasing CPU per query by 17.3%.
+
+Each end can poll for up to 40 µs per wait. It stops after two consecutive misses
+in a burst or when more than five connections in that process are handling bursts
+on this host. At **8 or 20 readers**, the two processes together made fewer than
+0.04 polling attempts per 100 queries in every case.
+
+### Resource use at 20 readers
+
+Readers submitted another query as soon as the previous one finished. The default
+transport used **17.6 to 19.0 cores** across both processes, up from 12.4 to 12.5
+with the async reader. It completed **2.87× to 4.21× as many queries per second**.
+
+| Query | Async CPU µs/query | Adaptive CPU µs/query | Async PSS MiB | Adaptive PSS MiB |
+| --- | ---: | ---: | ---: | ---: |
+| E1 · Employee by ID | 45.33 | 16.05 | 157.4 | 208.0 |
+| S3 · 50 film IDs | 52.68 | 21.34 | 103.8 | 119.9 |
+| N4 · Order details | 81.89 | 43.54 | 213.2 | 236.1 |
+
+Managed bytes allocated per query differed by less than 0.11% between adaptive
+and async across all 12 workloads. The table shows the combined proportional
+set size (PSS) at the end of each run. PSS divides shared resident pages among
+the processes using them. These snapshots depend on when the garbage collector
+last ran and exclude file cache outside the processes.
+
+With connections left open after load, the default transport averaged **0.23 ms
+of server CPU and 0.50 ms of client CPU per idle second** across the 12 cases.
+
+<details>
+<summary>How we measured the three transports</summary>
+
+We used a single instrumented pair of .NET 11 Release Native AOT binaries with
+server GC and default query parallelism. We changed the transport mode at startup.
+Each case used fresh processes and a compacted database. We rotated the mode order
+and ran each combination once. Small differences can change between runs.
+
+The three queries used the same prepared statements and inputs as the reader
+tests above, with 1, 4, 8 and 20 readers. After a 300 ms warm-up, all readers ran
+to a common two-second deadline. We then measured one idle second with connections
+open. These fixed-duration runs are separate from the 5_000 queries per reader
+in the cross-engine comparison.
+
+We divided Linux process CPU time by completed queries, took managed allocation
+counters at both ends of the timed interval, and recorded PSS and peak resident
+memory per process. Latency histogram bins were 0.05 µs wide.
+
+The [transport CSV](../benchmarks/reference/servers/transport.csv) contains all
+36 measurements. The `async`, `blocking` and `adaptive` labels correspond to the
+three configurations above. The standard runner below measures the default
+transport. The switches and counters used to isolate the alternatives were
+specific to this experiment.
+
+</details>
+
 ## Run the benchmarks
 
 From the repository root with the [import prerequisites](perf-imports.md#run-the-benchmarks)
@@ -177,10 +265,11 @@ For one database, append `--sample northwind`. To focus on one provider, append
 `.tmp/server-bench/focused`. A single-engine run checks prepared against ad hoc results.
 Cross-engine validation needs all three providers.
 
-Rebuild the published SVGs from the checked-in CSVs without running the servers.
+Rebuild the comparison, README and CPU charts from the checked-in CSVs without running the servers.
 
 ```bash
 python3 scripts/server_charts.py benchmarks/reference/servers docs/images
+python3 scripts/readme_charts.py
 ```
 
 ## What the client measures

@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="470" viewBox="0 0 1060 470" role="img" aria-labelledby="title desc" font-family="Inter, Arial, sans-serif">
+  <title id="title">CPU per query</title>
+  <desc id="desc">Three ZoneTree.Sql.Server transport configurations under continuous load. All clients use synchronous ADO.NET calls.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2="1">
+      <stop offset="0" stop-color="#132741" />
+      <stop offset="1" stop-color="#091523" />
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="1060.00" height="470" rx="20" fill="url(#bg)" />
+  <text x="36" y="50" fill="#f4f8ff" font-size="30" font-weight="700" text-anchor="start">CPU per query</text>
+  <text x="36" y="81" fill="#adc1d9" font-size="17" font-weight="400" text-anchor="start">Client + server CPU time in µs   ·   Lower is better   ·   Independent vertical scales</text>
+  <line x1="36" x2="1024" y1="105" y2="105" stroke="#2a4059" />
+  <rect x="515" y="38" width="12.00" height="12" rx="3" fill="#85b8ff" />
+  <text x="535" y="50" fill="#85b8ff" font-size="18" font-weight="600" text-anchor="start">Async reader</text>
+  <rect x="697" y="38" width="12.00" height="12" rx="3" fill="#ffba76" />
+  <text x="717" y="50" fill="#ffba76" font-size="18" font-weight="600" text-anchor="start">Synchronous</text>
+  <rect x="881" y="38" width="12.00" height="12" rx="3" fill="#53e5c1" />
+  <text x="901" y="50" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="start">Adaptive</text>
+  <text x="36" y="151" fill="#f4f8ff" font-size="20" font-weight="600" text-anchor="start">E1   Employee by ID</text>
+  <line x1="76" x2="336" y1="377" y2="377" stroke="#2a4059" />
+  <text x="66" y="382" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="end">0</text>
+  <line x1="76" x2="336" y1="330" y2="330" stroke="#2a4059" />
+  <text x="66" y="335" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="end">30</text>
+  <line x1="76" x2="336" y1="283" y2="283" stroke="#2a4059" />
+  <text x="66" y="288" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="end">60</text>
+  <line x1="76" x2="336" y1="236" y2="236" stroke="#2a4059" />
+  <text x="66" y="241" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="end">90</text>
+  <line x1="76" x2="336" y1="189" y2="189" stroke="#2a4059" />
+  <text x="66" y="194" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="end">120</text>
+  <rect x="85" y="201.075" width="14.00" height="175.92454871794874" rx="2" fill="#85b8ff" />
+  <rect x="101" y="309.295" width="14.00" height="67.70537558472294" rx="2" fill="#ffba76" />
+  <rect x="117" y="308.698" width="14.00" height="68.30197625160615" rx="2" fill="#53e5c1" />
+  <text x="108" y="403" fill="#f4f8ff" font-size="16" font-weight="400" text-anchor="middle">1</text>
+  <rect x="150" y="288.238" width="14.00" height="88.76201982426217" rx="2" fill="#85b8ff" />
+  <rect x="166" y="329.801" width="14.00" height="47.19886892738441" rx="2" fill="#ffba76" />
+  <rect x="182" y="329.49" width="14.00" height="47.51034905820197" rx="2" fill="#53e5c1" />
+  <text x="173" y="403" fill="#f4f8ff" font-size="16" font-weight="400" text-anchor="middle">4</text>
+  <rect x="215" y="300.078" width="14.00" height="76.92178666326551" rx="2" fill="#85b8ff" />
+  <rect x="231" y="339.015" width="14.00" height="37.984965390112926" rx="2" fill="#ffba76" />
+  <rect x="247" y="338.967" width="14.00" height="38.03341482251359" rx="2" fill="#53e5c1" />
+  <text x="238" y="403" fill="#f4f8ff" font-size="16" font-weight="400" text-anchor="middle">8</text>
+  <rect x="280" y="305.99" width="14.00" height="71.00999645998499" rx="2" fill="#85b8ff" />
+  <rect x="296" y="352.121" width="14.00" height="24.878539335229597" rx="2" fill="#ffba76" />
+  <rect x="312" y="351.849" width="14.00" height="25.151066292109757" rx="2" fill="#53e5c1" />
+  <text x="303" y="403" fill="#f4f8ff" font-size="16" font-weight="400" text-anchor="middle">20</text>
+  <text x="206" y="436" fill="#adc1d9" font-size="16" font-weight="400" text-anchor="middle">Readers</text>
+  <text x="380" y="151" fill="#f4f8ff" font-size="20" font-weight="600" text-anchor="start">S3   50 film IDs</text>
+  <line x1="420" x2="680" y1="377" y2="377" stroke="#2a4059" />
+  <text x="410" y="382" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="end">0</text>
+  <line x1="420" x2="680" y1="330" y2="330" stroke="#2a4059" />
+  <text x="410" y="335" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="end">37.5</text>
+  <line x1="420" x2="680" y1="283" y2="283" stroke="#2a4059" />
+  <text x="410" y="288" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="end">75</text>
+  <line x1="420" x2="680" y1="236" y2="236" stroke="#2a4059" />
+  <text x="410" y="241" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="end">112.5</text>
+  <line x1="420" x2="680" y1="189" y2="189" stroke="#2a4059" />
+  <text x="410" y="194" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="end">150</text>
+  <rect x="429" y="213.653" width="14.00" height="163.3471805448517" rx="2" fill="#85b8ff" />
+  <rect x="445" y="304.223" width="14.00" height="72.77717768364305" rx="2" fill="#ffba76" />
+  <rect x="461" y="306.775" width="14.00" height="70.22542283033822" rx="2" fill="#53e5c1" />
+  <text x="452" y="403" fill="#f4f8ff" font-size="16" font-weight="400" text-anchor="middle">1</text>
+  <rect x="494" y="296.164" width="14.00" height="80.83637935799119" rx="2" fill="#85b8ff" />
+  <rect x="510" y="326.962" width="14.00" height="50.03784926330511" rx="2" fill="#ffba76" />
+  <rect x="526" y="323.92" width="14.00" height="53.079697783482416" rx="2" fill="#53e5c1" />
+  <text x="517" y="403" fill="#f4f8ff" font-size="16" font-weight="400" text-anchor="middle">4</text>
+  <rect x="559" y="292.44" width="14.00" height="84.56005925143916" rx="2" fill="#85b8ff" />
+  <rect x="575" y="336.218" width="14.00" height="40.78160421749444" rx="2" fill="#ffba76" />
+  <rect x="591" y="337.1" width="14.00" height="39.900311313746776" rx="2" fill="#53e5c1" />
+  <text x="582" y="403" fill="#f4f8ff" font-size="16" font-weight="400" text-anchor="middle">8</text>
+  <rect x="624" y="310.974" width="14.00" height="66.02584171299438" rx="2" fill="#85b8ff" />
+  <rect x="640" y="350.233" width="14.00" height="26.76737818419091" rx="2" fill="#ffba76" />
+  <rect x="656" y="350.254" width="14.00" height="26.746194852664736" rx="2" fill="#53e5c1" />
+  <text x="647" y="403" fill="#f4f8ff" font-size="16" font-weight="400" text-anchor="middle">20</text>
+  <text x="550" y="436" fill="#adc1d9" font-size="16" font-weight="400" text-anchor="middle">Readers</text>
+  <text x="724" y="151" fill="#f4f8ff" font-size="20" font-weight="600" text-anchor="start">N4   Order details</text>
+  <line x1="764" x2="1024" y1="377" y2="377" stroke="#2a4059" />
+  <text x="754" y="382" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="end">0</text>
+  <line x1="764" x2="1024" y1="330" y2="330" stroke="#2a4059" />
+  <text x="754" y="335" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="end">50</text>
+  <line x1="764" x2="1024" y1="283" y2="283" stroke="#2a4059" />
+  <text x="754" y="288" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="end">100</text>
+  <line x1="764" x2="1024" y1="236" y2="236" stroke="#2a4059" />
+  <text x="754" y="241" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="end">150</text>
+  <line x1="764" x2="1024" y1="189" y2="189" stroke="#2a4059" />
+  <text x="754" y="194" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="end">200</text>
+  <rect x="773" y="211.418" width="14.00" height="165.58226624861933" rx="2" fill="#85b8ff" />
+  <rect x="789" y="286.08" width="14.00" height="90.9196084266128" rx="2" fill="#ffba76" />
+  <rect x="805" y="278.224" width="14.00" height="98.77602978116317" rx="2" fill="#53e5c1" />
+  <text x="796" y="403" fill="#f4f8ff" font-size="16" font-weight="400" text-anchor="middle">1</text>
+  <rect x="838" y="276.752" width="14.00" height="100.24822603729507" rx="2" fill="#85b8ff" />
+  <rect x="854" y="316" width="14.00" height="60.99992564459074" rx="2" fill="#ffba76" />
+  <rect x="870" y="305.423" width="14.00" height="71.57675847523457" rx="2" fill="#53e5c1" />
+  <text x="861" y="403" fill="#f4f8ff" font-size="16" font-weight="400" text-anchor="middle">4</text>
+  <rect x="903" y="295.423" width="14.00" height="81.57737482010234" rx="2" fill="#85b8ff" />
+  <rect x="919" y="318.031" width="14.00" height="58.9691420212159" rx="2" fill="#ffba76" />
+  <rect x="935" y="320.014" width="14.00" height="56.98628507157211" rx="2" fill="#53e5c1" />
+  <text x="926" y="403" fill="#f4f8ff" font-size="16" font-weight="400" text-anchor="middle">8</text>
+  <rect x="968" y="300.023" width="14.00" height="76.97678003158165" rx="2" fill="#85b8ff" />
+  <rect x="984" y="335.284" width="14.00" height="41.715696181504256" rx="2" fill="#ffba76" />
+  <rect x="1000" y="336.076" width="14.00" height="40.92370098367005" rx="2" fill="#53e5c1" />
+  <text x="991" y="403" fill="#f4f8ff" font-size="16" font-weight="400" text-anchor="middle">20</text>
+  <text x="894" y="436" fill="#adc1d9" font-size="16" font-weight="400" text-anchor="middle">Readers</text>
+</svg>
