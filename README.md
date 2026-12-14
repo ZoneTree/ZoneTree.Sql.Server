@@ -72,7 +72,7 @@ later, as on Ubuntu 24.04 or Debian 13), with sample systemd units and a checksu
 to the release number without the leading `v`. Use `linux-arm64` for Arm64.
 
 ```bash
-export ZTSQLD_VERSION=1.0.3
+export ZTSQLD_VERSION=1.0.4
 ZTSQLD_PLATFORM=linux-x64
 release="https://github.com/ZoneTree/ZoneTree.Sql.Server/releases/download/v${ZTSQLD_VERSION}"
 archive="ztsqld-${ZTSQLD_VERSION}-${ZTSQLD_PLATFORM}.tar.gz"
