@@ -55,12 +55,12 @@ public sealed class ZoneTreeSqlClientDataReader : DbDataReader
   }
 
   /// <summary>Sends the statements and moves to the first result set; a failure closes the reader.</summary>
-  internal async Task StartAsync(CancellationToken cancellationToken)
+  internal async Task StartAsync(CancellationToken cancellationToken, bool synchronous = false)
   {
     var token = connection.Begin(cancellationToken, out var registration);
     try
     {
-      await execution.StartAsync(token).ConfigureAwait(false);
+      await execution.StartAsync(token, synchronous).ConfigureAwait(false);
       await AdvanceAsync(token).ConfigureAwait(false);
     }
     catch (Exception e)

@@ -117,10 +117,11 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
   }
 
   /// <summary>Sends the statements and reads the response, positioned before its first result.</summary>
-  public ValueTask StartAsync(CancellationToken cancellationToken) => SendAsync(0, 0, cancellationToken);
+  public ValueTask StartAsync(CancellationToken cancellationToken, bool synchronous = false) =>
+      SendAsync(0, 0, cancellationToken, synchronous);
 
   [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
-  async ValueTask SendAsync(int startItem, int startStatement, CancellationToken cancellationToken)
+  async ValueTask SendAsync(int startItem, int startStatement, CancellationToken cancellationToken, bool synchronous = false)
   {
     var request = session.BeginRequest();
     try
@@ -145,7 +146,7 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
       if (request.Length > WireProtocol.MaxPayloadBytes)
         throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.TooBig,
             $"string or blob too big: the statements and their parameters take {request.Length} bytes, and a request may take {WireProtocol.MaxPayloadBytes}");
-      var result = await ZoneTreeSqlClient.RequestAsync(session.Peer, WireProtocol.Service, WireProtocol.Execute, request, cancellationToken)
+      var result = await ZoneTreeSqlClient.RequestAsync(session.Peer, WireProtocol.Service, WireProtocol.Execute, request, cancellationToken, synchronous)
           .ConfigureAwait(false);
       session.ResetPending = false;
       Load(result.Payload);

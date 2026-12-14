@@ -284,7 +284,8 @@ public sealed class ZoneTreeSqlClientCommand : DbCommand
   /// still open closes first.
   /// </summary>
   public new ZoneTreeSqlClientDataReader ExecuteReader(CommandBehavior behavior) =>
-      (ZoneTreeSqlClientDataReader)RunReaderAsync(behavior, CancellationToken.None).GetAwaiter().GetResult();
+      (ZoneTreeSqlClientDataReader)RunReaderAsync(behavior, CancellationToken.None,
+          synchronous: !Thread.CurrentThread.IsThreadPoolThread).GetAwaiter().GetResult();
 
   /// <inheritdoc/>
   protected override DbDataReader ExecuteDbDataReader(CommandBehavior behavior) => ExecuteReader(behavior);
@@ -296,7 +297,7 @@ public sealed class ZoneTreeSqlClientCommand : DbCommand
   protected override Task<DbDataReader> ExecuteDbDataReaderAsync(CommandBehavior behavior, CancellationToken cancellationToken) =>
       cancellationToken.IsCancellationRequested ? Task.FromCanceled<DbDataReader>(cancellationToken) : RunReaderAsync(behavior, cancellationToken);
 
-  async Task<DbDataReader> RunReaderAsync(CommandBehavior behavior, CancellationToken cancellationToken)
+  async Task<DbDataReader> RunReaderAsync(CommandBehavior behavior, CancellationToken cancellationToken, bool synchronous = false)
   {
     if (ActiveReader != null)
       await ActiveReader.CloseAsync().ConfigureAwait(false);
@@ -306,7 +307,7 @@ public sealed class ZoneTreeSqlClientCommand : DbCommand
       await execution.CloseAsync().ConfigureAwait(false);
     execution.Set(s, s.Timeout);
     var reader = new ZoneTreeSqlClientDataReader(connection, this, null, execution, behavior);
-    await reader.StartAsync(cancellationToken).ConfigureAwait(false);
+    await reader.StartAsync(cancellationToken, synchronous).ConfigureAwait(false);
     ActiveReader = reader;
     return reader;
   }

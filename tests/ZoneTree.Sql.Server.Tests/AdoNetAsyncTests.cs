@@ -239,6 +239,44 @@ public sealed class ReadOnlyAndCancelTests : AdoNetTestBase
   }
 
   [Test]
+  public async Task CancellingABlockingReaderLeavesBothSessionsUsable()
+  {
+    using var first = Open();
+    using var other = Open();
+    using var command = first.CreateCommand();
+    command.CommandText = Endless;
+    command.CommandTimeout = 10;
+    var reading = Task.Factory.StartNew(() =>
+    {
+      using var reader = command.ExecuteReader();
+    }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+    // Both connections share a socket. Check that the other session can run during the long read.
+    var watch = Stopwatch.StartNew();
+    try
+    {
+      while (other.ExecuteScalar<long>("SELECT count(*) FROM zt_sessions() WHERE running AND statement = @sql",
+                 new { sql = Endless }) == 0)
+      {
+        Assert.That(watch.Elapsed, Is.LessThan(TimeSpan.FromSeconds(5)));
+        await Task.Delay(10);
+      }
+    }
+    finally
+    {
+      command.Cancel();
+    }
+
+    var error = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await reading.WaitAsync(TimeSpan.FromSeconds(5)));
+    Assert.That(error.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Interrupt));
+    command.CommandText = "SELECT 7";
+    using var next = command.ExecuteReader();
+    Assert.That(next.Read(), Is.True);
+    Assert.That(next.GetInt64(0), Is.EqualTo(7));
+    Assert.That(other.ExecuteScalar<long>("SELECT 9"), Is.EqualTo(9));
+  }
+
+  [Test]
   public void CancelInterruptsTheRunningCommand()
   {
     using var c = Open();

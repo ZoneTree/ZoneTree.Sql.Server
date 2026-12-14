@@ -224,12 +224,15 @@ public sealed class ZoneTreeSqlClient : IAsyncDisposable
   /// for the response), so values may reference it. Failures of the connection become ZoneTreeSqlExceptions.
   /// </summary>
   [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-  internal static async ValueTask<SocketRequestResult> RequestAsync(SocketPeer peer, string service, string operation, WireBuffer request, CancellationToken cancellationToken)
+  internal static async ValueTask<SocketRequestResult> RequestAsync(SocketPeer peer, string service, string operation,
+      WireBuffer request, CancellationToken cancellationToken, bool synchronous = false)
   {
     SocketRequestResult result;
     try
     {
-      result = await peer.RequestAsync(service, operation, request, cancellationToken).ConfigureAwait(false);
+      result = synchronous
+          ? peer.Request(service, operation, request, cancellationToken)
+          : await peer.RequestAsync(service, operation, request, cancellationToken).ConfigureAwait(false);
     }
     catch (Exception e) when (e is not OperationCanceledException and not ZoneTreeSqlException)
     {
