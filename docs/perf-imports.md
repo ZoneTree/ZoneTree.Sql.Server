@@ -98,7 +98,7 @@ installed services and their data alone. Run as a regular user.
 <summary>Host, server settings and installation details</summary>
 
 The reference host has a 20-core Intel Core Ultra 7 265KF, 62 GiB RAM and NVMe storage.
-We ran the same builds and host for [queries](perf-query.md).
+The [query benchmarks](perf-query.md) used the same host and server settings.
 
 | Server | Commit settings |
 | --- | --- |
