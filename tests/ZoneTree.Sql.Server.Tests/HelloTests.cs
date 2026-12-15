@@ -52,6 +52,18 @@ public sealed class HelloTests
   }
 
   [Test]
+  public async Task AConnectionAcceptedBeforeDrainCannotCompleteHelloDuringShutdown()
+  {
+    // The transport accepted the connection, but the client has yet to send its SQL hello.
+    await connection.Core.DrainAsync(TimeSpan.Zero);
+    var reader = new WireReader(await Hello(r => r.WriteVarint(WireProtocol.Version)));
+    Assert.That(reader.ReadByte(), Is.EqualTo((byte)WireStatus.Error));
+    var error = WireError.Read(ref reader);
+    Assert.That(error.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Connection));
+    Assert.That(error.Message, Does.Contain("shutting down"));
+  }
+
+  [Test]
   public async Task AClientOfThisVersionSpeaksItWithTheFeaturesBothKnow()
   {
     var answer = Answer(await Hello(r =>

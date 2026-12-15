@@ -126,6 +126,10 @@ sealed class ServerConnection(ServerCore core, SocketPeer peer)
 
   SocketResponse Hello(ReadOnlySpan<byte> payload)
   {
+    // A socket accepted as the listener closes can still reach the SQL handshake.
+    if (Core.IsDraining)
+      return Failure(ShuttingDown());
+
     // The client's newest version, then fields a client may leave out, then any a later client adds, which are
     // skipped: hello only ever grows at its end.
     var reader = new WireReader(payload);
