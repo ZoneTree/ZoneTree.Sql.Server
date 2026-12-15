@@ -27,12 +27,12 @@ for other languages.
 
 [Run ztsqld](#run-ztsqld) · [.NET quick start](#quick-start) · [Performance](#performance) · [Server docs](https://zonetree.dev/docs/server/) · [SQL docs](https://zonetree.dev/docs/sql/) · [Administration](#administration)
 
-[![On one 20-core machine, ZoneTree.Sql.Server led PostgreSQL and MySQL in all 52 median query latency comparisons, 18 reader throughput tests and three SQL dump imports.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql.Server/main/docs/images/readme-overview.svg)](#performance)
+[![On one 20-core machine, ZoneTree.Sql.Server led PostgreSQL and MySQL in 52 of 52 median query latency comparisons, 18 of 18 reader throughput tests and 3 of 3 SQL dump imports.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql.Server/main/docs/images/readme-overview.svg)](#performance)
 
 Across Sakila, Northwind and Employees, ZoneTree.Sql.Server beat PostgreSQL and
-MySQL on median latency for **all 26 queries**, both prepared and ad hoc. It led
-at every tested reader count, reaching **894_796 employee lookups per second**.
-It also loaded **3_919_015 Employees rows in 3.20 seconds**. These tests ran over
+MySQL on median latency for **52 of 52 query cases**, both prepared and ad hoc. With
+20 readers, it completed **1_195_724 employee lookups per second**.
+It also loaded **3_919_015 Employees rows in 3.23 seconds**. These tests ran over
 loopback TCP. The [import comparison](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf-imports.md)
 used SQL dumps with one `INSERT` per row.
 
@@ -225,24 +225,24 @@ Native AOT client with each engine's ADO.NET provider.
 
 The client read every column of every row. Results matched across **191 inputs** in
 both prepared and ad hoc mode. ZoneTree.Sql.Server led on **52 of 52 medians** and
-**49 of 52 p95 latencies**. The chart covers the 24 core prepared queries. The full
+**52 of 52 p95 latencies**. The chart covers the 24 core prepared queries. The full
 report includes two more queries that fetch every column of a film.
 
-[![Prepared query speedups against the faster of PostgreSQL and MySQL for each query, from 1.06× for a film title lookup to 8.70× for peak salary per employee.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql.Server/main/docs/images/readme-queries.svg)](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf-query.md#full-results)
+[![Prepared query speedups against the faster of PostgreSQL and MySQL for each query.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql.Server/main/docs/images/readme-queries.svg)](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf-query.md#full-results)
 
 Returning the highest salary for each of **300_024 employees** took ZoneTree.Sql.Server
-**23.30 ms**, PostgreSQL 202.67 ms and MySQL 204.62 ms. A prepared film title lookup
-took 10.57 µs, 11.21 µs and 20.11 µs, respectively. Small differences can vary between runs.
+**20.49 ms**, PostgreSQL 203.86 ms and MySQL 202.22 ms. A prepared film title lookup
+took 5.68 µs, 16.20 µs and 20.68 µs, respectively. Small differences can vary between runs.
 
 [All median and p95 timings](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf-query.md#full-results) · [Run the comparisons](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf-query.md#run-the-benchmarks)
 
 ### Concurrent readers
 
-With 20 readers, ZoneTree.Sql.Server completed **403_140 four-table order lookups
-per second**. PostgreSQL completed 203_684 and MySQL completed 49_640. Employee
-lookups peaked at **894_796 queries per second** with 16 readers.
+With 20 readers, ZoneTree.Sql.Server completed **504_271 four-table order lookups
+per second**. PostgreSQL completed 211_728 and MySQL completed 50_678. Employee
+lookups reached **1_195_724 queries per second** with 20 readers.
 
-[![Queries per second across six reader counts. ZoneTree.Sql.Server led the film range, order details and employee lookups at every tested count.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql.Server/main/docs/images/server-readers.svg)](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf-query.md#concurrent-readers)
+[![Queries per second across six reader counts for the film range, order details and employee lookups.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql.Server/main/docs/images/server-readers.svg)](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf-query.md#concurrent-readers)
 
 A [separate CPU study](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf-query.md#cpu-and-memory-under-sustained-load)
 compared three ways of handling local requests in ZoneTree.Sql.Server. Compared with the
@@ -252,11 +252,11 @@ while completing 2.87× to 4.21× as many queries per second.
 
 ### SQL dump imports
 
-With one `INSERT` per row, ZoneTree.Sql.Server loaded **1_224_565 rows per second**
+With one `INSERT` per row, ZoneTree.Sql.Server loaded **1_214_436 rows per second**
 on Employees. The time includes starting the CLI, creating tables, committing the
 data and building secondary indexes.
 
-[![SQL dump import times. ZoneTree.Sql.Server loaded Sakila in 0.245 seconds, Northwind in 0.602 seconds and Employees in 3.200 seconds.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql.Server/main/docs/images/server-imports.svg)](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf-imports.md)
+[![SQL dump import times. ZoneTree.Sql.Server loaded Sakila in 0.261 seconds, Northwind in 0.598 seconds and Employees in 3.227 seconds.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql.Server/main/docs/images/server-imports.svg)](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf-imports.md)
 
 Each engine used its own command-line client. This compares `ztsql` streaming
 inserts with `psql` and `mysql` executing individual statements. PostgreSQL `COPY`,

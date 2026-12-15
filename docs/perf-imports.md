@@ -1,10 +1,10 @@
 # SQL dump imports over TCP
 
-**ZoneTree.Sql.Server loaded 3_919_015 Employees rows in 3.20 seconds** with `ztsql`.
-The same records took 50.68 seconds with PostgreSQL and `psql`, and 54.91 seconds with
-MySQL and `mysql`. ZoneTree.Sql.Server also finished first on Northwind and Sakila.
+**ZoneTree.Sql.Server loaded 3_919_015 Employees rows in 3.23 seconds** with `ztsql`.
+The same records took 47.20 seconds with PostgreSQL and `psql`, and 53.00 seconds with
+MySQL and `mysql`.
 
-![Elapsed time by database. ZoneTree.Sql.Server loaded Sakila in 0.245 seconds, Northwind in 0.602 seconds and Employees in 3.200 seconds.](images/server-imports.svg)
+![Elapsed time by database. ZoneTree.Sql.Server loaded Sakila in 0.261 seconds, Northwind in 0.598 seconds and Employees in 3.227 seconds.](images/server-imports.svg)
 
 **The shape of the dump matters.** Each row has its own `INSERT`. Inside the transaction,
 `ztsql` streams consecutive single-line inserts to the server for execution in order.
@@ -22,18 +22,15 @@ and secondary indexes. We start the servers beforehand and check table counts af
 
 | Database | Server | Seconds | Rows/s | CPU seconds | Peak MiB | Disk growth MiB |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Sakila | ZoneTree.Sql.Server | 0.245 | 188_830 | 0.25 | 91.44 | 14.62 |
-| Sakila | PostgreSQL | 0.730 | 63_385 | 0.68 | 72.80 | 23.54 |
-| Sakila | MySQL | 2.325 | 19_904 | 1.12 | 534.76 | 29.04 |
-| Northwind | ZoneTree.Sql.Server | 0.602 | 1_039_327 | 1.63 | 367.71 | 66.13 |
-| Northwind | PostgreSQL | 9.512 | 65_801 | 9.29 | 315.25 | 174.02 |
-| Northwind | MySQL | 10.062 | 62_201 | 9.30 | 987.15 | 193.15 |
-| Employees | ZoneTree.Sql.Server | 3.200 | 1_224_565 | 11.72 | 1_637.12 | 105.29 |
-| Employees | PostgreSQL | 50.679 | 77_329 | 49.92 | 1_368.71 | 1_075.13 |
-| Employees | MySQL | 54.906 | 71_377 | 54.43 | 2_353.18 | 740.01 |
-
-PostgreSQL used the least peak memory on all three dumps. ZoneTree.Sql.Server used the
-fewest CPU seconds and added the least disk space in these runs.
+| Sakila | ZoneTree.Sql.Server | 0.261 | 177_210 | 0.24 | 93.23 | 14.62 |
+| Sakila | PostgreSQL | 0.863 | 53_614 | 0.83 | 72.32 | 23.54 |
+| Sakila | MySQL | 2.396 | 19_310 | 1.19 | 534.44 | 29.04 |
+| Northwind | ZoneTree.Sql.Server | 0.598 | 1_046_974 | 1.44 | 340.34 | 66.13 |
+| Northwind | PostgreSQL | 8.293 | 75_470 | 8.14 | 315.62 | 174.02 |
+| Northwind | MySQL | 9.416 | 66_469 | 8.75 | 987.51 | 193.14 |
+| Employees | ZoneTree.Sql.Server | 3.227 | 1_214_436 | 13.04 | 1_536.95 | 105.26 |
+| Employees | PostgreSQL | 47.202 | 83_026 | 46.51 | 1_369.05 | 1_075.13 |
+| Employees | MySQL | 52.995 | 73_950 | 52.89 | 2_356.02 | 740.01 |
 
 - **CPU seconds** sum work across cores for the server and client during the timed import.
   Parallel work can use more CPU seconds than elapsed seconds.
@@ -102,7 +99,7 @@ The [query benchmarks](perf-query.md) used the same host and server settings.
 
 | Server | Commit settings |
 | --- | --- |
-| ZoneTree.Sql.Server 1.0.4 | `synchronous=FULL` |
+| ZoneTree.Sql.Server 1.0.6 | `synchronous=FULL` |
 | PostgreSQL 18.7 | `fsync=on` and `synchronous_commit=on` |
 | MySQL 9.7.4 | `innodb_flush_log_at_trx_commit=1` and `sync_binlog=1` |
 
