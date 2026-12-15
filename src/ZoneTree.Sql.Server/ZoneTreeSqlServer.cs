@@ -535,6 +535,10 @@ sealed class ServerCore
 /// <summary>PureGate.Socket's callbacks, routed to the connection of each peer.</summary>
 sealed class ServerHandler(ServerCore core) : ISocketPeerHandler
 {
+  // Execute copies bound values before returning. No cursor retains its request or token.
+  public IReadOnlyList<(string Service, string Operation)> ScopedRequests { get; } =
+      [(WireProtocol.Service, WireProtocol.Execute)];
+
   public ValueTask OnConnectedAsync(SocketPeer peer, CancellationToken cancellationToken)
   {
     core.Connections[peer] = new ServerConnection(core, peer);

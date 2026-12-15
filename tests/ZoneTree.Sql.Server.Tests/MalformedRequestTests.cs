@@ -183,6 +183,28 @@ public sealed class MalformedRequestTests
   }
 
   [Test]
+  public async Task SingleItemRejectsAStatementNumberThatWouldAliasAPreparedStatement()
+  {
+    var session = await OpenSession();
+    Task<byte[]> Send(Action<WireBuffer> item) =>
+        Request(WireProtocol.Service, WireProtocol.Execute, Execute(session, item));
+
+    Assert.That(FirstValue(await Send(Define(1, "SELECT ?1", SqlValue.Integer(7)))).Int64, Is.EqualTo(7));
+    const ulong oversized = (1UL << 32) + 1;
+    var bad = await Send(Define(oversized, "SELECT 42"));
+    Assert.That(ErrorOf(bad)?.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Protocol));
+
+    Action<WireBuffer> Reuse(ulong number) => item =>
+    {
+      item.WriteVarint(number << 3);
+      item.WriteVarint(1UL);
+      WireValue.Write(item, SqlValue.Integer(9));
+    };
+    Assert.That(ErrorOf(await Send(Reuse(oversized)))?.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Protocol));
+    Assert.That(FirstValue(await Send(Reuse(1))).Int64, Is.EqualTo(9));
+  }
+
+  [Test]
   public async Task ASessionHoldsABoundedNumberOfStatements()
   {
     var session = await OpenSession();

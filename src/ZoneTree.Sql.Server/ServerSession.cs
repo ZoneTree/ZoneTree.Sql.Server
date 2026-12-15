@@ -111,8 +111,8 @@ sealed partial class ServerSession
   /// Runs an execute request. Its layout (docs/protocol.md): flags, [attempts], timeout in milliseconds, the
   /// first batch's byte budget, the item count, then the items.
   /// </summary>
-  public ValueTask<SocketResponse> ExecuteAsync(ReadOnlyMemory<byte> payload, int offset, CancellationToken cancellationToken) =>
-      ExecuteCoreAsync(payload, offset, cancellationToken, send: true);
+  public ValueTask<SocketResponse> ExecuteAsync(SocketRequest request, int offset, CancellationToken cancellationToken) =>
+      ExecuteCoreAsync(request.Payload, offset, cancellationToken, request);
 
   /// <summary>The statements the session holds prepared.</summary>
   internal int StatementCount => statements.Values.Count(s => s.Statements.Count > 0);
@@ -125,7 +125,7 @@ sealed partial class ServerSession
 
   /// <summary>Runs an execute request, writing its response into <see cref="Response"/>.</summary>
   [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-  internal async ValueTask<SocketResponse> ExecuteCoreAsync(ReadOnlyMemory<byte> payload, int offset, CancellationToken cancellationToken, bool send = false)
+  internal async ValueTask<SocketResponse> ExecuteCoreAsync(ReadOnlyMemory<byte> payload, int offset, CancellationToken cancellationToken, SocketRequest request = null)
   {
     await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
     try
@@ -164,13 +164,16 @@ sealed partial class ServerSession
 
         if ((flags & ExecuteFlags.Reset) != 0)
           Reset();
-        // Every text and key definition takes effect, whether or not the execution reaches its item.
-        Define(payload.Span, offset, items);
+        // Define the whole batch even if execution stops early. Atomic retries also need
+        // definitions in place before the first attempt. A single ordinary item defines itself.
+        var atomic = (flags & ExecuteFlags.Atomic) != 0;
+        if (items > 1 || atomic)
+          Define(payload.Span, offset, items);
 
         var countAt = response.Reserve(4);
         int results;
         var discard = (flags & ExecuteFlags.Discard) != 0;
-        if ((flags & ExecuteFlags.Atomic) != 0)
+        if (atomic)
           results = await RunAtomicAsync(payload, offset, items, attempts, timeout, discard).ConfigureAwait(false);
         else
           results = await RunAsync(payload, offset, items, timeout, budget, discard, cancellationToken).ConfigureAwait(false);
@@ -196,10 +199,10 @@ sealed partial class ServerSession
         response.WriteByte((byte)WireStatus.Error);
         WireError.Write(response, e);
       }
-      if (!send)
+      if (request == null)
         return null;
       response.Sending = true;
-      return SocketResponse.SuccessOwned(response, response.Length);
+      return request.SuccessOwned(response, response.Length);
     }
     finally
     {
@@ -272,26 +275,7 @@ sealed partial class ServerSession
     var reader = new WireReader(payload, offset);
     for (var i = 0; i < items; ++i)
     {
-      var head = reader.ReadVarint();
-      var itemFlags = (ItemFlags)(head & 7);
-      var number = head >> 3;
-      if (number == 0 || number > int.MaxValue)
-        throw new WireFormatException("A statement number is out of range.");
-      ServerStatement entry;
-      if ((itemFlags & ItemFlags.HasText) != 0)
-      {
-        var sql = reader.ReadString() ?? string.Empty;
-        entry = Entry((int)number, create: true);
-        entry.CloseCursor();
-        entry.Define(Sql, sql);
-      }
-      else
-        entry = Entry((int)number, create: false);
-      if ((itemFlags & ItemFlags.HasStart) != 0)
-        reader.ReadCount();
-      var count = reader.ReadCount();
-      if ((itemFlags & ItemFlags.HasKeys) != 0)
-        entry.ReadKeys(ref reader, count);
+      ReadItemHeader(ref reader, define: true, out _, out var count);
       for (var p = 0; p < count; ++p)
         SkipValue(ref reader);
     }
@@ -310,20 +294,43 @@ sealed partial class ServerSession
     return statements[number] = new ServerStatement(this);
   }
 
-  /// <summary>Reads an item's head and values, ready to run; keys were applied by <see cref="Define"/>, and again here.</summary>
-  ServerStatement ReadItem(ReadOnlySpan<byte> payload, ref int offset, out int start)
+  // Only the first pass installs the text. A batch may use the same statement with
+  // different keys, so each pass applies the keys in force for this particular item.
+  ServerStatement ReadItemHeader(ref WireReader reader, bool define, out int start, out int count)
   {
-    var reader = new WireReader(payload, offset);
     var head = reader.ReadVarint();
     var itemFlags = (ItemFlags)(head & 7);
-    var entry = Entry((int)(head >> 3), create: false);
-    if ((itemFlags & ItemFlags.HasText) != 0)
+    var number = head >> 3;
+    if (number == 0 || number > int.MaxValue)
+      throw new WireFormatException("A statement number is out of range.");
+
+    ServerStatement entry;
+    if ((itemFlags & ItemFlags.HasText) == 0)
+      entry = Entry((int)number, create: false);
+    else if (define)
+    {
+      var sql = reader.ReadString() ?? string.Empty;
+      entry = Entry((int)number, create: true);
+      entry.CloseCursor();
+      entry.Define(Sql, sql);
+    }
+    else
+    {
+      entry = Entry((int)number, create: false);
       reader.ReadStringBytes(out _);
+    }
+
     start = (itemFlags & ItemFlags.HasStart) != 0 ? reader.ReadCount() : 0;
-    var count = reader.ReadCount();
-    // An item may repeat a statement with other keys: the keys in force are the item's own.
+    count = reader.ReadCount();
     if ((itemFlags & ItemFlags.HasKeys) != 0)
       entry.ReadKeys(ref reader, count);
+    return entry;
+  }
+
+  ServerStatement ReadItem(ReadOnlySpan<byte> payload, ref int offset, bool define, out int start)
+  {
+    var reader = new WireReader(payload, offset);
+    var entry = ReadItemHeader(ref reader, define, out start, out var count);
     entry.ReadValues(ref reader, count);
     offset = reader.Position;
     // A text of no statements (empty, or only comments) runs nothing, as embedded; a start continues past one.
@@ -351,7 +358,7 @@ sealed partial class ServerSession
     var results = 0;
     for (var i = 0; i < items; ++i)
     {
-      var entry = ReadItem(payload.Span, ref offset, out var start);
+      var entry = ReadItem(payload.Span, ref offset, define: items == 1, out var start);
       entry.CloseCursor();
       for (var s = start; s < entry.Statements.Count; ++s)
       {
@@ -801,7 +808,7 @@ sealed partial class ServerSession
     var results = 0;
     for (var i = 0; i < atomicItems; ++i)
     {
-      var entry = ReadItem(atomicPayload.Span, ref offset, out var start);
+      var entry = ReadItem(atomicPayload.Span, ref offset, define: false, out var start);
       entry.CloseCursor();
       for (var s = start; s < entry.Statements.Count; ++s)
       {

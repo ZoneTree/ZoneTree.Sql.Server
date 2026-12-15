@@ -54,7 +54,7 @@ sealed class ServerConnection(ServerCore core, SocketPeer peer)
             {
               var reader = new WireReader(request.Payload.Span);
               var session = FindSession(reader.ReadVarint());
-              return session.ExecuteAsync(request.Payload, reader.Position, cancellationToken);
+              return session.ExecuteAsync(request, reader.Position, cancellationToken);
             }
           case WireProtocol.OpenSession:
             return OpenSessionAsync(request.Payload, cancellationToken);

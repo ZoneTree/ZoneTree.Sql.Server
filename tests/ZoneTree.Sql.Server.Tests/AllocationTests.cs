@@ -1,3 +1,4 @@
+using PureGate.Socket.Protocol;
 using ZoneTree.Sql.Protocol;
 using ZoneTree.Sql.Types;
 
@@ -37,11 +38,14 @@ public sealed class AllocationTests
     var session = new ServerSession(1, new ServerConnection(new ServerCore(options), null), database.OpenSession());
     try
     {
+      SocketRequest ExecuteRequest(int id, bool define) =>
+          new(id, WireProtocol.Service, WireProtocol.Execute, Request(sql, id, define).WrittenMemory);
+
       // Hold the first reply as if the transport were still waiting for write capacity.
-      var first = await session.ExecuteAsync(Request(sql, 1, define: true).WrittenMemory, 0, default);
+      var first = await session.ExecuteAsync(ExecuteRequest(1, define: true), 0, default);
       var saved = first.Payload.ToArray();
       Assert.That(saved[0], Is.EqualTo((byte)WireStatus.Ok));
-      var second = await session.ExecuteAsync(Request(sql, 2, define: false).WrittenMemory, 0, default);
+      var second = await session.ExecuteAsync(ExecuteRequest(2, define: false), 0, default);
       Assert.That(second.Payload.ToArray(), Is.Not.EqualTo(saved));
       Assert.That(first.Payload.ToArray(), Is.EqualTo(saved));
     }
