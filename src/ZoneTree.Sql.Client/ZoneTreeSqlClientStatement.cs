@@ -271,6 +271,42 @@ public sealed class ZoneTreeSqlClientStatement : IAsyncDisposable
   }
 
   /// <summary>
+  /// Starts a script on the first call and advances one result at a time, including empty results.
+  /// Skips any unread rows of the previous result. After the last result, reset before rerunning.
+  /// Use <see cref="ReadResultAsync"/> to stay inside the current result.
+  /// </summary>
+  [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+  public async ValueTask<bool> NextResultAsync(CancellationToken cancellationToken = default)
+  {
+    if (done)
+      return false;
+    cancellationToken.ThrowIfCancellationRequested();
+    var current = Execution;
+    // A server error also ends the execution. A later NextResultAsync must
+    // never resubmit a script whose earlier writes may already have run.
+    done = true;
+    if (!current.Active)
+    {
+      current.Set(this, Timeout);
+      await current.StartAsync(cancellationToken).ConfigureAwait(false);
+    }
+    done = !await current.NextResultAsync(cancellationToken).ConfigureAwait(false);
+    return !done;
+  }
+
+  /// <summary>
+  /// Advances one row in the result selected by <see cref="NextResultAsync"/>.
+  /// Returns false at the result boundary, even when the script has more results.
+  /// </summary>
+  public ValueTask<bool> ReadResultAsync(CancellationToken cancellationToken = default)
+  {
+    cancellationToken.ThrowIfCancellationRequested();
+    if (execution is not { Active: true } current)
+      throw new InvalidOperationException("Call NextResultAsync before reading a result.");
+    return current.ReadAsync(cancellationToken);
+  }
+
+  /// <summary>
   /// Runs the statement to its end and resets it; returns the rows it changed, when it is an INSERT, UPDATE or
   /// DELETE (for a text of several statements, the last such statement's).
   /// </summary>

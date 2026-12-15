@@ -8,6 +8,41 @@ namespace ZoneTree.Sql.Server.Tests;
 public sealed class ClientServerTests : ServerTestBase
 {
   [Test]
+  public async Task ScriptReaderDoesNotReplayEarlierWritesAfterAnError()
+  {
+    await Session.ExecuteAsync("CREATE TABLE t(x INTEGER)");
+    await using var q = Session.Prepare("INSERT INTO t VALUES (1); SELECT * FROM missing_table");
+    Assert.That(await q.NextResultAsync(), Is.True);
+    Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await q.NextResultAsync());
+    Assert.That(await q.NextResultAsync(), Is.False);
+    Assert.That(await Session.ExecuteScalarAsync("SELECT count(*) FROM t"), Is.EqualTo(1L));
+  }
+
+  [Test]
+  public async Task ScriptReaderPreservesEmptyResultsAndClosesSkippedCursors()
+  {
+    Session.FetchBytes = 128;
+    await using var q = Session.Prepare("SELECT ?1 WHERE FALSE; SELECT value FROM generate_series(1, 512); SELECT ?1");
+    q.Bind(1, 42);
+    Assert.ThrowsAsync<InvalidOperationException>(async () => await q.ReadResultAsync());
+    Assert.That(await q.NextResultAsync(), Is.True);
+    Assert.That(await q.ReadResultAsync(), Is.False);
+    Assert.That(await q.ReadResultAsync(), Is.False);
+    Assert.That(await q.NextResultAsync(), Is.True);
+    Assert.That(await q.ReadResultAsync(), Is.True);
+    Assert.That(q.GetInt64(0), Is.EqualTo(1));
+    Assert.That(await q.NextResultAsync(), Is.True);
+    Assert.That(await q.ReadResultAsync(), Is.True);
+    Assert.That(q.GetInt64(0), Is.EqualTo(42));
+    Assert.That(await q.ReadResultAsync(), Is.False);
+    Assert.That(await q.NextResultAsync(), Is.False);
+    Assert.That(await q.NextResultAsync(), Is.False);
+    await q.ResetAsync();
+    Assert.That(await q.NextResultAsync(), Is.True);
+    Assert.That(await q.ReadResultAsync(), Is.False);
+  }
+
+  [Test]
   public async Task LeaseEndsCursorAndReturnsOnceWithCleanBindings()
   {
     const string sql = "SELECT ?1 UNION ALL SELECT ?1";
