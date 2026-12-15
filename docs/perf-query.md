@@ -15,21 +15,21 @@ also had the lowest 95th percentile latency in **52 of 52 cases**.
 
 ![Median latency for nine prepared lookups, joins and reports across the three databases.](images/server-queries.svg)
 
-- **Sakila** — Looking up a film title by ID took ZoneTree.Sql.Server **5.68 µs**,
-  PostgreSQL 16.20 µs and MySQL 20.68 µs. For the three-table rental count (S7),
-  ZoneTree.Sql.Server took 55.00 µs, PostgreSQL 361.69 µs and MySQL 567.58 µs.
-- **Northwind** — The four-table order lookup took **24.11 µs** in ZoneTree.Sql.Server,
-  51.65 µs in PostgreSQL and 62.67 µs in MySQL.
+- **Sakila** — Looking up a film title by ID took ZoneTree.Sql.Server **6.76 µs**,
+  PostgreSQL 11.38 µs and MySQL 20.29 µs. For the three-table rental count (S7),
+  ZoneTree.Sql.Server took 58.55 µs, PostgreSQL 495.75 µs and MySQL 543.95 µs.
+- **Northwind** — The four-table order lookup took **22.23 µs** in ZoneTree.Sql.Server,
+  56.80 µs in PostgreSQL and 60.57 µs in MySQL.
 - **Employees** — ZoneTree.Sql.Server found the highest salary for each of
-  300_024 employees and returned every row to the client in **20.49 ms**.
-  PostgreSQL took 203.86 ms and MySQL took 202.22 ms. ZoneTree.Sql.Server also
-  returned all 17_497 current salaries above 100_000 in 10.98 ms, compared with
-  24.90 ms for PostgreSQL and 174.41 ms for MySQL.
+  300_024 employees and returned every row to the client in **21.67 ms**.
+  PostgreSQL took 202.12 ms and MySQL took 202.94 ms. ZoneTree.Sql.Server also
+  returned all 17_497 current salaries above 100_000 in 10.83 ms, compared with
+  24.32 ms for PostgreSQL and 174.07 ms for MySQL.
 
 ## Concurrent readers
 
-With **20 readers**, ZoneTree.Sql.Server completed **1_195_724 employee lookups**,
-884_965 film range queries and 504_271 four-table order lookups per second.
+With **20 readers**, ZoneTree.Sql.Server completed **1_242_971 employee lookups**,
+1_062_102 film range queries and 528_125 four-table order lookups per second.
 
 ![Queries per second for 50 film IDs, a four-table order lookup and an employee lookup, with one to 20 TCP connections.](images/server-readers.svg)
 
@@ -46,12 +46,12 @@ order details and E1 reads an employee name. Bold marks the highest rate per gro
 
 | Readers | S3 ZT | S3 PG | S3 MySQL | N4 ZT | N4 PG | N4 MySQL | E1 ZT | E1 PG | E1 MySQL |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | **78_932** | 46_936 | 38_315 | **36_217** | 18_021 | 13_727 | **144_279** | 60_085 | 82_317 |
-| 2 | **146_846** | 79_184 | 45_252 | **66_852** | 31_927 | 21_919 | **227_506** | 115_324 | 145_996 |
-| 4 | **261_147** | 146_844 | 70_726 | **72_593** | 36_634 | 32_849 | **453_529** | 210_138 | 179_870 |
-| 8 | **462_657** | 293_220 | 56_672 | **209_180** | 112_496 | 47_826 | **680_481** | 420_152 | 373_405 |
-| 16 | **745_314** | 453_600 | 54_957 | **363_778** | 185_044 | 50_118 | **1_115_025** | 591_354 | 584_176 |
-| 20 | **884_965** | 477_665 | 55_668 | **504_271** | 211_728 | 50_678 | **1_195_724** | 615_424 | 566_346 |
+| 1 | **85_249** | 44_128 | 24_690 | **38_527** | 15_671 | 15_037 | **155_611** | 60_234 | 45_314 |
+| 2 | **173_155** | 85_620 | 46_944 | **65_919** | 29_803 | 21_523 | **273_331** | 122_053 | 88_844 |
+| 4 | **315_036** | 151_564 | 65_220 | **132_485** | 39_184 | 29_702 | **507_273** | 207_666 | 175_544 |
+| 8 | **528_758** | 313_255 | 53_294 | **247_154** | 108_233 | 48_682 | **715_020** | 412_093 | 336_655 |
+| 16 | **782_316** | 462_481 | 51_455 | **364_675** | 188_353 | 50_182 | **1_187_455** | 581_881 | 575_397 |
+| 20 | **1_062_102** | 482_190 | 51_957 | **528_125** | 207_118 | 50_466 | **1_242_971** | 611_357 | 552_997 |
 
 The [reader CSV](../benchmarks/reference/servers/readers.csv) includes latency percentiles.
 
@@ -78,32 +78,32 @@ ZT means ZoneTree.Sql.Server and PG means PostgreSQL.
 
 | ID | Query | Prepared ZT | Prepared PG | Prepared MySQL | Ad hoc ZT | Ad hoc PG | Ad hoc MySQL |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| S1 | Film title by ID | **5.68** | 16.20 | 20.68 | **5.70** | 30.72 | 24.81 |
-| S1w | Film, all columns | **6.71** | 18.51 | 15.26 | **6.59** | 37.47 | 17.23 |
-| S2 | Missing film | **5.46** | 16.25 | 11.07 | **5.46** | 29.24 | 12.97 |
-| S3 | 50 film IDs | **8.03** | 22.53 | 25.65 | **8.11** | 40.61 | 27.68 |
-| S3w | 50 films, all columns | **28.67** | 56.60 | 57.66 | **28.61** | 81.88 | 60.60 |
-| S4 | Customer by last name | **6.11** | 17.36 | 14.87 | **6.14** | 32.78 | 17.14 |
-| S5 | Rentals by customer | **9.38** | 24.79 | 32.62 | **9.43** | 31.81 | 35.98 |
-| S6 | Latest 20 rentals | **7.58** | 19.14 | 15.99 | **7.58** | 30.19 | 16.03 |
-| S7 | Rentals by film range | **55.00** | 361.69 | 567.58 | **55.83** | 490.99 | 579.12 |
-| S8 | Payments by customer | **866.78** | 1_769.95 | 8_796.45 | **850.40** | 1_775.99 | 8_734.51 |
-| N1 | Customer by text ID | **8.16** | 19.09 | 20.93 | **8.23** | 22.84 | 14.04 |
-| N2 | Line by composite key | **5.80** | 11.80 | 12.63 | **5.75** | 19.04 | 14.83 |
-| N3 | Lines for one order | **10.34** | 19.98 | 26.52 | **10.30** | 26.03 | 28.84 |
-| N4 | Four-table order details | **24.11** | 51.65 | 62.67 | **24.98** | 430.43 | 69.20 |
-| N5 | Orders in 2016 | **435.53** | 593.53 | 3_448.24 | **345.18** | 650.75 | 3_400.55 |
-| N6 | Units by product | **4_307.22** | 15_607.51 | 83_160.78 | **4_813.55** | 15_517.15 | 83_222.62 |
-| N7 | Gross amount by order | **8_093.39** | 33_663.62 | 63_555.57 | **7_926.15** | 33_799.36 | 63_586.11 |
-| N8 | Top 10 customers | **15_560.28** | 48_368.59 | 184_870.50 | **13_801.71** | 48_630.36 | 184_775.61 |
-| E1 | Employee by ID | **5.69** | 11.51 | 11.87 | **5.62** | 17.24 | 13.89 |
-| E2 | Salary history | **7.47** | 13.80 | 18.09 | **7.47** | 20.36 | 20.60 |
-| E3 | Latest salary | **6.17** | 12.59 | 15.22 | **5.97** | 20.55 | 17.84 |
-| E4 | Average salary | **8_930.92** | 24_669.74 | 152_156.82 | **8_759.08** | 25_852.27 | 152_006.59 |
-| E5 | Current pay over 100_000 | **10_981.69** | 24_903.81 | 174_407.70 | **10_598.08** | 25_033.44 | 174_196.14 |
-| E6 | Peak pay per employee | **20_494.01** | 203_863.32 | 202_219.64 | **21_419.04** | 202_649.32 | 202_179.92 |
-| E7 | Top 100 salaries | **9_782.53** | 46_928.01 | 231_388.06 | **9_647.25** | 49_265.26 | 231_554.63 |
-| E8 | Mean pay by department | **26_005.69** | 55_396.26 | 601_468.77 | **25_436.26** | 55_322.66 | 602_098.94 |
+| S1 | Film title by ID | **6.76** | 11.38 | 20.29 | **5.53** | 17.27 | 13.52 |
+| S1w | Film, all columns | **6.46** | 12.37 | 15.08 | **6.29** | 22.06 | 17.20 |
+| S2 | Missing film | **5.23** | 10.41 | 10.99 | **5.24** | 16.45 | 12.69 |
+| S3 | 50 film IDs | **7.66** | 16.07 | 25.32 | **7.78** | 24.47 | 27.61 |
+| S3w | 50 films, all columns | **27.79** | 43.50 | 57.73 | **27.21** | 242.07 | 61.18 |
+| S4 | Customer by last name | **5.73** | 11.16 | 15.55 | **5.82** | 18.34 | 17.81 |
+| S5 | Rentals by customer | **8.98** | 18.31 | 32.13 | **8.96** | 27.54 | 35.37 |
+| S6 | Latest 20 rentals | **7.02** | 16.40 | 15.80 | **7.18** | 25.91 | 15.85 |
+| S7 | Rentals by film range | **58.55** | 495.75 | 543.95 | **58.83** | 705.10 | 531.97 |
+| S8 | Payments by customer | **768.46** | 1_927.12 | 8_832.32 | **818.94** | 2_039.76 | 8_807.62 |
+| N1 | Customer by text ID | **8.83** | 12.96 | 21.07 | **7.59** | 18.94 | 25.79 |
+| N2 | Line by composite key | **5.58** | 11.68 | 12.42 | **5.51** | 19.11 | 14.70 |
+| N3 | Lines for one order | **9.87** | 19.80 | 25.99 | **9.78** | 26.36 | 28.29 |
+| N4 | Four-table order details | **22.23** | 56.80 | 60.57 | **22.87** | 121.09 | 67.52 |
+| N5 | Orders in 2016 | **252.44** | 471.57 | 3_387.51 | **201.48** | 486.09 | 3_380.26 |
+| N6 | Units by product | **4_759.54** | 15_519.44 | 82_925.98 | **4_609.23** | 15_691.85 | 82_922.24 |
+| N7 | Gross amount by order | **8_142.45** | 33_724.72 | 63_256.04 | **7_746.83** | 33_814.51 | 63_187.72 |
+| N8 | Top 10 customers | **12_534.91** | 49_058.01 | 183_387.96 | **12_374.11** | 49_285.48 | 183_228.48 |
+| E1 | Employee by ID | **7.48** | 15.68 | 12.03 | **7.67** | 28.38 | 13.99 |
+| E2 | Salary history | **6.95** | 17.34 | 18.25 | **7.00** | 32.03 | 20.94 |
+| E3 | Latest salary | **5.65** | 14.46 | 15.58 | **5.63** | 33.10 | 18.10 |
+| E4 | Average salary | **8_573.94** | 24_037.76 | 153_280.84 | **8_549.84** | 24_774.10 | 152_851.97 |
+| E5 | Current pay over 100_000 | **10_830.23** | 24_318.36 | 174_066.48 | **10_764.47** | 24_811.55 | 174_275.52 |
+| E6 | Peak pay per employee | **21_668.17** | 202_117.71 | 202_936.76 | **21_633.67** | 196_153.85 | 202_218.11 |
+| E7 | Top 100 salaries | **9_489.67** | 47_075.87 | 232_405.17 | **9_452.12** | 49_187.32 | 232_005.44 |
+| E8 | Mean pay by department | **24_648.92** | 56_346.73 | 605_189.58 | **24_718.38** | 55_805.39 | 604_841.89 |
 
 </details>
 
@@ -112,32 +112,32 @@ ZT means ZoneTree.Sql.Server and PG means PostgreSQL.
 
 | ID | Query | Prepared ZT | Prepared PG | Prepared MySQL | Ad hoc ZT | Ad hoc PG | Ad hoc MySQL |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| S1 | Film title by ID | **9.48** | 17.46 | 22.43 | **8.55** | 32.55 | 27.50 |
-| S1w | Film, all columns | **7.23** | 19.33 | 16.03 | **7.16** | 39.20 | 18.01 |
-| S2 | Missing film | **5.88** | 17.57 | 11.64 | **5.86** | 30.51 | 13.46 |
-| S3 | 50 film IDs | **8.72** | 23.45 | 26.62 | **8.78** | 48.38 | 28.80 |
-| S3w | 50 films, all columns | **36.70** | 59.33 | 60.22 | **41.39** | 240.29 | 218.00 |
-| S4 | Customer by last name | **6.71** | 17.80 | 15.54 | **6.67** | 34.27 | 18.01 |
-| S5 | Rentals by customer | **10.77** | 29.39 | 39.70 | **10.73** | 35.37 | 43.26 |
-| S6 | Latest 20 rentals | **8.24** | 20.30 | 16.83 | **8.28** | 41.83 | 16.88 |
-| S7 | Rentals by film range | **60.71** | 540.01 | 743.02 | **60.13** | 719.88 | 785.73 |
-| S8 | Payments by customer | **1_105.92** | 1_926.09 | 8_883.15 | **1_013.28** | 2_005.33 | 8_887.24 |
-| N1 | Customer by text ID | **11.25** | 22.04 | 22.21 | **9.87** | 33.57 | 15.08 |
-| N2 | Line by composite key | **7.87** | 15.82 | 13.39 | **6.36** | 20.02 | 15.35 |
-| N3 | Lines for one order | **12.39** | 23.47 | 31.38 | **11.93** | 29.49 | 33.61 |
-| N4 | Four-table order details | **30.03** | 59.70 | 78.68 | **31.12** | 585.67 | 84.82 |
-| N5 | Orders in 2016 | **829.13** | 857.20 | 3_565.45 | **724.83** | 864.55 | 3_485.58 |
-| N6 | Units by product | **5_114.75** | 16_046.25 | 83_459.24 | **5_583.37** | 15_897.33 | 83_542.34 |
-| N7 | Gross amount by order | **11_258.04** | 33_995.15 | 63_946.30 | **9_146.00** | 33_935.03 | 63_815.32 |
-| N8 | Top 10 customers | **42_589.70** | 48_781.50 | 185_897.79 | **38_373.11** | 49_233.38 | 185_216.84 |
-| E1 | Employee by ID | **9.02** | 12.55 | 21.09 | **6.27** | 18.64 | 15.09 |
-| E2 | Salary history | **8.71** | 14.85 | 19.52 | **8.65** | 21.86 | 22.11 |
-| E3 | Latest salary | **7.32** | 13.07 | 16.22 | **9.08** | 21.23 | 18.85 |
-| E4 | Average salary | **9_478.18** | 25_349.20 | 263_948.32 | **9_429.17** | 26_304.25 | 152_374.45 |
-| E5 | Current pay over 100_000 | **11_698.44** | 25_152.57 | 175_128.32 | **11_344.89** | 25_614.86 | 174_671.88 |
-| E6 | Peak pay per employee | **25_542.37** | 205_238.08 | 203_148.68 | **33_018.47** | 205_295.11 | 202_857.16 |
-| E7 | Top 100 salaries | **13_630.48** | 47_655.75 | 232_844.32 | **9_906.50** | 50_842.52 | 232_302.78 |
-| E8 | Mean pay by department | **26_284.70** | 57_491.06 | 603_999.96 | **26_231.11** | 56_211.53 | 603_370.20 |
+| S1 | Film title by ID | **8.72** | 15.03 | 20.92 | **6.17** | 18.18 | 14.62 |
+| S1w | Film, all columns | **7.12** | 13.01 | 15.98 | **6.92** | 23.01 | 17.91 |
+| S2 | Missing film | **5.65** | 10.80 | 11.55 | **5.77** | 17.41 | 13.38 |
+| S3 | 50 film IDs | **8.38** | 16.96 | 26.41 | **8.51** | 31.30 | 28.69 |
+| S3w | 50 films, all columns | **32.38** | 45.53 | 60.40 | **40.96** | 474.89 | 63.36 |
+| S4 | Customer by last name | **6.29** | 11.59 | 16.22 | **6.34** | 19.00 | 18.42 |
+| S5 | Rentals by customer | **10.33** | 20.75 | 39.51 | **10.13** | 29.98 | 42.52 |
+| S6 | Latest 20 rentals | **7.59** | 17.22 | 16.79 | **7.82** | 187.12 | 16.68 |
+| S7 | Rentals by film range | **61.33** | 665.28 | 689.63 | **67.67** | 859.81 | 777.26 |
+| S8 | Payments by customer | **1_051.71** | 2_044.63 | 8_920.49 | **1_031.53** | 2_237.20 | 8_919.41 |
+| N1 | Customer by text ID | **11.32** | 13.81 | 23.63 | **8.44** | 19.78 | 27.37 |
+| N2 | Line by composite key | **7.17** | 12.29 | 13.24 | **6.18** | 19.84 | 15.51 |
+| N3 | Lines for one order | **11.55** | 23.02 | 31.13 | **11.54** | 90.28 | 32.96 |
+| N4 | Four-table order details | **28.76** | 357.96 | 76.01 | **28.64** | 421.56 | 82.71 |
+| N5 | Orders in 2016 | **500.87** | 642.52 | 3_489.00 | **483.31** | 745.50 | 3_468.31 |
+| N6 | Units by product | **5_475.13** | 15_950.60 | 83_332.93 | **5_317.74** | 15_950.71 | 83_186.32 |
+| N7 | Gross amount by order | **9_164.97** | 35_234.99 | 63_446.36 | **8_314.01** | 34_017.49 | 63_497.72 |
+| N8 | Top 10 customers | **12_756.81** | 49_706.43 | 183_885.11 | **12_622.19** | 49_762.14 | 184_121.88 |
+| E1 | Employee by ID | **10.23** | 16.97 | 21.42 | **9.35** | 29.54 | 15.37 |
+| E2 | Salary history | **7.87** | 18.52 | 19.51 | **7.80** | 33.28 | 22.36 |
+| E3 | Latest salary | **6.18** | 14.85 | 16.27 | **6.36** | 35.16 | 18.90 |
+| E4 | Average salary | **9_053.80** | 24_465.87 | 247_187.71 | **8_872.03** | 25_120.31 | 153_367.61 |
+| E5 | Current pay over 100_000 | **12_571.40** | 24_782.44 | 175_686.60 | **11_337.86** | 25_214.92 | 176_898.34 |
+| E6 | Peak pay per employee | **35_050.65** | 205_072.53 | 204_435.21 | **39_245.78** | 199_689.60 | 202_739.32 |
+| E7 | Top 100 salaries | **10_319.76** | 47_579.93 | 232_864.67 | **9_810.59** | 50_240.85 | 232_514.89 |
+| E8 | Mean pay by department | **25_708.66** | 58_399.48 | 606_496.80 | **25_282.15** | 56_990.17 | 608_192.65 |
 
 </details>
 

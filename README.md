@@ -31,7 +31,7 @@ for other languages.
 
 Across Sakila, Northwind and Employees, ZoneTree.Sql.Server beat PostgreSQL and
 MySQL on median latency for **52 of 52 query cases**, both prepared and ad hoc. With
-20 readers, it completed **1_195_724 employee lookups per second**.
+20 readers, it completed **1_242_971 employee lookups per second**.
 It also loaded **3_919_015 Employees rows in 3.23 seconds**. These tests ran over
 loopback TCP. The [import comparison](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf-imports.md)
 used SQL dumps with one `INSERT` per row.
@@ -231,16 +231,16 @@ report includes two more queries that fetch every column of a film.
 [![Prepared query speedups against the faster of PostgreSQL and MySQL for each query.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql.Server/main/docs/images/readme-queries.svg)](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf-query.md#full-results)
 
 Returning the highest salary for each of **300_024 employees** took ZoneTree.Sql.Server
-**20.49 ms**, PostgreSQL 203.86 ms and MySQL 202.22 ms. A prepared film title lookup
-took 5.68 µs, 16.20 µs and 20.68 µs, respectively. Small differences can vary between runs.
+**21.67 ms**, PostgreSQL 202.12 ms and MySQL 202.94 ms. A prepared film title lookup
+took 6.76 µs, 11.38 µs and 20.29 µs, respectively. Small differences can vary between runs.
 
 [All median and p95 timings](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf-query.md#full-results) · [Run the comparisons](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf-query.md#run-the-benchmarks)
 
 ### Concurrent readers
 
-With 20 readers, ZoneTree.Sql.Server completed **504_271 four-table order lookups
-per second**. PostgreSQL completed 211_728 and MySQL completed 50_678. Employee
-lookups reached **1_195_724 queries per second** with 20 readers.
+With 20 readers, ZoneTree.Sql.Server completed **528_125 four-table order lookups
+per second**. PostgreSQL completed 207_118 and MySQL completed 50_466. Employee
+lookups reached **1_242_971 queries per second** with 20 readers.
 
 [![Queries per second across six reader counts for the film range, order details and employee lookups.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql.Server/main/docs/images/server-readers.svg)](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf-query.md#concurrent-readers)
 
