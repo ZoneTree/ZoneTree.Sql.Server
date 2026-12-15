@@ -1,10 +1,10 @@
 # SQL dump imports over TCP
 
-**ZoneTree.Sql.Server loaded 3_919_015 Employees rows in 3.23 seconds** with `ztsql`.
-The same records took 47.20 seconds with PostgreSQL and `psql`, and 53.00 seconds with
+**ZoneTree.Sql.Server loaded 3_919_015 Employees rows in 3.11 seconds** with `ztsql`.
+The same records took 47.21 seconds with PostgreSQL and `psql`, and 53.09 seconds with
 MySQL and `mysql`.
 
-![Elapsed time by database. ZoneTree.Sql.Server loaded Sakila in 0.261 seconds, Northwind in 0.598 seconds and Employees in 3.227 seconds.](images/server-imports.svg)
+![Elapsed time by database. ZoneTree.Sql.Server loaded Sakila in 0.251 seconds, Northwind in 0.570 seconds and Employees in 3.108 seconds.](images/server-imports.svg)
 
 **The shape of the dump matters.** Each row has its own `INSERT`. Inside the transaction,
 `ztsql` streams consecutive single-line inserts to the server for execution in order.
@@ -22,15 +22,15 @@ and secondary indexes. We start the servers beforehand and check table counts af
 
 | Database | Server | Seconds | Rows/s | CPU seconds | Peak MiB | Disk growth MiB |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Sakila | ZoneTree.Sql.Server | 0.261 | 177_210 | 0.24 | 93.23 | 14.62 |
-| Sakila | PostgreSQL | 0.863 | 53_614 | 0.83 | 72.32 | 23.54 |
-| Sakila | MySQL | 2.396 | 19_310 | 1.19 | 534.44 | 29.04 |
-| Northwind | ZoneTree.Sql.Server | 0.598 | 1_046_974 | 1.44 | 340.34 | 66.13 |
-| Northwind | PostgreSQL | 8.293 | 75_470 | 8.14 | 315.62 | 174.02 |
-| Northwind | MySQL | 9.416 | 66_469 | 8.75 | 987.51 | 193.14 |
-| Employees | ZoneTree.Sql.Server | 3.227 | 1_214_436 | 13.04 | 1_536.95 | 105.26 |
-| Employees | PostgreSQL | 47.202 | 83_026 | 46.51 | 1_369.05 | 1_075.13 |
-| Employees | MySQL | 52.995 | 73_950 | 52.89 | 2_356.02 | 740.01 |
+| Sakila | ZoneTree.Sql.Server | 0.251 | 184_722 | 0.20 | 95.41 | 14.62 |
+| Sakila | PostgreSQL | 0.724 | 63_953 | 0.67 | 72.89 | 23.54 |
+| Sakila | MySQL | 2.085 | 22_191 | 0.88 | 534.51 | 29.04 |
+| Northwind | ZoneTree.Sql.Server | 0.570 | 1_098_712 | 1.32 | 373.74 | 66.13 |
+| Northwind | PostgreSQL | 8.383 | 74_660 | 8.23 | 314.92 | 174.02 |
+| Northwind | MySQL | 9.314 | 67_198 | 8.69 | 986.74 | 193.14 |
+| Employees | ZoneTree.Sql.Server | 3.108 | 1_260_793 | 11.35 | 1_574.84 | 105.29 |
+| Employees | PostgreSQL | 47.209 | 83_014 | 46.62 | 1_368.18 | 1_075.13 |
+| Employees | MySQL | 53.092 | 73_816 | 53.09 | 2_355.50 | 740.01 |
 
 - **CPU seconds** sum work across cores for the server and client during the timed import.
   Parallel work can use more CPU seconds than elapsed seconds.
