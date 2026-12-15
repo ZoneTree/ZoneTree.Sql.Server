@@ -17,7 +17,7 @@ sealed class ServerStatement(ServerSession owner = null) : IDisposable
   readonly ByteArena arena = new();
   int cursor = -1;
   SqlValue[] values = [];
-  int valueCount;
+  Dictionary<int, SqlList> lists;
 
   // The client's parameter keys: an index from 1, or 0 with a name.
   int[] keyIndexes = [];
@@ -53,6 +53,8 @@ sealed class ServerStatement(ServerSession owner = null) : IDisposable
     {
       if ((cursor >= 0) != (value >= 0))
         owner?.CursorChanged(value >= 0);
+      if (cursor >= 0 && value < 0)
+        Statements[cursor].ClearLists();
       cursor = value;
       sentRow = 0;
     }
@@ -151,9 +153,30 @@ sealed class ServerStatement(ServerSession owner = null) : IDisposable
     if (values.Length < count)
       values = new SqlValue[count];
     arena.Reset();
+    lists?.Clear();
+    long remaining = WireProtocol.MaxPayloadBytes;
     for (var i = 0; i < count; ++i)
-      values[i] = WireValue.Read(ref reader, arena);
-    valueCount = count;
+    {
+      var tag = reader.ReadByte();
+      if ((tag & WireList.ListBit) != 0)
+      {
+        owner?.TrackLists(this);
+        (lists ??= [])[i] = WireList.Read(tag, ref reader, ref remaining);
+        values[i] = default;
+      }
+      else
+        values[i] = WireValue.Read(tag, ref reader, arena);
+    }
+  }
+
+  // A numbered statement can stay cached for the whole connection. Only an
+  // open cursor needs the collection after its item has run.
+  public void ReleaseLists()
+  {
+    lists?.Clear();
+    for (var i = 0; i < Statements.Count; ++i)
+      if (i != Cursor)
+        Statements[i].ClearLists();
   }
 
   /// <summary>Binds the parameters to one statement of the text, as ZoneTree.Sql's ADO.NET command does.</summary>
@@ -162,8 +185,19 @@ sealed class ServerStatement(ServerSession owner = null) : IDisposable
     plan ??= BuildPlan();
     var s = Statements[statement];
     var pairs = plan[statement];
+    if (lists == null || lists.Count == 0)
+    {
+      for (var i = 0; i < pairs.Length; i += 2)
+        s.Bind(pairs[i + 1], values[pairs[i]]);
+      return;
+    }
     for (var i = 0; i < pairs.Length; i += 2)
-      s.Bind(pairs[i + 1], values[pairs[i]]);
+    {
+      if (lists.TryGetValue(pairs[i], out var list))
+        s.BindList(pairs[i + 1], list);
+      else
+        s.Bind(pairs[i + 1], values[pairs[i]]);
+    }
   }
 
   /// <summary>

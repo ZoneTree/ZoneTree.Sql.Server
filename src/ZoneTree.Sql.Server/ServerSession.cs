@@ -71,6 +71,20 @@ sealed partial class ServerSession
   ZoneTreeSqlErrorCode? failure;
   long transactionSince;
 
+  // At most the current item owns decoded collection parameters. Release the
+  // last item on every exit, including a malformed frame or a failed retry.
+  ServerStatement listOwner;
+
+  internal void TrackLists(ServerStatement entry) => listOwner = entry;
+
+  void ReleaseLists()
+  {
+    if (listOwner == null)
+      return;
+    listOwner.ReleaseLists();
+    listOwner = null;
+  }
+
   // The state of the atomic execution in progress, read by atomicBody.
   ReadOnlyMemory<byte> atomicPayload;
   int atomicOffset;
@@ -206,6 +220,7 @@ sealed partial class ServerSession
     }
     finally
     {
+      ReleaseLists();
       Report();
       runningSql = null;
       gate.Release();
@@ -330,6 +345,7 @@ sealed partial class ServerSession
   ServerStatement ReadItem(ReadOnlySpan<byte> payload, ref int offset, bool define, out int start)
   {
     var reader = new WireReader(payload, offset);
+    ReleaseLists();
     var entry = ReadItemHeader(ref reader, define, out start, out var count);
     entry.ReadValues(ref reader, count);
     offset = reader.Position;
@@ -342,6 +358,11 @@ sealed partial class ServerSession
   static void SkipValue(ref WireReader reader)
   {
     var tag = reader.ReadByte();
+    if ((tag & WireList.ListBit) != 0)
+    {
+      reader.Skip(reader.ReadInt32());
+      return;
+    }
     if ((tag & WireValue.NullBit) != 0)
       return;
     var type = WireValue.ReadType(tag);

@@ -94,23 +94,40 @@ public sealed class ZoneTreeSqlClientStatement : IAsyncDisposable
   /// <summary>Binds NULL.</summary>
   public void BindNull(int index) => Set(index, null, SqlValue.Null, null);
 
-  /// <summary>Binds a .NET value of any supported type, as <see cref="SqlValue.FromObject"/> converts it.</summary>
-  public void Bind(int index, object value)
+  /// <summary>Binds a typed IN or NOT IN parameter. Keep its input unchanged until rebound or cleared.</summary>
+  public void BindList<T>(int index, IReadOnlyList<T> values)
   {
-    if (value is string s)
-      Set(index, null, default, s);
-    else
-      Set(index, null, SqlValue.FromObject(value), null);
+    ArgumentNullException.ThrowIfNull(values);
+    Set(index, null, default, values);
   }
+
+  /// <summary>Binds a named IN or NOT IN parameter.</summary>
+  public void BindList<T>(string name, IReadOnlyList<T> values)
+  {
+    ArgumentException.ThrowIfNullOrEmpty(name);
+    ArgumentNullException.ThrowIfNull(values);
+    Set(0, name, default, values);
+  }
+
+  /// <summary>Binds a .NET value of any supported type, as <see cref="SqlValue.FromObject"/> converts it.</summary>
+  public void Bind(int index, object value) => BindObject(index, null, value);
 
   /// <summary>Binds a named parameter (":a", "@a", "$a" or just "a").</summary>
   public void Bind(string name, object value)
   {
     ArgumentException.ThrowIfNullOrEmpty(name);
-    if (value is string s)
-      Set(0, name, default, s);
-    else
-      Set(0, name, SqlValue.FromObject(value), null);
+    BindObject(0, name, value);
+  }
+
+  void BindObject(int index, string name, object value)
+  {
+    if (value is string)
+    {
+      Set(index, name, default, value);
+      return;
+    }
+    var scalar = SqlValue.FromParameter(value, out var list);
+    Set(index, name, scalar, list);
   }
 
   /// <summary>Binds a named parameter.</summary>
@@ -127,7 +144,7 @@ public sealed class ZoneTreeSqlClientStatement : IAsyncDisposable
     slotCount = 0;
   }
 
-  void Set(int index, string name, in SqlValue value, string textValue)
+  void Set(int index, string name, in SqlValue value, object source)
   {
     if (name == null && index < 1)
       throw new ArgumentOutOfRangeException(nameof(index), "Parameters are numbered from 1.");
@@ -137,11 +154,11 @@ public sealed class ZoneTreeSqlClientStatement : IAsyncDisposable
       if (name == null ? slot.Index == index : string.Equals(slot.Name, name, StringComparison.Ordinal))
       {
         slot.Value = value;
-        slot.Text = textValue;
+        slot.Source = source;
         return;
       }
     }
-    AddBinding(name == null ? index : 0, name, value, textValue);
+    AddBinding(name == null ? index : 0, name, value, source);
   }
 
   /// <summary>
@@ -149,11 +166,11 @@ public sealed class ZoneTreeSqlClientStatement : IAsyncDisposable
   /// replacing none: the server binds the keys in order, so a later key of the same parameter wins, as
   /// ZoneTree.Sql's ADO.NET command binds a command's parameters. A string is encoded when sent.
   /// </summary>
-  internal void AddBinding(int index, string name, in SqlValue value, string textValue)
+  internal void AddBinding(int index, string name, in SqlValue value, object source)
   {
     if (slotCount == slots.Length)
       Array.Resize(ref slots, Math.Max(4, slots.Length * 2));
-    slots[slotCount++] = new ParameterSlot { Index = index, Name = name, Value = value, Text = textValue };
+    slots[slotCount++] = new ParameterSlot { Index = index, Name = name, Value = value, Source = source };
   }
 
   /// <summary>Writes the statement as an item of an execute request (docs/protocol.md), under the number of <paramref name="number"/>.</summary>
@@ -188,16 +205,18 @@ public sealed class ZoneTreeSqlClientStatement : IAsyncDisposable
     }
     foreach (ref readonly var slot in bound)
     {
-      if (slot.Text != null)
+      if (slot.Source == null)
+        WireValue.Write(request, slot.Value);
+      else if (slot.Source is string text)
       {
         request.WriteByte((byte)SqlType.Text);
-        var length = Encoding.UTF8.GetByteCount(slot.Text);
+        var length = Encoding.UTF8.GetByteCount(text);
         request.WriteVarint((ulong)length);
-        Encoding.UTF8.GetBytes(slot.Text, request.GetSpan(length));
+        Encoding.UTF8.GetBytes(text, request.GetSpan(length));
         request.Advance(length);
       }
       else
-        WireValue.Write(request, slot.Value);
+        WireList.Write(request, SqlList.From(slot.Source));
     }
   }
 

@@ -473,7 +473,7 @@ struct ParameterSlot
   public int Index;
   public string Name;
   public SqlValue Value;
-  public string Text;
+  public object Source;
 }
 
 /// <summary>A result column.</summary>

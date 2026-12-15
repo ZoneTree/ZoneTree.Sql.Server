@@ -299,6 +299,11 @@ on the same session and handle conflicts by retrying the complete transaction.
   that session can send a statement number and new parameters. Use `Step()` to
   read rows synchronously or `await StepAsync()` to read them asynchronously.
   Call `ResetAsync()` before rebinding and running the statement again.
+- **Collection parameters.** Prepare `SELECT * FROM orders WHERE customer_id IN @ids`
+  and call `statement.BindList("ids", ids)`. An array or `IReadOnlyList<T>` travels
+  as one typed parameter. Reuse the SQL when the list length changes. With ADO.NET,
+  use `command.Parameters.AddWithValue("@ids", ids)`. The same rules apply to `NOT IN`.
+  [Examples and NULL semantics](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/mapper.md#collection-parameters)
 - **Streaming results.** The server sends columnar batches at the reader's pace.
   Typed getters avoid boxing. `GetUtf8` lets you read text without allocating a string.
   Large text and binary values support incremental reads.

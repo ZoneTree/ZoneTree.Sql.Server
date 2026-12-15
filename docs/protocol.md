@@ -7,9 +7,8 @@ The code is in `src/Protocol/`, compiled into both the server and the client.
 
 ## Compatibility
 
-ZoneTree.Sql.Server 1.0.6 and its matching client use protocol version 1. Streaming imports are part of
-this version. Use the matching CLI and server together. The client sends `insert.import` directly and
-does not retry the file one statement at a time if the server rejects the operation.
+Protocol version 1 includes streaming imports and typed collection parameters. The client sends
+`insert.import` directly and reports any server error without retrying individual statements.
 
 The `hello` exchange selects a protocol version and any feature bits shared by both peers. An unknown
 operation fails with PureGate.Socket's `unsupported_operation`.
@@ -86,7 +85,44 @@ as `TEXT`. A `DATE` is from 0 to 3,652,058 (`DateOnly.DayNumber`), a `TIME` from
 day), a `TIMESTAMP` from 0 to 3,155,378,975,999,999,999 (`DateTime.Ticks`), and a decimal's flags hold its sign and
 a scale of at most 28; another value is malformed, and the request fails with `Protocol`.
 
-**Errors**: `code:varint constraint:u8 message:string syntax:u8`, then, when `syntax` is 1,
+### Collection parameters
+
+The right side of `IN @ids` or `NOT IN ?1` uses one key and one value. A collection
+is present even when empty. Omitting its binding or supplying a scalar fails with
+`Mismatch`. Parenthesized `IN (?1)` still takes a scalar.
+
+```text
+tag:u8 bodyLength:int32 count:varint [nulls] elements
+```
+
+- Set bit `0x20` in the element type tag. Types 1 through 10 are valid.
+  Set `0x80` when the null bitmap is present. No other flags are valid.
+- `bodyLength` counts all bytes after the length through the end of the last element,
+  including the count. The server skips this frame when it collects batch definitions.
+- The bitmap has `ceil(count / 8)` bytes. Bit `i % 8` of byte `i / 8` marks element
+  `i` as NULL, starting with the low bit. Leave unused high bits zero.
+- Write exactly `count` elements in order with no per-element tags. Include a slot
+  for each NULL, using zero or a zero-length byte string. A REAL NaN also means NULL.
+
+| Element type | Encoding per slot |
+| --- | --- |
+| INTEGER, TIME, TIMESTAMP | `int64` |
+| BOOLEAN | `u8` equal to 0 or 1 |
+| DATE | `int32` day number |
+| REAL | `double` |
+| DECIMAL | `decimal` |
+| UUID | `uuid` |
+| TEXT, BLOB | `bytes` with a varint length, UTF-8 for TEXT |
+
+For example, the empty INTEGER list is `21 01 00 00 00 00` in hex.
+The usual request size limit applies. The decoded collection arrays and null
+bitmaps in one item must also fit within `MaxPayloadBytes`. Count 8 bytes per
+numeric, boolean or temporal slot and 16 bytes for DECIMAL, UUID and byte slices.
+The server owns the decoded data until the statement or its cursor finishes.
+
+### Errors
+
+The error layout is `code:varint constraint:u8 message:string syntax:u8`, then, when `syntax` is 1,
 `reason:string position:varint line:varint column:varint`. The code is `ZoneTreeSqlErrorCode`, the constraint
 `ZoneTreeSqlConstraint`; a syntax error carries the message without its location (`reason`), so the client
 rebuilds an identical `SqlSyntaxException`.
@@ -169,7 +205,7 @@ key    = index:varint (from 1), or 0 then name:string
   A number is from 1 to 2,147,483,647, and the server holds only the numbers the client defined, whatever their values.
 - **Parameter keys** say what each value binds to, by index or by name, the way ZoneTree.Sql's ADO.NET command
   binds a command's parameters to each statement of its text. They are sent with a number's first use and when
-  they change; otherwise only the values. Parameters a statement has and the keys do not reach are NULL.
+  they change. Otherwise only the values travel. Unbound scalars are NULL. Each collection needs a binding.
 - **Definitions first.** The server applies every item's text and keys before it runs any item, so the client
   knows what the server holds even when the execution stops early. An item's keys apply again when it runs, so
   one request may repeat a statement with other keys.

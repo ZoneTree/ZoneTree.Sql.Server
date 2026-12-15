@@ -148,7 +148,8 @@ public sealed class ZoneTreeSqlClientParameter : DbParameter
         statement.AddBinding(index, name, SqlValue.Blob(segment.Array, segment.Offset, segment.Count), null);
         return;
       default:
-        statement.AddBinding(index, name, SqlValue.FromObject(v), null);
+        var scalar = SqlValue.FromParameter(v, out var list);
+        statement.AddBinding(index, name, scalar, list);
         return;
     }
   }

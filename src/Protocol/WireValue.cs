@@ -76,9 +76,8 @@ static class WireValue
   /// Reads a value. TEXT and BLOB bytes are copied into <paramref name="arena"/>, whose arrays the value then
   /// references, so it stays valid after the message's buffer is reused.
   /// </summary>
-  public static SqlValue Read(ref WireReader reader, ByteArena arena)
+  public static SqlValue Read(byte tag, ref WireReader reader, ByteArena arena)
   {
-    var tag = reader.ReadByte();
     var type = ReadType(tag);
     if ((tag & NullBit) != 0)
       return type == SqlType.Null ? SqlValue.Null : SqlValue.NullOf(type);
@@ -117,7 +116,7 @@ static class WireValue
   }
 
   /// <summary>The largest 64-bit form of a DATE (a day number), a TIME (ticks of the day) or a TIMESTAMP (ticks); the least is 0.</summary>
-  static long MaxOf(SqlType type) => type switch
+  public static long MaxOf(SqlType type) => type switch
   {
     SqlType.Date => DateOnly.MaxValue.DayNumber,
     SqlType.Time => TimeOnly.MaxValue.Ticks,
