@@ -72,6 +72,42 @@ public sealed partial class ZoneTreeSqlClientSession : IAsyncDisposable
     return new ZoneTreeSqlClientStatement(this, sql);
   }
 
+  /// <summary>
+  /// Borrows a prepared statement from the session's cache. Dispose the lease asynchronously
+  /// after use. Do not retain the statement. Its bindings and timeout are cleared on return.
+  /// </summary>
+  public StatementLease LeaseStatement(string sql)
+  {
+    ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
+    return new StatementLease(RentStatement(sql));
+  }
+
+  /// <summary>Exclusive use of a cached statement until the lease is disposed.</summary>
+  public readonly struct StatementLease : IAsyncDisposable
+  {
+    readonly ZoneTreeSqlClientStatement statement;
+    readonly long generation;
+
+    internal StatementLease(ZoneTreeSqlClientStatement statement)
+    {
+      this.statement = statement;
+      generation = ++statement.LeaseGeneration;
+    }
+
+    /// <summary>The borrowed statement. Only valid while this lease is active.</summary>
+    public ZoneTreeSqlClientStatement Statement => statement != null && statement.LeaseGeneration == generation
+        ? statement : throw new ObjectDisposedException(nameof(StatementLease));
+
+    /// <summary>Ends any open cursor before returning the statement to its session.</summary>
+    public async ValueTask DisposeAsync()
+    {
+      if (statement == null || statement.LeaseGeneration != generation) return;
+      ++statement.LeaseGeneration;
+      await statement.ResetAsync().ConfigureAwait(false);
+      statement.Session.ReturnStatement(statement);
+    }
+  }
+
   /// <summary>Runs every statement of the text; returns the rows the last INSERT, UPDATE or DELETE changed.</summary>
   public ValueTask<long> ExecuteAsync(string sql, params object[] parameters) =>
       Cached(sql, parameters).ExecuteAsync();

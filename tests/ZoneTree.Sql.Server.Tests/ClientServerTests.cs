@@ -8,6 +8,28 @@ namespace ZoneTree.Sql.Server.Tests;
 public sealed class ClientServerTests : ServerTestBase
 {
   [Test]
+  public async Task LeaseEndsCursorAndReturnsOnceWithCleanBindings()
+  {
+    const string sql = "SELECT ?1 UNION ALL SELECT ?1";
+    var lease = Session.LeaseStatement(sql);
+    var oldCopy = lease;
+    var first = lease.Statement;
+    first.Timeout = TimeSpan.FromSeconds(5);
+    first.Bind(1, 42);
+    Assert.That(await first.StepAsync(), Is.True);
+    await lease.DisposeAsync();
+    await using var next = Session.LeaseStatement(sql);
+    Assert.That(next.Statement, Is.SameAs(first));
+    Assert.Throws<ObjectDisposedException>(() => _ = oldCopy.Statement);
+    await oldCopy.DisposeAsync();
+    await using var concurrent = Session.LeaseStatement(sql);
+    Assert.That(concurrent.Statement, Is.Not.SameAs(first));
+    Assert.That(next.Statement.Timeout, Is.EqualTo(TimeSpan.Zero));
+    Assert.That(await next.Statement.StepAsync(), Is.True);
+    Assert.That(next.Statement.IsNull(0), Is.True);
+  }
+
+  [Test]
   public async Task HelloReportsVersions()
   {
     Assert.That(Client.ProtocolVersion, Is.EqualTo(1));

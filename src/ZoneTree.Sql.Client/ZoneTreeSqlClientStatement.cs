@@ -30,6 +30,9 @@ public sealed class ZoneTreeSqlClientStatement : IAsyncDisposable
   /// <summary>The statement's SQL text.</summary>
   public string Sql { get; }
 
+  // A copy of an old lease must never return the statement a second time.
+  internal long LeaseGeneration;
+
   /// <summary>The session the statement runs in.</summary>
   public ZoneTreeSqlClientSession Session { get; }
 
