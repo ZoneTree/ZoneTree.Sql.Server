@@ -284,8 +284,7 @@ public sealed class ZoneTreeSqlClientCommand : DbCommand
   /// still open closes first.
   /// </summary>
   public new ZoneTreeSqlClientDataReader ExecuteReader(CommandBehavior behavior) =>
-      (ZoneTreeSqlClientDataReader)RunReaderAsync(behavior, CancellationToken.None,
-          synchronous: !Thread.CurrentThread.IsThreadPoolThread).GetAwaiter().GetResult();
+      (ZoneTreeSqlClientDataReader)RunReaderAsync(behavior, CancellationToken.None, synchronous: true).GetAwaiter().GetResult();
 
   /// <inheritdoc/>
   protected override DbDataReader ExecuteDbDataReader(CommandBehavior behavior) => ExecuteReader(behavior);

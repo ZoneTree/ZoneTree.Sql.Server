@@ -118,7 +118,8 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
 
   /// <summary>Sends the statements and reads the response, positioned before its first result.</summary>
   public ValueTask StartAsync(CancellationToken cancellationToken, bool synchronous = false) =>
-      SendAsync(0, 0, cancellationToken, synchronous);
+      // Only a dedicated caller waits directly on the socket. Pool workers use cooperative blocking.
+      SendAsync(0, 0, cancellationToken, synchronous && !Thread.CurrentThread.IsThreadPoolThread);
 
   [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
   async ValueTask SendAsync(int startItem, int startStatement, CancellationToken cancellationToken, bool synchronous = false)
@@ -296,6 +297,17 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
     session.LastInsertRowid = LastInsertRowid;
     if (IsDml)
       session.Changes = Changes;
+  }
+
+  // A buffered step never crosses a batch boundary. ReadAsync owns advancing
+  // past the last row, including retention of any open large-value streams.
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  public bool TryReadBuffered()
+  {
+    if (!hasRows || Row + 1 >= Batch.Rows)
+      return false;
+    ++Row;
+    return true;
   }
 
   /// <summary>Moves to the next row of the current result; false after the last.</summary>
@@ -625,6 +637,7 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
   public bool IsNull(int column) => Batch.IsNull(column, Row);
 
   /// <summary>The current row's value. TEXT and BLOB values point into the response: no copy.</summary>
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public SqlValue GetValue(int column)
   {
     var batch = Batch;

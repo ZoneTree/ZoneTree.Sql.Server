@@ -5,8 +5,8 @@ namespace ZoneTree.Sql.Protocol;
 
 /// <summary>
 /// The PureGate.Socket codec of the protocol. Messages are written into a <see cref="WireBuffer"/> by their
-/// owner; the codec copies the written bytes into the pooled buffer PureGate.Socket sends from. Received
-/// payloads are read in place, never through the codec.
+/// owner. Synchronous requests and execute replies pass their written bytes directly. Other messages
+/// use the codec to copy into the transport's send buffer. Received payloads are read in place.
 /// </summary>
 sealed class SqlWireCodec : ISocketMessageCodec
 {

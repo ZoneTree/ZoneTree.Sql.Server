@@ -296,8 +296,9 @@ on the same session and handle conflicts by retrying the complete transaction.
   per concurrent operation. Each session runs one request at a time and keeps its
   own transaction, temporary tables and settings.
 - **Prepared statements.** The first execution sends SQL text. Later executions in
-  that session can send a statement number and new parameters. Call `ResetAsync()`
-  before rebinding and stepping through the next result.
+  that session can send a statement number and new parameters. Use `Step()` to
+  read rows synchronously or `await StepAsync()` to read them asynchronously.
+  Call `ResetAsync()` before rebinding and running the statement again.
 - **Streaming results.** The server sends columnar batches at the reader's pace.
   Typed getters avoid boxing. `GetUtf8` lets you read text without allocating a string.
   Large text and binary values support incremental reads.

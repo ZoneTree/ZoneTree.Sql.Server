@@ -232,7 +232,7 @@ public sealed class ZoneTreeSqlClient : IAsyncDisposable
     try
     {
       result = synchronous
-          ? peer.Request(service, operation, request, cancellationToken)
+          ? peer.RequestBuffer(service, operation, new ArraySegment<byte>(request.Array, 0, request.Length), cancellationToken)
           : await peer.RequestAsync(service, operation, request, cancellationToken).ConfigureAwait(false);
     }
     catch (Exception e) when (e is not OperationCanceledException and not ZoneTreeSqlException)

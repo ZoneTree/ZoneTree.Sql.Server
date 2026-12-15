@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using PureGate.Socket.Protocol;
@@ -30,7 +31,17 @@ sealed partial class ServerSession
   // By number: a number costs only its statement, whatever its value, so a request cannot make the session hold
   // more than it defines.
   readonly Dictionary<int, ServerStatement> statements = [];
-  readonly WireBuffer response = new(1024);
+  // The session gate serializes execution, but a write can still be in progress
+  // when the next request enters. Only the transport can release a sent buffer.
+  sealed class ReplyBuffer() : WireBuffer(1024), IMemoryOwner<byte>
+  {
+    public volatile bool Sending;
+
+    Memory<byte> IMemoryOwner<byte>.Memory => Array;
+    void IDisposable.Dispose() => Sending = false;
+  }
+
+  ReplyBuffer response = new();
   readonly BatchWriter batch = new();
   readonly Func<ZoneTreeSqlSession, int> atomicBody;
   readonly ServerCore core;
@@ -100,14 +111,8 @@ sealed partial class ServerSession
   /// Runs an execute request. Its layout (docs/protocol.md): flags, [attempts], timeout in milliseconds, the
   /// first batch's byte budget, the item count, then the items.
   /// </summary>
-  [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-  public async ValueTask<SocketResponse> ExecuteAsync(ReadOnlyMemory<byte> payload, int offset, CancellationToken cancellationToken)
-  {
-    await ExecuteCoreAsync(payload, offset, cancellationToken).ConfigureAwait(false);
-    // The codec copies the response when PureGate.Socket sends it; the client sends this session's next
-    // request only after it has the response, so the buffer is not reused before then.
-    return SocketResponse.Success(SqlWireCodec.Instance, response);
-  }
+  public ValueTask<SocketResponse> ExecuteAsync(ReadOnlyMemory<byte> payload, int offset, CancellationToken cancellationToken) =>
+      ExecuteCoreAsync(payload, offset, cancellationToken, send: true);
 
   /// <summary>The statements the session holds prepared.</summary>
   internal int StatementCount => statements.Values.Count(s => s.Statements.Count > 0);
@@ -119,12 +124,14 @@ sealed partial class ServerSession
   internal BatchWriter Batch => batch;
 
   /// <summary>Runs an execute request, writing its response into <see cref="Response"/>.</summary>
-  [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
-  internal async ValueTask ExecuteCoreAsync(ReadOnlyMemory<byte> payload, int offset, CancellationToken cancellationToken)
+  [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+  internal async ValueTask<SocketResponse> ExecuteCoreAsync(ReadOnlyMemory<byte> payload, int offset, CancellationToken cancellationToken, bool send = false)
   {
     await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
     try
     {
+      if (response.Sending)
+        response = new ReplyBuffer();
       response.Clear();
       sentColumns.Clear();
       response.WriteByte((byte)WireStatus.Ok);
@@ -189,6 +196,10 @@ sealed partial class ServerSession
         response.WriteByte((byte)WireStatus.Error);
         WireError.Write(response, e);
       }
+      if (!send)
+        return null;
+      response.Sending = true;
+      return SocketResponse.SuccessOwned(response, response.Length);
     }
     finally
     {

@@ -201,10 +201,26 @@ public sealed class ZoneTreeSqlClientStatement : IAsyncDisposable
   // ───────────────────────────── Execution ─────────────────────────────
 
   /// <summary>
+  /// Advances to the next row, waiting for the server when necessary. Returns false after the last row
+  /// until <see cref="ResetAsync"/> is called. Shares the current position with <see cref="StepAsync"/>.
+  /// </summary>
+  public bool Step(CancellationToken cancellationToken = default)
+  {
+    if (done)
+      return false;
+    if (execution is { Active: true } current && current.TryReadBuffered())
+      return true;
+    return RemoteValue.Wait(StepCoreAsync(cancellationToken, synchronous: true));
+  }
+
+  /// <summary>
   /// Advances to the next row; false when there are no more. The first call runs the statement on the server.
   /// Within a batch of rows it completes at once.
   /// </summary>
-  public ValueTask<bool> StepAsync(CancellationToken cancellationToken = default)
+  public ValueTask<bool> StepAsync(CancellationToken cancellationToken = default) =>
+      StepCoreAsync(cancellationToken, synchronous: false);
+
+  ValueTask<bool> StepCoreAsync(CancellationToken cancellationToken, bool synchronous)
   {
     if (done)
       return new ValueTask<bool>(false);
@@ -218,7 +234,7 @@ public sealed class ZoneTreeSqlClientStatement : IAsyncDisposable
       // returned is a pooled box, which taking the result returns to its pool. So it is read here once, not returned.
       return read.Result ? new ValueTask<bool>(true) : StepSlowAsync(default, cancellationToken);
     }
-    return StartAsync(cancellationToken);
+    return StartAsync(cancellationToken, synchronous);
   }
 
   [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
@@ -237,11 +253,11 @@ public sealed class ZoneTreeSqlClientStatement : IAsyncDisposable
   }
 
   [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-  async ValueTask<bool> StartAsync(CancellationToken cancellationToken)
+  async ValueTask<bool> StartAsync(CancellationToken cancellationToken, bool synchronous)
   {
     var execution = Execution;
     execution.Set(this, Timeout);
-    await execution.StartAsync(cancellationToken).ConfigureAwait(false);
+    await execution.StartAsync(cancellationToken, synchronous).ConfigureAwait(false);
     while (await execution.NextResultAsync(cancellationToken).ConfigureAwait(false))
     {
       if (await execution.ReadAsync(cancellationToken).ConfigureAwait(false))
@@ -315,6 +331,7 @@ public sealed class ZoneTreeSqlClientStatement : IAsyncDisposable
   /// The current row's value. TEXT and BLOB values point into the response: no copy. A large value the server sent
   /// as a reference is read from the server whole, once, as an embedded statement reads a value stored out of row.
   /// </summary>
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public SqlValue GetValue(int column) => Current.GetValue(column);
 
   /// <summary>The value as an integer, converted as <see cref="ZoneTreeSqlStatement.GetInt64"/> converts it; NULL reads as 0.</summary>

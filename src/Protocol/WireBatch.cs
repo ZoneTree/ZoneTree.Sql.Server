@@ -638,6 +638,7 @@ sealed class BatchView
   }
 
   /// <summary>The 64-bit form of an INTEGER, BOOLEAN, DATE, TIME or TIMESTAMP value; a REAL truncated.</summary>
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public long GetInt64(int column, int row)
   {
     ref var c = ref columns[column];
@@ -653,6 +654,7 @@ sealed class BatchView
     };
   }
 
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public double GetDouble(int column, int row)
   {
     ref var c = ref columns[column];
@@ -672,6 +674,7 @@ sealed class BatchView
   }
 
   /// <summary>Where a TEXT or BLOB value lies in <see cref="Array"/>.</summary>
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public int GetBytes(int column, int row, out int length)
   {
     ref var c = ref columns[column];
@@ -688,6 +691,7 @@ sealed class BatchView
   }
 
   /// <summary>The value; TEXT and BLOB reference the batch's array.</summary>
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public SqlValue GetValue(int column, int row)
   {
     ref var c = ref columns[column];
@@ -696,7 +700,9 @@ sealed class BatchView
     switch (c.Type)
     {
       case SqlType.Integer:
-        return SqlValue.Integer(GetInt64(column, row));
+      case SqlType.Time:
+      case SqlType.Timestamp:
+        return SqlValue.FromInt64(c.Type, BinaryPrimitives.ReadInt64LittleEndian(array.AsSpan(c.Data + row * 8, 8)));
       case SqlType.Real:
         return SqlValue.Real(GetDouble(column, row));
       case SqlType.Decimal:

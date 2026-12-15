@@ -8,7 +8,7 @@ namespace ZoneTree.Sql.Protocol;
 /// A growable byte buffer that messages are written into, reused message after message by its owner (a session,
 /// a statement, a stream). Integers are little-endian; lengths and counts are unsigned LEB128 varints.
 /// </summary>
-sealed class WireBuffer
+class WireBuffer
 {
   /// <summary>Past this capacity, <see cref="Clear"/> lets the array go, so one large message does not keep its memory.</summary>
   const int RetainedCapacity = 1024 * 1024;

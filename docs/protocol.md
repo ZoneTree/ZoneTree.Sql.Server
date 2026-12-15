@@ -7,7 +7,7 @@ The code is in `src/Protocol/`, compiled into both the server and the client.
 
 ## Compatibility
 
-ZoneTree.Sql.Server 1.0.5 and its matching client use protocol version 1. Streaming imports are part of
+ZoneTree.Sql.Server 1.0.6 and its matching client use protocol version 1. Streaming imports are part of
 this version. Use the matching CLI and server together. The client sends `insert.import` directly and
 does not retry the file one statement at a time if the server rejects the operation.
 

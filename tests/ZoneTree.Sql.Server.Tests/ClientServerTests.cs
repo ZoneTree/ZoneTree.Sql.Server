@@ -43,6 +43,63 @@ public sealed class ClientServerTests : ServerTestBase
   }
 
   [Test]
+  public async Task SynchronousStepSharesPositionAndResetsWithStepAsync()
+  {
+    await using var query = Session.Prepare("SELECT ?1 UNION ALL SELECT 42");
+    query.Bind(1, 7);
+    Assert.That(query.Step(), Is.True);
+    Assert.That(query.GetInt64(0), Is.EqualTo(7));
+    Assert.That(await query.StepAsync(), Is.True);
+    Assert.That(query.GetInt64(0), Is.EqualTo(42));
+    Assert.That(query.Step(), Is.False);
+    Assert.That(query.Step(), Is.False);
+    await query.ResetAsync();
+    query.Bind(1, 8);
+    Assert.That(await query.StepAsync(), Is.True);
+    Assert.That(query.GetInt64(0), Is.EqualTo(8));
+    Assert.That(query.Step(), Is.True);
+    Assert.That(query.GetInt64(0), Is.EqualTo(42));
+    Assert.That(await query.StepAsync(), Is.False);
+  }
+
+  [Test]
+  public async Task SynchronousStepPropagatesErrorsAndCancellation()
+  {
+    await using var bad = Session.Prepare("SELECT * FROM missing_table");
+    Assert.Throws<ZoneTreeSqlException>(() => bad.Step());
+    await using var query = Session.Prepare("SELECT 42");
+    Assert.Catch<OperationCanceledException>(() => query.Step(new CancellationToken(canceled: true)));
+    await query.ResetAsync();
+    Assert.That(query.Step(), Is.True);
+    Assert.That(query.GetInt64(0), Is.EqualTo(42));
+  }
+
+  [Test]
+  public async Task BufferedStepsPreserveValuesAcrossResultsAndSessionReuse()
+  {
+    await Session.ExecuteAsync("CREATE TABLE vals (id INTEGER PRIMARY KEY, s TEXT, b BLOB, stamp TIMESTAMP)");
+    var stamp = new DateTime(2026, 12, 11, 13, 14, 15).AddTicks(1234567);
+    await Session.ExecuteAsync("INSERT INTO vals VALUES (1, 'kept', ?1, ?2), (2, NULL, NULL, NULL)", new byte[] { 1, 2, 3 }, stamp);
+    await using var query = Session.Prepare("SELECT * FROM vals ORDER BY id; SELECT 99");
+    Assert.That(await query.StepAsync(), Is.True);
+    var text = query.GetValue(1);
+    var blob = query.GetValue(2);
+    Assert.That(query.GetValue(3).Int64, Is.EqualTo(stamp.Ticks));
+    Assert.That(query.Step(), Is.True);
+    Assert.That(query.GetValue(0).Int64, Is.EqualTo(2));
+    Assert.That(query.GetValue(1).IsNull, Is.True);
+    Assert.That(query.GetValue(2).IsNull, Is.True);
+    Assert.That(query.GetValue(3).IsNull, Is.True);
+    Assert.That(query.Step(), Is.True);
+    Assert.That(query.GetValue(0).Int64, Is.EqualTo(99));
+    Assert.That(query.Step(), Is.False);
+    await query.ResetAsync();
+    Assert.That(await Session.ExecuteScalarAsync("SELECT 123"), Is.EqualTo(123L));
+    Assert.That(text.Span.ToArray(), Is.EqualTo("kept"u8.ToArray()));
+    Assert.That(blob.Span.ToArray(), Is.EqualTo(new byte[] { 1, 2, 3 }));
+  }
+
+  [Test]
   public async Task EveryTypeRoundTrips()
   {
     await Session.ExecuteAsync("""
@@ -514,6 +571,21 @@ public sealed class OneRowBatchTests : ServerTestBase
   {
     options.FirstBatchBytes = 1;
     options.StreamBatchBytes = 1;
+  }
+
+  [Test]
+  public async Task SynchronousStepReadsStreamedRowsAndContinuesTheScript()
+  {
+    await using var query = Session.Prepare("SELECT value FROM generate_series(1, 32); SELECT 33");
+    var values = await Task.Factory.StartNew(() =>
+    {
+      var rows = new List<long>();
+      while (query.Step())
+        rows.Add(query.GetInt64(0));
+      return rows;
+    }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+    Assert.That(values, Is.EqualTo(Enumerable.Range(1, 33).Select(i => (long)i)));
+    Assert.That(query.Step(), Is.False);
   }
 
   [Test]
