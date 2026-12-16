@@ -6,13 +6,9 @@ namespace ZoneTree.Sql.Server.Tests;
 /// <summary>The server's meter and its slow-statement log.</summary>
 public sealed class MetricsTests : ServerTestBase
 {
-  readonly ConcurrentQueue<ZoneTreeSqlSlowStatement> slow = new();
+  ZoneTreeSqlServerOptions options;
 
-  protected override void Configure(ZoneTreeSqlServerOptions options)
-  {
-    options.SlowStatementThreshold = TimeSpan.FromMilliseconds(50);
-    options.SlowStatementLog = slow.Enqueue;
-  }
+  protected override void Configure(ZoneTreeSqlServerOptions options) => this.options = options;
 
   [Test]
   public async Task TheMeterCountsStatementsRowsAndErrors()
@@ -87,24 +83,30 @@ public sealed class MetricsTests : ServerTestBase
   [Test]
   public async Task SlowStatementsAreReported()
   {
-    await Session.ExecuteAsync("SELECT 1");
+    var slow = new ConcurrentQueue<ZoneTreeSqlSlowStatement>();
+    options.SlowStatementLog = slow.Enqueue;
+    await Session.ExecuteAsync("CREATE TABLE slow_rows (x INTEGER)");
+    Assert.That(slow, Is.Empty, "Logging is off by default.");
+
+    // Change the threshold around the same request so the test is independent of query speed.
+    const string query = "SELECT 1";
+    options.SlowStatementThreshold = TimeSpan.MaxValue;
+    await Session.ExecuteScalarAsync(query);
     Assert.That(slow, Is.Empty);
-    // A recursive query steps its rows one at a time, with no parallel or vector shortcut: 200,000 of them take
-    // about five times the threshold here (a count of a plain series can finish within it).
-    await Session.ExecuteScalarAsync(
-        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 200000) SELECT count(*) FROM c");
+
+    options.SlowStatementThreshold = TimeSpan.FromTicks(1);
+    await Session.ExecuteScalarAsync(query);
     Assert.That(slow, Has.Count.EqualTo(1));
-    slow.TryPeek(out var report);
-    Assert.That(report.Sql, Does.Contain("WITH RECURSIVE"));
+    slow.TryDequeue(out var report);
+    Assert.That(report.Sql, Is.EqualTo(query));
     Assert.That(report.Database, Is.EqualTo("main"));
     Assert.That(report.Client, Does.StartWith("127.0.0.1:"));
-    Assert.That(report.Duration, Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(50)));
+    Assert.That(report.Duration, Is.GreaterThanOrEqualTo(options.SlowStatementThreshold));
     Assert.That(report.Error, Is.Null);
 
-    // A statement run without its rows (ExecuteAsync, ADO.NET's ExecuteNonQuery) is reported with its text too.
-    await Session.ExecuteAsync("CREATE TABLE IF NOT EXISTS slow_rows (x INTEGER)");
-    await Session.ExecuteAsync(
-        "INSERT INTO slow_rows WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 200000) SELECT x FROM c");
-    Assert.That(slow.Select(r => r.Sql), Has.Some.Contains("INSERT INTO slow_rows"));
+    // ExecuteAsync discards rows but must still report the statement text.
+    const string insert = "INSERT INTO slow_rows VALUES (1)";
+    await Session.ExecuteAsync(insert);
+    Assert.That(slow.Select(r => r.Sql), Is.EqualTo(new[] { insert }));
   }
 }

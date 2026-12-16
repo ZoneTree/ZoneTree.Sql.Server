@@ -2,12 +2,14 @@
 
 # ZoneTree.Sql.Server
 
-[![NuGet Server](https://img.shields.io/nuget/v/ZoneTree.Sql.Server.svg?label=ZoneTree.Sql.Server)](https://www.nuget.org/packages/ZoneTree.Sql.Server/)
-[![NuGet Client](https://img.shields.io/nuget/v/ZoneTree.Sql.Client.svg?label=ZoneTree.Sql.Client)](https://www.nuget.org/packages/ZoneTree.Sql.Client/)
-[![Build and Test](https://github.com/ZoneTree/ZoneTree.Sql.Server/actions/workflows/dotnet.yml/badge.svg)](https://github.com/ZoneTree/ZoneTree.Sql.Server/actions/workflows/dotnet.yml)
+<!-- Keep SVG badges and charts unlinked. Use text links for navigation. -->
+
+![NuGet Server](https://img.shields.io/nuget/v/ZoneTree.Sql.Server.svg?label=ZoneTree.Sql.Server)
+![NuGet Client](https://img.shields.io/nuget/v/ZoneTree.Sql.Client.svg?label=ZoneTree.Sql.Client)
+![Build and Test](https://github.com/ZoneTree/ZoneTree.Sql.Server/actions/workflows/dotnet.yml/badge.svg)
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
 ![.NET](https://img.shields.io/badge/.NET-10%20%7C%2011-512BD4.svg)
-[![Join Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/d9aDtzVNNv)
+![Join Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)
 
 **ZoneTree.Sql.Server is a high-performance relational database server with
 concurrent writers, parallel queries and serializable transactions by default.**
@@ -32,7 +34,7 @@ for other languages.
 
 Across Sakila, Northwind and Employees, ZoneTree.Sql.Server beat PostgreSQL and
 MySQL on median latency for **52 of 52 query cases**, both prepared and ad hoc. With
-20 readers, it completed **1_333_203 employee lookups per second**.
+20 readers, it completed **1_377_316 employee lookups per second**.
 It also loaded **3_919_015 Employees rows in 3.11 seconds**. These tests ran over
 loopback TCP. The [import comparison](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf-imports.md)
 used SQL dumps with one `INSERT` per row.
@@ -200,16 +202,16 @@ report includes two more queries that fetch every column of a film.
 ![Prepared query speedups against the faster of PostgreSQL and MySQL for each query.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql.Server/main/docs/images/readme-queries.svg)
 
 Returning the highest salary for each of **300_024 employees** took ZoneTree.Sql.Server
-**22.15 ms**, PostgreSQL 205.40 ms and MySQL 202.88 ms. A prepared film title lookup
-took 7.84 µs, 11.32 µs and 11.58 µs, respectively. Small differences can vary between runs.
+**21.25 ms**, PostgreSQL 213.50 ms and MySQL 203.09 ms. A prepared film title lookup
+took 6.89 µs, 16.25 µs and 20.11 µs, respectively. Small differences can vary between runs.
 
 [All median and p95 timings](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf-query.md#full-results) · [Run the comparisons](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf-query.md#run-the-benchmarks)
 
 ### Concurrent readers
 
-With 20 readers, ZoneTree.Sql.Server completed **565_394 four-table order lookups
-per second**. PostgreSQL completed 209_026 and MySQL completed 49_908. Employee
-lookups reached **1_333_203 queries per second** with 20 readers.
+With 20 readers, ZoneTree.Sql.Server completed **554_846 four-table order lookups
+per second**. PostgreSQL completed 209_009 and MySQL completed 49_278. Employee
+lookups reached **1_377_316 queries per second** with 20 readers.
 
 ![Queries per second across six reader counts for the film range, order details and employee lookups.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql.Server/main/docs/images/server-readers.svg)
 
