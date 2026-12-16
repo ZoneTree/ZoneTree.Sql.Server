@@ -14,7 +14,7 @@ static class Systemd
   const int FirstListenDescriptor = 3;
 
   /// <summary>Tells the service manager a state, such as <c>READY=1</c>, when <c>NOTIFY_SOCKET</c> names one.</summary>
-  public static bool Notify(string state) => Notify(Environment.GetEnvironmentVariable("NOTIFY_SOCKET"), state);
+  public static bool Notify(string state) => OperatingSystem.IsLinux() && Notify(Environment.GetEnvironmentVariable("NOTIFY_SOCKET"), state);
 
   /// <summary>
   /// Sends a state as one datagram on the Unix socket at <paramref name="socket"/>: a path, or an abstract name
@@ -46,6 +46,8 @@ static class Systemd
   /// </summary>
   public static List<Socket> ListenSockets(Func<string, string> environment)
   {
+    if (!OperatingSystem.IsLinux())
+      return [];
     var count = environment("LISTEN_FDS");
     if (count == null)
       return [];

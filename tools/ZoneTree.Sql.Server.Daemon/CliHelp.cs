@@ -60,7 +60,14 @@ sealed partial class CliTerminal
   {
     var exe = Cli.Executable;
     Title();
-    if (OperatingSystem.IsLinux() && Cli.IsNative)
+    if (OperatingSystem.IsWindows() && Cli.IsNative)
+    {
+      Section("Windows service");
+      Example($"{exe} install --dry-run");
+      Example($"{exe} status");
+      Example($"{exe} logs --follow");
+    }
+    else if (OperatingSystem.IsLinux() && Cli.IsNative)
     {
       if (File.Exists(new LinuxHost().UnitPath))
       {
@@ -71,7 +78,7 @@ sealed partial class CliTerminal
       else
       {
         Section("Install as a service");
-        Example($"sudo {exe} install");
+        Example($"{Cli.Elevate}{exe} install");
       }
     }
     Section("Run locally");
@@ -101,6 +108,8 @@ sealed partial class CliTerminal
   public int Help(string topic)
   {
     var exe = Cli.Executable;
+    var windows = OperatingSystem.IsWindows();
+    var service = windows ? "Windows service" : "systemd service";
     switch (topic)
     {
       case null or "help" or "--help" or "-h":
@@ -108,9 +117,9 @@ sealed partial class CliTerminal
         Section("Local server");
         Item("init", "Create a database and its first administrator.");
         Item("run", "Start the server in the foreground.");
-        Section("Linux service");
-        Item("install", "Set up systemd with the wizard or flags.");
-        Item("status", "Show the service state and listening addresses.");
+        Section(windows ? "Windows service" : "Linux service");
+        Item("install", $"Set up a {service} with the wizard or flags.");
+        Item("status", windows ? "Show service state, startup and data paths." : "Show the service state and listening addresses.");
         Item("logs [--follow]", "Read recent log entries or follow them live.");
         Item("start, stop, restart", "Control the service.");
         Item("upgrade", "Install a new release and restart a running server.");
@@ -144,56 +153,79 @@ sealed partial class CliTerminal
         break;
 
       case "install":
-        Title("Install a systemd service");
+        Title($"Install a {service}");
         Section("Interactive setup");
-        Example($"sudo {exe} install");
+        if (windows)
+          Detail("Open PowerShell as Administrator.");
+        Example($"{Cli.Elevate}{exe} install");
         Blank();
         Detail("Supply any settings you already know. The wizard asks for the rest and shows a plan before applying changes.");
         Section("Service");
-        Item("--bin-dir <dir>", "Executable directory [/usr/local/bin]. Use a root-owned path without group or public write access.", 27);
-        Item("--data <dir>", "Absolute path [/var/lib/ztsqld]. The wizard asks before changing directory access.", 27);
-        Item("--service-user <user>", "Linux service account [ztsqld]", 27);
-        Item("--grant-data-access", "Allow changing this directory's group to the service account's primary group and granting it rwx when needed. Keeps the owner, parents and contents unchanged.", 27);
-        Item("--take-system-ownership", "Transfer an existing _system directory and its contents to the service account and make _system private (0700). Application databases are checked separately and left unchanged.", 27);
+        if (OperatingSystem.IsWindows())
+        {
+          Item("--bin-dir <dir>", $"Protected executable directory [{WindowsPaths.DefaultBin}]", 27);
+          Item("--data <dir>", $"Local data directory [{WindowsPaths.DefaultData}]", 27);
+          Item("--grant-data-access", "Replace the data and _system directory permissions to allow only the service, Administrators and SYSTEM.", 27);
+          Detail($"The service runs as {WindowsService.Account}. Grant this account read access to any TLS files.");
+        }
+        else
+        {
+          Item("--bin-dir <dir>", "Executable directory [/usr/local/bin]. Use a root-owned path without group or public write access.", 27);
+          Item("--data <dir>", "Absolute path [/var/lib/ztsqld]. The wizard asks before changing directory access.", 27);
+          Item("--service-user <user>", "Linux service account [ztsqld]", 27);
+          Item("--grant-data-access", "Allow changing this directory's group to the service account's primary group and granting it rwx when needed. Keeps the owner, parents and contents unchanged.", 27);
+          Item("--take-system-ownership", "Transfer an existing _system directory and its contents to the service account and make _system private (0700). Application databases are checked separately and left unchanged.", 27);
+        }
         Item("--no-start", "Skip starting the service now.", 27);
         Item("--no-enable", "Skip automatic startup at boot.", 27);
         Section("New data directory");
         Item("--admin <name>", "First database administrator [admin]", 27);
         Item("--admin-password-file <file>", "One line in a protected file. Takes precedence over ZTSQLD_ADMIN_PASSWORD.", 27);
         ListenerHelp();
-        Detail("A new data directory uses mode 0750. The account needs access through parent directories, read and write access to the data, and readable TLS files.");
-        Detail("To reuse existing data, omit administrator and listener options. For socket activation, use the manual systemd units.");
-        Section("Unattended setup");
-        Example($"sudo {exe} install --non-interactive \\");
-        Example("  --admin-password-file /run/secrets/ztsqld");
+        if (windows)
+        {
+          Detail("Omit administrator and listener options when reusing existing data. Choose a separate executable directory outside the data directory.");
+          Section("Unattended setup");
+          Example($@"{exe} install --non-interactive --admin-password-file C:\secrets\ztsqld.txt");
+        }
+        else
+        {
+          Detail("A new data directory uses mode 0750. The account needs access through parent directories, read and write access to the data, and readable TLS files.");
+          Detail("To reuse existing data, omit administrator and listener options. For socket activation, use the manual systemd units.");
+          Section("Unattended setup");
+          Example($"{Cli.Elevate}{exe} install --non-interactive \\");
+          Example("  --admin-password-file /run/secrets/ztsqld");
+        }
         break;
 
       case "upgrade":
-        Title("Upgrade the systemd service");
+        Title($"Upgrade the {service}");
         Section("From the new release");
-        Example($"sudo {exe} upgrade");
+        Example($"{Cli.Elevate}{exe} upgrade");
         Blank();
         Detail("Drain a running server, replace its executable and wait for it to report ready. A stopped service stays stopped.");
         Detail("Back up the data first. If startup fails, rollback restores the previous executable only.");
         break;
 
       case "uninstall":
-        Title("Remove the systemd service");
+        Title($"Remove the {service}");
         Section("Keep your data");
-        Example($"sudo {exe} uninstall");
+        Example($"{Cli.Elevate}{exe} uninstall");
         Blank();
-        Detail("Stop and disable the service, then remove the unit and executable. Keep the service account, databases, configuration and backups.");
+        Detail(windows ? "Remove the service registration and executable. Keep databases, configuration and backups."
+            : "Stop and disable the service, then remove the unit and executable. Keep the service account, databases, configuration and backups.");
         Section("Erase the data directory");
-        Example($"sudo {exe} uninstall --purge");
+        Example($"{Cli.Elevate}{exe} uninstall --purge");
         Blank();
         Note("Permanently deletes all data, including backups.");
-        Detail("Type the exact directory path to confirm. Purge refuses mount points, directories containing mounts, and data the service account cannot delete.");
+        Detail(windows ? "Type the exact directory path to confirm. Purge refuses links, junctions and mounted directories."
+            : "Type the exact directory path to confirm. Purge refuses mount points, directories containing mounts, and data the service account cannot delete.");
         break;
 
       case "start" or "stop" or "restart" or "status" or "logs":
-        Title("Linux / systemd");
+        Title(ServicePlatform);
         Section("Usage");
-        var sudo = topic is "status" or "logs" ? "" : "sudo ";
+        var sudo = topic is "status" or "logs" ? "" : Cli.Elevate;
         Example($"{sudo}{exe} {topic}");
         Blank();
         Detail(topic switch
@@ -202,7 +234,7 @@ sealed partial class CliTerminal
           "stop" => "Drain active sessions, checkpoint databases and stop the server.",
           "restart" => "Stop the server gracefully, then start with the current configuration.",
           "status" => "Show the service state, startup setting and process details. Returns zero when running.",
-          _ => "Show the last 50 journal entries for ztsqld.service."
+          _ => windows ? "Show the last 50 ztsqld entries in the Windows Application log." : "Show the last 50 journal entries for ztsqld.service."
         });
         if (topic == "logs")
         {
@@ -245,7 +277,7 @@ sealed partial class CliTerminal
     Title("Run a foreground server");
     Section("Usage");
     Example($"{Cli.Executable} run --data ./data");
-    Example($"{Cli.Executable} run --config /etc/ztsqld.json");
+    Example($"{Cli.Executable} run --config " + (OperatingSystem.IsWindows() ? @"C:\ProgramData\ZoneTree.Sql\ztsqld.json" : "/etc/ztsqld.json"));
     Blank();
     Detail("With a configuration, run is optional. The server opens databases/<name> directories and <name>.ztdb files for users in _system.");
     Detail("Set --config or ZTSQLD_CONFIG, or use ztsqld.json in the data directory or current directory. Flags override environment variables, which override the file.");
@@ -280,8 +312,12 @@ sealed partial class CliTerminal
     Example("ZTSQLD_STORAGE_SINGLE_FILE_JOURNAL_SIZE=4MiB");
     StorageOptions(typeof(SingleFileModel), "storage.singleFile");
     Section("Service and shutdown");
-    Detail("Under systemd, NOTIFY_SOCKET receives readiness and LISTEN_FDS supplies sockets in place of listen.");
-    Detail("Ctrl+C, SIGTERM or an administrator's drain stops new sessions. Running work gets the drain timeout to finish. The server rolls back unfinished transactions, checkpoints and closes databases, then exits with code 0.");
+    if (OperatingSystem.IsWindows())
+      Detail("A Windows service reports ready once listening. Stopping the service drains active sessions.");
+    else
+      Detail("Under systemd, NOTIFY_SOCKET receives readiness and LISTEN_FDS supplies sockets in place of listen.");
+    var signals = OperatingSystem.IsWindows() ? "Ctrl+C" : "Ctrl+C, SIGTERM";
+    Detail($"{signals} or an administrator's drain stops new sessions. Running work gets the drain timeout to finish. The server rolls back unfinished transactions, checkpoints and closes databases, then exits with code 0.");
   }
 
   void Option(string option, string json, string description, int column = 27)

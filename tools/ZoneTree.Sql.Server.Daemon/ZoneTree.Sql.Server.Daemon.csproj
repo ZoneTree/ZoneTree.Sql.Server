@@ -2,7 +2,7 @@
 
   <!--
     ztsqld, the daemon: serves the databases of a data root to users kept in its _system database. It ships as one
-    native executable that needs no .NET installed: dotnet publish -c Release -r linux-x64 (or another runtime).
+    native executable both standalone and as a RID-specific .NET tool.
   -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -10,15 +10,31 @@
     <TargetFramework>net11.0</TargetFramework>
     <AssemblyName>ztsqld</AssemblyName>
     <RootNamespace>ZoneTree.Sql.Server.Daemon</RootNamespace>
-    <IsPackable>false</IsPackable>
-    <PublishAot>true</PublishAot>
+    <PackageId>ZoneTree.Sql.Server.Daemon</PackageId>
+    <Description>ztsqld, the standalone ZoneTree.Sql database server for Linux and Windows.</Description>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>ztsqld</ToolCommandName>
+    <ToolPackageRuntimeIdentifiers>linux-x64;linux-arm64;win-x64;win-arm64;any</ToolPackageRuntimeIdentifiers>
+    <!-- A plain dotnet pack builds the selector and the host's native package in one invocation. -->
+    <RuntimeIdentifiers Condition="'$(RuntimeIdentifier)' == ''">$(NETCoreSdkPortableRuntimeIdentifier)</RuntimeIdentifiers>
+    <IncludeSymbols>false</IncludeSymbols>
+    <PublishAot Condition="'$(RuntimeIdentifier)' != 'any'">true</PublishAot>
     <InvariantGlobalization>true</InvariantGlobalization>
     <ServerGarbageCollection>true</ServerGarbageCollection>
     <UsesZoneTreeSql>true</UsesZoneTreeSql>
     <UsesPureGateSocket>true</UsesPureGateSocket>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' != '' and '$(RuntimeIdentifier)' != 'any'">
+    <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
+    <AllowedReferenceRelatedFileExtensions>.none</AllowedReferenceRelatedFileExtensions>
+  </PropertyGroup>
+
   <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" Visible="false" />
+    <PackageReference Include="System.ServiceProcess.ServiceController" />
+    <PackageReference Include="System.Diagnostics.EventLog" />
     <ProjectReference Include="../../src/ZoneTree.Sql.Server/ZoneTree.Sql.Server.csproj" />
   </ItemGroup>
 

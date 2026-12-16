@@ -127,12 +127,14 @@ public sealed partial class DaemonTests
   [Test]
   public async Task InitKeepsTheUsersDirectoryPrivate()
   {
+    Assert.That(await Init(), Is.Zero);
+    var path = Path.Combine(root, "_system");
     if (OperatingSystem.IsWindows())
     {
-      Assert.Ignore("Unix file modes.");
+      using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+      Assert.That(WindowsPaths.HasPrivateAccess(path, identity.User), Is.True);
       return;
     }
-    Assert.That(await Init(), Is.Zero);
-    Assert.That(File.GetUnixFileMode(Path.Combine(root, "_system")), Is.EqualTo(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute));
+    Assert.That(File.GetUnixFileMode(path), Is.EqualTo(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute));
   }
 }

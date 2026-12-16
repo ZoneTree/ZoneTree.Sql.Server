@@ -13,7 +13,7 @@ public sealed partial class DaemonTests
   const long CrashOpening = 1_000_000;
 
   /// <summary>
-  /// ztsqld killed with SIGKILL while clients transfer between accounts, then started again, round after round:
+  /// ztsqld killed abruptly while clients transfer between accounts, then started again, round after round:
   /// every acknowledged transfer is there (synchronous normal keeps each returned commit through a process crash),
   /// every transfer there was made, and each applied whole or not at all. ZTSQL_CRASH_ROUNDS sets the rounds, and
   /// ZTSQL_CRASH_SEED the seed.
@@ -21,11 +21,6 @@ public sealed partial class DaemonTests
   [Test]
   public async Task AKilledDaemonKeepsEveryAcknowledgedCommit()
   {
-    if (OperatingSystem.IsWindows())
-    {
-      Assert.Ignore("SIGKILL is a POSIX signal.");
-      return;
-    }
     var rounds = int.TryParse(System.Environment.GetEnvironmentVariable("ZTSQL_CRASH_ROUNDS"), CultureInfo.InvariantCulture, out var r) ? r : 3;
     var seed = int.TryParse(System.Environment.GetEnvironmentVariable("ZTSQL_CRASH_SEED"), CultureInfo.InvariantCulture, out var s) ? s : System.Environment.TickCount;
     TestContext.Out.WriteLine($"seed {seed}, {rounds} rounds");
@@ -67,7 +62,7 @@ public sealed partial class DaemonTests
           workers[w] = Task.Run(() => TransferUntilAsync(worker, acknowledged, uncertain, stop.Token));
         }
         await Task.Delay(random.Next(300, 1500));
-        // SIGKILL, in the middle of commits.
+        // Terminate the process in the middle of commits.
         process.Kill();
         await process.WaitForExitAsync();
         stop.Cancel();

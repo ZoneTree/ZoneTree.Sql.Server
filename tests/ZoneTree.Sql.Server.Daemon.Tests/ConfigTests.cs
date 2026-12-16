@@ -281,7 +281,12 @@ public sealed class ConfigTests
   {
     Assert.That(DaemonConfig.Load(Flags("--data", PathOf("data")), Environment()).UnixPeerLogins, Is.False);
     if (!OperatingSystem.IsLinux())
+    {
+      var error = Assert.Throws<DaemonConfigException>(() =>
+          DaemonConfig.Load(Flags("--data", PathOf("data"), "--unix-peer-logins"), Environment()));
+      Assert.That(error.Message, Does.Contain("need Linux"));
       return;
+    }
     Assert.That(DaemonConfig.Load(Flags("--data", PathOf("data"), "--unix-peer-logins"), Environment()).UnixPeerLogins, Is.True);
     Assert.That(DaemonConfig.Load(Flags("--data", PathOf("data")), Environment(("ZTSQLD_UNIX_PEER_LOGINS", "true"))).UnixPeerLogins, Is.True);
     var file = Write($$"""{ "dataRoot": "{{J(PathOf("data"))}}", "unixPeerLogins": true }""");
@@ -371,6 +376,17 @@ public sealed class ConfigTests
     e = Assert.Throws<DaemonConfigException>(() => DaemonConfig.Load(Flags("--config", PathOf("missing.json")), Environment()));
     Assert.That(e.Message, Does.Contain("does not exist"));
   }
+
+  [TestCase("CON", true)]
+  [TestCase("nul.sql", true)]
+  [TestCase("CoM1", true)]
+  [TestCase("lpt9.backup", true)]
+  [TestCase("shop.", true)]
+  [TestCase("shop.main", false)]
+  [TestCase("com10", false)]
+  [TestCase("contacts", false)]
+  public void WindowsDeviceAndAliasNames(string name, bool reserved) =>
+      Assert.That(DataRoot.ReservedWindowsName(name), Is.EqualTo(reserved));
 
   [Test]
   public void FlagsAreChecked()

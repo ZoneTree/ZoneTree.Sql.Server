@@ -4,6 +4,11 @@
 
 ## Install the daemon
 
+See the [ztsqld guide](ztsqld.md) for the .NET tool, Windows services,
+systemd, unattended installation, upgrades and troubleshooting.
+
+### Verify a Linux archive
+
 The [releases](https://github.com/ZoneTree/ZoneTree.Sql.Server/releases)
 include archives for Linux x64 and Arm64, sample systemd units
 and a separate SHA-256 checksum file. Use a host with glibc 2.39 or later, such as
@@ -44,6 +49,12 @@ Choose a directory the daemon can write. Initialize it once, then start the serv
 `dotnet tool install --global ZoneTree.Sql.Cli`. In another terminal, run
 `ztsql zt://admin@127.0.0.1/main`.
 
+### Manage the Windows service
+
+In PowerShell as Administrator, run `ztsqld install` to start the wizard.
+Use `ztsqld status` and `ztsqld logs --follow` to inspect the running service.
+See [Windows service setup](ztsqld.md#windows-service) for paths and permissions.
+
 ### Manage the systemd service
 
 Preview installation with `./ztsqld install --dry-run`. Run `sudo ./ztsqld install`
@@ -66,7 +77,8 @@ the service manager. See the [service and socket units](../tools/ZoneTree.Sql.Se
 
 ### Graceful shutdown
 
-On `SIGTERM`, `SHUTDOWN` or an administrator's drain request, the daemon stops
+On Ctrl+C, `SIGTERM`, a Windows service stop, `SHUTDOWN` or an
+administrator's drain request, the daemon stops
 accepting new connections and sessions. It gives running statements and transactions
 until the drain timeout to finish, rolls back the remainder, checkpoints the
 databases and closes them. A successful drain exits with status 0.

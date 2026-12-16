@@ -4,6 +4,27 @@ Besides the unit and integration tests (`dotnet test`), three tools check what t
 returns exactly what the embedded engine returns, that commits survive dropped connections and crashes, and that no
 request a client can send harms the server.
 
+## Test the daemon
+
+The [daemon tests](../tests/ZoneTree.Sql.Server.Daemon.Tests) exercise real
+listeners, authentication, backups, process recovery and graceful shutdown.
+Linux installer tests simulate systemd and service accounts in a temporary
+directory. Windows path and preview tests run without service registration.
+
+The Windows CI runner also publishes a native executable and exercises
+installation, startup, SQL, restart, upgrade, administrator drain, logging
+and removal through the Windows Service Control Manager. To run that test
+locally, use an elevated PowerShell on a disposable Windows host with no
+`ztsqld` service installed. It creates a real service and test directories
+under Program Files and ProgramData.
+
+```powershell
+dotnet publish tools/ZoneTree.Sql.Server.Daemon -c Release -r win-x64 -o ./publish/windows
+$env:ZTSQLD_TEST_WINDOWS_SERVICE = (Resolve-Path .\publish\windows\ztsqld.exe).Path
+dotnet test tests/ZoneTree.Sql.Server.Daemon.Tests -c Release --filter FullyQualifiedName~WindowsServiceTests
+Remove-Item Env:ZTSQLD_TEST_WINDOWS_SERVICE
+```
+
 ## Same results as embedded: the remote sqllogictest runner
 
 A statement must return the same rows, types and errors through the server as it does embedded.
@@ -46,8 +67,8 @@ made, and each balance must be what the ledger says: no transfer is lost, applie
 - **`ChaosTests`** runs the clients through a proxy that cuts connections at random while an administrator kills
   sessions, and checks that the server lets go of every session. `ZTSQL_CHAOS_SECONDS` and `ZTSQL_CHAOS_SEED` set
   its length and seed.
-- **`AKilledDaemonKeepsEveryAcknowledgedCommit`** kills ztsqld with `SIGKILL` in the middle of commits and starts it
-  again, round after round, then checks `PRAGMA integrity_check` too. `ZTSQL_CRASH_ROUNDS` and `ZTSQL_CRASH_SEED`
+- **`AKilledDaemonKeepsEveryAcknowledgedCommit`** terminates ztsqld in the middle of commits, restarts it
+  and verifies the ledger and account balances after each crash. `ZTSQL_CRASH_ROUNDS` and `ZTSQL_CRASH_SEED`
   set its rounds and seed.
 
 Test runs keep both short. A two-minute chaos run acknowledged 7.3 million transfers, and twelve crash rounds

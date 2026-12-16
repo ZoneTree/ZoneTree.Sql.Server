@@ -49,6 +49,16 @@ jobs:
       - name: Build
         working-directory: ZoneTree.Sql.Server
         run: dotnet build --configuration Release --no-restore
+      # Only the disposable Windows runner opts into registering and removing a real service.
+      - name: Build the native daemon for the Windows service test
+        if: runner.os == 'Windows'
+        working-directory: ZoneTree.Sql.Server
+        shell: pwsh
+        run: |
+          $destination = Join-Path $env:RUNNER_TEMP 'native daemon'
+          dotnet publish tools/ZoneTree.Sql.Server.Daemon -c Release -r win-x64 -o $destination
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "ZTSQLD_TEST_WINDOWS_SERVICE=$destination\ztsqld.exe" >> $env:GITHUB_ENV
       # A test that hangs fails the run with the hanging test's name instead of waiting for the job timeout.
       - name: Test
         working-directory: ZoneTree.Sql.Server

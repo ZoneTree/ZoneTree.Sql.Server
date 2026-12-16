@@ -31,9 +31,11 @@ sealed partial class CliTerminal(TextWriter output, TextWriter errors, Func<stri
       output.WriteLine($"  {Muted("╰")}  {subtitle}");
   }
 
+  static string ServicePlatform => OperatingSystem.IsWindows() ? "Windows" : "Linux / systemd";
+
   public void Header(string title)
   {
-    Title($"{title}  {Muted("·  Linux / systemd")}");
+    Title($"{title}  {Muted("·  " + ServicePlatform)}");
     if (interactive)
       output.WriteLine($"     {Muted("Enter accepts the default. Ctrl+C cancels before applying.")}");
   }
@@ -115,7 +117,9 @@ sealed partial class CliTerminal(TextWriter output, TextWriter errors, Func<stri
     ui.Blank();
     if (command is "install" or "uninstall" or "upgrade")
       ui.Command("Preview", $"{invocation} --dry-run");
-    ui.Command(command == "uninstall" ? "Remove" : "Run", $"sudo {invocation}");
+    if (OperatingSystem.IsWindows())
+      ui.Detail("Open PowerShell as Administrator and run the command there.");
+    ui.Command(command == "uninstall" ? "Remove" : "Run", $"{Cli.Elevate}{invocation}");
     ui.Blank();
     return 1;
   }
@@ -125,13 +129,14 @@ sealed partial class CliTerminal(TextWriter output, TextWriter errors, Func<stri
     var ui = Diagnostics();
     if (interactive && !Console.IsErrorRedirected)
       ui.Title();
-    var rid = "linux-" + RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant();
+    var rid = (OperatingSystem.IsWindows() ? "win-" : "linux-") + RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant();
     ui.Blank();
     ui.Note("Service installation and upgrades require the native ztsqld executable.");
     ui.Detail("Run these commands from the ZoneTree.Sql.Server.Daemon project directory.");
     ui.Blank();
     ui.Command("Publish", $"dotnet publish -c Release -r {rid}");
-    ui.Command("Run", $"sudo ./bin/Release/net11.0/{rid}/publish/ztsqld {command}");
+    var exe = OperatingSystem.IsWindows() ? "ztsqld.exe" : "ztsqld";
+    ui.Command("Run", $"{Cli.Elevate}./bin/Release/net11.0/{rid}/publish/{exe} {command}");
     ui.Blank();
     return 1;
   }

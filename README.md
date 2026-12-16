@@ -13,8 +13,9 @@
 concurrent writers, parallel queries and serializable transactions by default.**
 
 Run `ztsqld` as a standalone server. If your application already uses
-[ZoneTree.Sql](https://github.com/ZoneTree/ZoneTree.Sql), you can host the server
-in the same process and give remote clients access to the same database.
+[ZoneTree.Sql](https://github.com/ZoneTree/ZoneTree.Sql), you can
+[host the server in the same process](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/hosting.md)
+and give remote clients access to the same database.
 
 A checkout service can record sales while a dashboard aggregates millions of rows.
 Each SQL session has its own transaction and consistent view of the data. Multiple
@@ -25,9 +26,9 @@ is language-independent. Today you can connect with the `ztsql` shell or use the
 .NET client through its native C# API, ADO.NET or Dapper. We plan to add clients
 for other languages.
 
-[Run ztsqld](#run-ztsqld) · [.NET quick start](#quick-start) · [Performance](#performance) · [Server docs](https://zonetree.dev/docs/server/) · [SQL docs](https://zonetree.dev/docs/sql/) · [Administration](#administration)
+[Quick start](#quick-start) · [.NET client](#net-client-example) · [Daemon guide](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/ztsqld.md) · [Performance](#performance) · [Server docs](https://zonetree.dev/docs/server/) · [SQL docs](https://zonetree.dev/docs/sql/) · [Administration](#administration)
 
-[![On one 20-core machine, ZoneTree.Sql.Server led PostgreSQL and MySQL in 52 of 52 median query latency comparisons, 18 of 18 reader throughput tests and 3 of 3 SQL dump imports.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql.Server/main/docs/images/readme-overview.svg)](#performance)
+![On one 20-core machine, ZoneTree.Sql.Server led PostgreSQL and MySQL in 52 of 52 median query latency comparisons, 18 of 18 reader throughput tests and 3 of 3 SQL dump imports.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql.Server/main/docs/images/readme-overview.svg)
 
 Across Sakila, Northwind and Employees, ZoneTree.Sql.Server beat PostgreSQL and
 MySQL on median latency for **52 of 52 query cases**, both prepared and ad hoc. With
@@ -38,64 +39,64 @@ used SQL dumps with one `INSERT` per row.
 
 ## Quick start
 
-Run these two .NET console apps in separate terminals. The server stores the
-`shop` database on disk. The client records a shipment and reads the total.
+Run `ztsqld` in one terminal and connect with the `ztsql` shell in another.
+These commands work in PowerShell on Windows and Bash on Linux.
 
-Use .NET 10 or 11. The Bash commands prompt for a password in each terminal.
-Use the same password for both apps.
+### 1. Install the daemon and shell
 
-### 1. Start the server
+Use the .NET 10 SDK or later to install both tools from NuGet.
 
-```bash
-dotnet new console -n ShopServer
-cd ShopServer
-dotnet add package ZoneTree.Sql.Server
+```sh
+dotnet tool install --global ZoneTree.Sql.Server.Daemon
+dotnet tool install --global ZoneTree.Sql.Cli
 ```
 
-Replace `ShopServer/Program.cs` with the following code.
+For deployment without the SDK, see [standalone executables](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/ztsqld.md#use-a-standalone-executable).
 
-```csharp
-using System.Net;
-using ZoneTree.Sql;
-using ZoneTree.Sql.Server;
+### 2. Start the server
 
-using var shop = ZoneTreeSqlDatabase.Open("data/shop");
-await using var server = await StartServerAsync(shop);
+Choose a writable directory. `init` prompts for an administrator password and
+creates the `main` database. Run it once. Leave `run` open in this terminal.
 
-Console.WriteLine("Listening on 127.0.0.1:9663. Press Enter to stop.");
-Console.ReadLine();
-
-static ValueTask<ZoneTreeSqlServer> StartServerAsync(ZoneTreeSqlDatabase shop)
-{
-    var options = new ZoneTreeSqlServerOptions { Users = CreateUsers() };
-    options.Databases["shop"] = shop;
-    options.EndPoints.Add(new IPEndPoint(IPAddress.Loopback, 9663));
-    return ZoneTreeSqlServer.StartAsync(options);
-}
-
-static ZoneTreeSqlUserList CreateUsers()
-{
-    var password = Environment.GetEnvironmentVariable("ZTSQL_PASSWORD")
-        ?? throw new InvalidOperationException("Set ZTSQL_PASSWORD.");
-    var roles = new Dictionary<string, ZoneTreeSqlRole> { ["shop"] = ZoneTreeSqlRole.Write };
-    var users = new ZoneTreeSqlUserList();
-    users.Set(ZoneTreeSqlServerUser.Create("app", password, roles));
-    return users;
-}
+```sh
+ztsqld init --data ./data --admin admin
+ztsqld run --data ./data
 ```
 
-Run the server and leave it running.
+### 3. Connect and run SQL
 
-```bash
-read -rsp "Shop password: " ZTSQL_PASSWORD
-echo
-export ZTSQL_PASSWORD
-dotnet run
+In a second terminal, sign in with the password you just set.
+
+```sh
+ztsql zt://admin@127.0.0.1/main
 ```
 
-### 2. Run the client
+At the `ztsql` prompt, create a database and give the application user write
+access. `.set-user` prompts for a new password for `app`.
 
-In a second terminal, start from the parent directory of `ShopServer`.
+```text
+CREATE DATABASE shop;
+.set-user app --role shop=write
+.quit
+```
+
+Connect as `app` and check that the query returns `42`.
+
+```sh
+ztsql zt://app@127.0.0.1/shop "SELECT 42"
+```
+
+Keep the server running for the examples below. Press Ctrl+C to stop it
+gracefully. To reopen the same databases and users, run
+`ztsqld run --data ./data` from the same directory.
+
+[Run as a service](#run-as-a-service) · [Daemon guide](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/ztsqld.md) · [Host the server in a .NET application](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/hosting.md)
+
+## .NET client example
+
+Use .NET 10 or 11 to connect to the `shop` database from the quick start.
+The client records a shipment and reads the total. Create a console project
+outside the server repository.
 
 ```bash
 dotnet new console -n ShopClient
@@ -140,68 +141,36 @@ async Task<long> TotalReceivedAsync(string sku)
 }
 ```
 
+Run the client with the password you set for `app`.
+
+**PowerShell 7.1 or later**
+
+```powershell
+$env:ZTSQL_PASSWORD = Read-Host "Shop password" -MaskInput
+dotnet run
+Remove-Item Env:ZTSQL_PASSWORD
+```
+
+**Bash**
+
 ```bash
 read -rsp "Shop password: " ZTSQL_PASSWORD
 echo
 export ZTSQL_PASSWORD
 dotnet run
+unset ZTSQL_PASSWORD
 ```
 
-The first run prints `Keyboards received: 12`. Press Enter in the server terminal
-to stop it, then run `dotnet run` there again. Run `dotnet run` in the client
-terminal once more. The total is now **24** because the server reopened
-`ShopServer/data/shop`.
+The first run prints `Keyboards received: 12`. Run the client again and
+the total becomes **24**. The server keeps both shipments on disk.
 
-Both libraries support Native AOT and trimming. For more examples, see
+The server and client libraries support Native AOT and trimming. For more examples, see
 [prepared statements](https://zonetree.dev/docs/server/client/#sessions-and-statements),
 [atomic batches](https://zonetree.dev/docs/server/client/#atomic-batches),
 [ADO.NET](https://zonetree.dev/docs/server/client/#ado-net) and
 [Dapper](https://zonetree.dev/docs/server/client/#dapper).
 
-## Run ztsqld
-
-The standalone `ztsqld` daemon owns the data directory, user accounts and backups. Its native
-Linux x64 and Arm64 builds run without a .NET runtime. Download the archive for your
-system from [Releases](https://github.com/ZoneTree/ZoneTree.Sql.Server/releases),
-[verify and extract it](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/server-guide.md#install-the-daemon)
-or [build from source](#building-from-source).
-
-For a foreground server, run these commands from the directory containing `ztsqld`.
-The first command asks for an administrator password and creates the `main` database.
-
-```bash
-./ztsqld init --data ./data --admin admin
-./ztsqld run --data ./data
-```
-
-In a second terminal, install the matching [ztsql shell](https://www.nuget.org/packages/ZoneTree.Sql.Cli/)
-and sign in. The shell asks for the password.
-
-```bash
-dotnet tool install --global ZoneTree.Sql.Cli
-ztsql zt://admin@127.0.0.1/main
-```
-
-Create a database and give a new user write access to it. `.set-user` prompts for the new password.
-
-```text
-CREATE DATABASE shop;
-.set-user app --role shop=write
-.quit
-```
-
-### Connect to a running server
-
-Connect as the application user from the shell.
-
-```bash
-ztsql zt://app@127.0.0.1/shop "SELECT 42"
-```
-
-You can also run the [ShopClient example](#2-run-the-client) against this
-server. Use the password you set for `app`.
-
-### Import a SQL dump
+## Import a SQL dump
 
 Use `-f` to send a script to an empty database. `--bail` stops at the first error.
 
@@ -228,7 +197,7 @@ both prepared and ad hoc mode. ZoneTree.Sql.Server led on **52 of 52 medians** a
 **52 of 52 p95 latencies**. The chart covers the 24 core prepared queries. The full
 report includes two more queries that fetch every column of a film.
 
-[![Prepared query speedups against the faster of PostgreSQL and MySQL for each query.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql.Server/main/docs/images/readme-queries.svg)](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf-query.md#full-results)
+![Prepared query speedups against the faster of PostgreSQL and MySQL for each query.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql.Server/main/docs/images/readme-queries.svg)
 
 Returning the highest salary for each of **300_024 employees** took ZoneTree.Sql.Server
 **22.15 ms**, PostgreSQL 205.40 ms and MySQL 202.88 ms. A prepared film title lookup
@@ -242,7 +211,7 @@ With 20 readers, ZoneTree.Sql.Server completed **565_394 four-table order lookup
 per second**. PostgreSQL completed 209_026 and MySQL completed 49_908. Employee
 lookups reached **1_333_203 queries per second** with 20 readers.
 
-[![Queries per second across six reader counts for the film range, order details and employee lookups.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql.Server/main/docs/images/server-readers.svg)](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf-query.md#concurrent-readers)
+![Queries per second across six reader counts for the film range, order details and employee lookups.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql.Server/main/docs/images/server-readers.svg)
 
 A [separate CPU study](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf-query.md#cpu-and-memory-under-sustained-load)
 compared three ways of handling local requests in ZoneTree.Sql.Server. Compared with the
@@ -256,7 +225,7 @@ With one `INSERT` per row, ZoneTree.Sql.Server loaded **1_260_793 rows per secon
 on Employees. The time includes starting the CLI, creating tables, committing the
 data and building secondary indexes.
 
-[![SQL dump import times. ZoneTree.Sql.Server loaded Sakila in 0.251 seconds, Northwind in 0.570 seconds and Employees in 3.108 seconds.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql.Server/main/docs/images/server-imports.svg)](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf-imports.md)
+![SQL dump import times. ZoneTree.Sql.Server loaded Sakila in 0.251 seconds, Northwind in 0.570 seconds and Employees in 3.108 seconds.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql.Server/main/docs/images/server-imports.svg)
 
 Each engine used its own command-line client. This compares `ztsql` streaming
 inserts with `psql` and `mysql` executing individual statements. PostgreSQL `COPY`,
@@ -365,18 +334,24 @@ A backup opens as a database. Use `zt_databases()`, `zt_users()` and `zt_grants(
 to inspect the server. `KILL SESSION` interrupts a session and rolls back its open
 transaction. `SHUTDOWN` drains the server before it closes the databases.
 
-### Running ztsqld
+### Run as a service
 
-Use `./ztsqld install --dry-run` to preview the Linux systemd installer.
-`sudo ./ztsqld install` runs the interactive wizard. For unattended installs, the
-daemon accepts an administrator password file. Docker and systemd service and
-socket examples are in the [deployment directory](https://github.com/ZoneTree/ZoneTree.Sql.Server/tree/main/tools/ZoneTree.Sql.Server.Daemon/deploy).
+Run `ztsqld install --dry-run` to preview the paths, service account and listeners.
+The wizard can initialize a new data directory or reuse one you select. Stop any
+foreground server using the same data or port first.
 
-The daemon reads `ztsqld.json`, then environment variables, then command-line flags.
-You can set storage and durability defaults for the server and override them for
-individual databases.
+| Task | Windows in elevated PowerShell | Linux with systemd |
+| --- | --- | --- |
+| Install from the global tool | `ztsqld install` | `sudo "$HOME/.dotnet/tools/ztsqld" install` |
+| Check readiness | `ztsqld status` | `ztsqld status` |
+| Follow logs | `ztsqld logs --follow` | `ztsqld logs --follow` |
+| Restart | `ztsqld restart` | `sudo ztsqld restart` |
 
-[Administration commands](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/server-guide.md#administration) · [Configuration](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/server-guide.md#configuration) · [Storage settings](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/server-guide.md#storage-settings) · [Manage the systemd service](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/server-guide.md#manage-the-systemd-service)
+The service has its own executable. After updating the tool, run `upgrade`
+from the updated tool to replace the service copy. Uninstalling the service
+keeps the databases and configuration by default.
+
+[Daemon guide](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/ztsqld.md) · [Unattended installation](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/ztsqld.md#unattended-installation) · [Configuration](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/server-guide.md#configuration) · [Storage settings](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/server-guide.md#storage-settings) · [Docker and systemd examples](https://github.com/ZoneTree/ZoneTree.Sql.Server/tree/main/tools/ZoneTree.Sql.Server.Daemon/deploy)
 
 ### Observability
 
@@ -415,13 +390,23 @@ dotnet test -c Release --no-build
 If a sibling checkout is absent, the build uses its NuGet package.
 Pass `-p:UsePackages=true` to use published packages for both dependencies.
 
-To publish a native Linux x64 daemon, install the
+For a standalone daemon, install the
 [Native AOT prerequisites](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites)
-and run the following from the server repository. For Arm64, use `linux-arm64`.
+and publish on the target operating system. For Arm64, use `win-arm64` or
+`linux-arm64` with the corresponding toolchain.
+
+**Windows PowerShell**
+
+```powershell
+dotnet publish tools/ZoneTree.Sql.Server.Daemon -c Release -r win-x64 -o ./publish/win-x64
+.\publish\win-x64\ztsqld.exe --help
+```
+
+**Linux**
 
 ```bash
-dotnet publish tools/ZoneTree.Sql.Server.Daemon -c Release -r linux-x64 -o publish
-./publish/ztsqld --help
+dotnet publish tools/ZoneTree.Sql.Server.Daemon -c Release -r linux-x64 -o ./publish/linux-x64
+./publish/linux-x64/ztsqld --help
 ```
 
 Run `python3 scripts/readme_charts.py` to regenerate the overview, query speedups

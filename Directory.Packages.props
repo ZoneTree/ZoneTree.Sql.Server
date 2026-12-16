@@ -10,6 +10,12 @@
     <PackageVersion Include="PureGate.Socket" Version="1.1.9" />
   </ItemGroup>
 
+  <!-- Windows service hosting and management in ztsqld only. -->
+  <ItemGroup>
+    <PackageVersion Include="System.ServiceProcess.ServiceController" Version="11.0.0" />
+    <PackageVersion Include="System.Diagnostics.EventLog" Version="11.0.0" />
+  </ItemGroup>
+
   <!-- Tests and benchmarks. -->
   <ItemGroup>
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.6.0" />

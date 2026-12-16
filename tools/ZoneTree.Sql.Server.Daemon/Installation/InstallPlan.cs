@@ -28,20 +28,8 @@ sealed record InstallPlan(ServiceUnit Unit, ConfigFileModel Configuration, strin
     if (installed != null && unit != installed)
       throw new ArgumentException($"A service already uses {installed.Data}. Uninstall it before changing paths or the service account.");
 
-    ConfigFileModel config = null;
-    string admin = null;
     unit.CheckDataPath();
-    var reuse = unit.Root.IsInitialized || installed != null && options.DryRun;
-    if (reuse)
-    {
-      ui.Note("Existing data found. Keep all users, databases and current settings.");
-      if (options.Listen != null || options.Get("tls-certificate") != null || options.Get("tls-key") != null ||
-          options.Get("admin") != null || options.Get("admin-password-file") != null)
-        throw new ArgumentException("Admin and listener options only apply to new data. Omit them to reuse the existing directory.");
-    }
-    else if (installed != null || Directory.Exists(data) && Directory.EnumerateFileSystemEntries(data).Any())
-      throw new IOException($"No _system database in {data}. Refusing to initialize an existing installation or a non-empty directory.");
-
+    var reuse = Reuse(unit, installed != null, options, ui);
     var access = host.PlanDataAccess(unit, options.DryRun);
     if (access != null && !options.DryRun && !options.Switch("grant-data-access"))
     {
@@ -64,6 +52,32 @@ sealed record InstallPlan(ServiceUnit Unit, ConfigFileModel Configuration, strin
       if (!ui.Confirm("Transfer _system and its contents to the service account?"))
         throw new OperationCanceledException();
     }
+    return Complete(unit, installed != null, options, ui, env, reuse, access, systemAccess);
+  }
+
+  public static bool Reuse(ServiceUnit unit, bool installed, ServiceOptions options, CliTerminal ui)
+  {
+    var data = unit.Data;
+    var reuse = unit.Root.IsInitialized || installed && options.DryRun;
+    if (reuse)
+    {
+      ui.Note("Existing data found. Keep all users, databases and current settings.");
+      if (options.Listen != null || options.Get("tls-certificate") != null || options.Get("tls-key") != null ||
+          options.Get("admin") != null || options.Get("admin-password-file") != null)
+        throw new ArgumentException("Admin and listener options only apply to new data. Omit them to reuse the existing directory.");
+    }
+    else if (installed || Directory.Exists(data) && Directory.EnumerateFileSystemEntries(data).Any())
+      throw new IOException($"No _system database in {data}. Refusing to initialize an existing installation or a non-empty directory.");
+
+    return reuse;
+  }
+
+  public static InstallPlan Complete(ServiceUnit unit, bool installed, ServiceOptions options, CliTerminal ui,
+      Func<string, string> env, bool reuse, DataAccessChange access = null, SystemAccessChange systemAccess = null)
+  {
+    ConfigFileModel config = null;
+    string admin = null;
+    var data = unit.Data;
     if (!reuse)
     {
       if (ui.Interactive && options.Listen == null)
@@ -84,23 +98,24 @@ sealed record InstallPlan(ServiceUnit Unit, ConfigFileModel Configuration, strin
       {
         if (needsTls)
           ui.Note("Network connections require TLS. Choose PEM files readable by the service account.");
-        certificate ??= ui.Ask("Certificate", "/etc/ztsqld/server.crt", PemFile);
-        key ??= ui.Ask("Private key", "/etc/ztsqld/server.key", PemFile);
+        var dir = OperatingSystem.IsWindows() ? Path.Combine(Path.GetPathRoot(data), "Certificates") : "/etc/ztsqld";
+        certificate ??= ui.Ask("Certificate", Path.Combine(dir, "server.crt"), PemFile);
+        key ??= ui.Ask("Private key", Path.Combine(dir, "server.key"), PemFile);
       }
       config = DaemonConfig.SampleModel(data, listen, certificate == null ? null : PemFile(certificate), key == null ? null : PemFile(key));
     }
     if (ui.Interactive && (!options.Switch("no-start") || !options.Switch("no-enable")))
       ui.Section("Startup");
     // An installed service keeps its state when the answer is no: nothing here stops or disables it.
-    var start = !options.Switch("no-start") && ui.Confirm(installed == null ? "Start now?" : "Start it now if it is stopped?");
+    var start = !options.Switch("no-start") && ui.Confirm(!installed ? "Start now?" : "Start it now if it is stopped?");
     var enable = !options.Switch("no-enable") &&
-        ui.Confirm(installed == null ? "Start automatically at boot?" : "Enable it at boot if it is not already?");
+        ui.Confirm(!installed ? "Start automatically at boot?" : "Enable it at boot if it is not already?");
     if (config != null)
     {
       if (ui.Interactive && (options.Get("admin") == null ||
           !options.DryRun && options.Get("admin-password-file") == null && env("ZTSQLD_ADMIN_PASSWORD") == null))
         ui.Section("First administrator");
-      admin = Setting("admin", "Database user", null, "admin", ValidateAdmin);
+      admin = options.Get("admin") is { } name ? ValidateAdmin(name) : ui.Ask("Database user", "admin", ValidateAdmin);
     }
     return new InstallPlan(unit, config, admin, start, enable, access, systemAccess);
   }
@@ -120,9 +135,10 @@ sealed record InstallPlan(ServiceUnit Unit, ConfigFileModel Configuration, strin
   {
     if (!DaemonConfig.TryParseEndPoint(value, out var endpoint, out var error))
       throw new ArgumentException(error);
-    if (value.Any(char.IsControl) || endpoint is UnixDomainSocketEndPoint && !value.StartsWith("unix:/", StringComparison.Ordinal))
+    if (value.Any(char.IsControl) || endpoint is UnixDomainSocketEndPoint && !Path.IsPathFullyQualified(value[5..]))
       throw new ArgumentException("Use an IP address and port, or unix:/absolute/path.");
-    if (endpoint is UnixDomainSocketEndPoint unix && !unix.ToString().StartsWith(data + "/", StringComparison.Ordinal))
+    if (endpoint is UnixDomainSocketEndPoint unix && !unix.ToString().StartsWith(data + Path.DirectorySeparatorChar,
+        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
       throw new ArgumentException($"Place the Unix socket under {data} so the service can write it.");
     return endpoint;
   }
@@ -162,7 +178,7 @@ sealed record InstallPlan(ServiceUnit Unit, ConfigFileModel Configuration, strin
       ui.Row("Database", "main");
       ui.Row("Administrator", Admin);
     }
-    ui.Row("Service", ServiceUnit.Name);
+    ui.Row("Service", OperatingSystem.IsWindows() ? WindowsService.Name : ServiceUnit.Name);
     ui.Row("Startup", installed
         ? (Start ? "Start if stopped" : "Leave running or stopped") + (Enable ? "  ·  Enable at boot" : "  ·  Leave boot setting")
         : (Start ? "Start now" : "Skip start") + (Enable ? "  ·  Enable at boot" : "  ·  Skip enable"));
@@ -185,9 +201,9 @@ sealed record InstallPlan(ServiceUnit Unit, ConfigFileModel Configuration, strin
 
   public void NextSteps(CliTerminal ui)
   {
-    var exe = Unit.BinDir == "/usr/local/bin" ? "ztsqld" : Unit.Executable;
+    var exe = OperatingSystem.IsWindows() ? Cli.Executable : Unit.BinDir == "/usr/local/bin" ? "ztsqld" : Unit.Executable;
     if (!Start)
-      ui.Command("Start", $"sudo {exe} start");
+      ui.Command("Start", $"{Cli.Elevate}{exe} start");
     if (Configuration != null)
     {
       var user = Uri.EscapeDataString(Admin);

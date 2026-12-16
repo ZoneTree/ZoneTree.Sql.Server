@@ -345,6 +345,11 @@ sealed class DaemonConfig
         error = $"'{text}' names no socket path.";
         return false;
       }
+      if (!Socket.OSSupportsUnixDomainSockets)
+      {
+        error = "Unix domain sockets are unavailable on this system. Use a TCP listener.";
+        return false;
+      }
       path = Path.GetFullPath(path);
       // sun_path holds 108 bytes with its terminator.
       if (Encoding.UTF8.GetByteCount(path) > 107)

@@ -31,6 +31,14 @@ sealed class DataRoot(string path)
   /// <summary>True once <c>ztsqld init</c> made the root: it has its <c>_system</c> database.</summary>
   public bool IsInitialized => Directory.Exists(SystemDatabase);
 
+  // Win32 also reserves device names with extensions. A trailing dot can alias a different database.
+  internal static bool ReservedWindowsName(string name)
+  {
+    var stem = name.Split('.', 2)[0].TrimEnd().ToUpperInvariant();
+    return name.EndsWith('.') || stem is "CON" or "PRN" or "AUX" or "NUL" or "CONIN$" or "CONOUT$" ||
+        stem.Length == 4 && stem[..3] is "COM" or "LPT" && stem[3] is >= '1' and <= '9' or '¹' or '²' or '³';
+  }
+
   /// <summary>Where a database of a name lives.</summary>
   public string PathOf(string name, bool singleFile) =>
       System.IO.Path.Combine(Databases, singleFile ? name + FileExtension : name);

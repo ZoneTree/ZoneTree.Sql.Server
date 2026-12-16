@@ -20,9 +20,26 @@ static class Cli
   // Use the same executable for copyable examples. A PATH invocation may be from any working directory.
   public static string Executable { get; } = Invocation();
 
+  public static string Elevate => OperatingSystem.IsWindows() ? "" : "sudo ";
+
   static string Invocation()
   {
     var file = Environment.ProcessPath;
+    // A native .NET tool may be a symlink into a version-specific package directory.
+    var separator = Path.DirectorySeparatorChar;
+    if (file?.Contains($"{separator}.store{separator}zonetree.sql.server.daemon{separator}", StringComparison.OrdinalIgnoreCase) == true)
+      return "ztsqld";
+    if (OperatingSystem.IsWindows())
+    {
+      if (file == null || !Path.GetFileName(file).Equals("ztsqld.exe", StringComparison.OrdinalIgnoreCase))
+        return "ztsqld";
+      if (file.Equals(Path.GetFullPath("ztsqld.exe"), StringComparison.OrdinalIgnoreCase))
+        return @".\ztsqld.exe";
+      if (Environment.GetEnvironmentVariable("PATH")?.Split(Path.PathSeparator)
+          .Contains(Path.GetDirectoryName(file), StringComparer.OrdinalIgnoreCase) == true)
+        return "ztsqld";
+      return "& " + Quote(file);
+    }
     if (file == null || Path.GetFileName(file) != "ztsqld")
       return "ztsqld";
     if (file == Path.GetFullPath("ztsqld"))
@@ -35,7 +52,7 @@ static class Cli
 
   public static string Quote(string value) =>
       value.Length > 0 && value.All(c => char.IsAsciiLetterOrDigit(c) || "-_./:@=".Contains(c))
-          ? value : "'" + value.Replace("'", "'\\''") + "'";
+          ? value : OperatingSystem.IsWindows() ? "'" + value.Replace("'", "''") + "'" : "'" + value.Replace("'", "'\\''") + "'";
 
   /// <summary>The command of the arguments: their first word, or <c>run</c>.</summary>
   public static string CommandOf(string[] args)
@@ -167,20 +184,7 @@ static class Cli
       return ui.Failure("init", "Enter an administrator password or set ZTSQLD_ADMIN_PASSWORD.", 2);
     try
     {
-      Directory.CreateDirectory(root.Databases);
-      Directory.CreateDirectory(root.Temp);
-      var user = ZoneTreeSqlServerUser.Create(admin, password, null, isAdmin: true);
-      SystemDatabase.Create(root.SystemDatabase, user).Dispose();
-      var main = root.PathOf("main", singleFile: false);
-      root.Open(main, singleFile: false).Dispose();
-      if (!ui.Interactive)
-        Log.Info($"initialized root={root.Path} admin={admin} database=main");
-      if (!File.Exists(root.ConfigFile))
-      {
-        File.WriteAllText(root.ConfigFile, sample);
-        if (!ui.Interactive)
-          Log.Info($"wrote config={root.ConfigFile}");
-      }
+      Initialize(root, admin, password, sample, !ui.Interactive);
       if (ui.Interactive)
       {
         ui.Finish("Database main is ready.");
@@ -193,6 +197,24 @@ static class Cli
     catch (Exception e) when (e is ArgumentException or ZoneTreeSqlException or IOException or UnauthorizedAccessException)
     {
       return ui.Failure("init", e.Message);
+    }
+  }
+
+  internal static void Initialize(DataRoot root, string admin, string password, string sample, bool log)
+  {
+    Directory.CreateDirectory(root.Databases);
+    Directory.CreateDirectory(root.Temp);
+    var user = ZoneTreeSqlServerUser.Create(admin, password, null, isAdmin: true);
+    SystemDatabase.Create(root.SystemDatabase, user).Dispose();
+    var main = root.PathOf("main", singleFile: false);
+    root.Open(main, singleFile: false).Dispose();
+    if (log)
+      Log.Info($"initialized root={root.Path} admin={admin} database=main");
+    if (!File.Exists(root.ConfigFile))
+    {
+      File.WriteAllText(root.ConfigFile, sample);
+      if (log)
+        Log.Info($"wrote config={root.ConfigFile}");
     }
   }
 

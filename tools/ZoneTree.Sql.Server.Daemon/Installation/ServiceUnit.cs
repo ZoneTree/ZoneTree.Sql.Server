@@ -8,7 +8,7 @@ sealed record ServiceUnit(string BinDir, string Data, string User)
 {
   const string Marker = "# Managed by ztsqld install ";
   public const string Name = "ztsqld.service";
-  public string Executable => Path.Combine(BinDir, "ztsqld");
+  public string Executable => Path.Combine(BinDir, OperatingSystem.IsWindows() ? "ztsqld.exe" : "ztsqld");
   public DataRoot Root => new(Data);
 
   public static string DirectoryPath(string value)

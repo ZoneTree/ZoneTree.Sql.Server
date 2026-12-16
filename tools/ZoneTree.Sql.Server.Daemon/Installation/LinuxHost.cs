@@ -6,13 +6,13 @@ namespace ZoneTree.Sql.Server.Daemon;
 
 /// <summary>Linux operations used by the installer. No shell expansion, inherited server settings or secrets in argv.</summary>
 [SupportedOSPlatform("linux")]
-class LinuxHost
+class LinuxHost : IServiceHost
 {
   public virtual string UnitPath => "/etc/systemd/system/" + ServiceUnit.Name;
   public virtual string Source => Cli.IsNative ? "/proc/self/exe" : null;
   public virtual string ProcessPath => Environment.ProcessPath;
 
-  public bool IsRoot => Run("id", ["-u"]) == "0";
+  public bool IsAdministrator => Run("id", ["-u"]) == "0";
 
   protected virtual (int Code, string Output, string Error) Execute(string tool, string[] args, string input = null, bool stream = false)
   {
@@ -50,7 +50,23 @@ class LinuxHost
     return output;
   }
 
-  public void Preflight()
+  public ServiceUnit Read(bool preview)
+  {
+    if (!preview)
+      Preflight();
+    return ServiceUnit.Read(UnitPath);
+  }
+
+  public void Install(ServiceOptions options, ServiceUnit installed, CliTerminal ui, Func<string, string> environment)
+  {
+    var plan = InstallPlan.Create(options, installed, ui, environment, this);
+    new LinuxInstaller(this, ui).Install(plan, installed != null, options, environment);
+  }
+
+  public void Uninstall(ServiceUnit unit, bool preview, bool purge, CliTerminal ui) =>
+      new LinuxInstaller(this, ui).Uninstall(unit, preview, purge);
+
+  void Preflight()
   {
     CheckProtectedPath(Path.GetDirectoryName(UnitPath));
     if (File.Exists(UnitPath))
@@ -125,7 +141,7 @@ class LinuxHost
     if (!Directory.Exists(unit.Data))
       return null;
     var account = Account(unit);
-    var canProbe = account != null && (!preview || IsRoot);
+    var canProbe = account != null && (!preview || IsAdministrator);
     if (canProbe)
     {
       if (HasDirectoryAccess(unit))
@@ -168,7 +184,7 @@ class LinuxHost
     if (account != null && Owner(path) == account.UserId.ToString() && File.GetUnixFileMode(path) == SystemDatabase.OwnerOnly)
     {
       // An unprivileged preview cannot inspect another user's private database.
-      if ((preview && !IsRoot) || Run("find", [path, "-xdev", "!", "-uid", account.UserId.ToString(), "-print", "-quit"]).Length == 0)
+      if ((preview && !IsAdministrator) || Run("find", [path, "-xdev", "!", "-uid", account.UserId.ToString(), "-print", "-quit"]).Length == 0)
         return null;
     }
     if (!preview && Active)
@@ -380,6 +396,8 @@ class LinuxHost
   }
 
   public bool Active => Properties().GetValueOrDefault("ActiveState") == "active";
+
+  public void Stop() => Systemctl("stop", ServiceUnit.Name);
 
   public void Start()
   {

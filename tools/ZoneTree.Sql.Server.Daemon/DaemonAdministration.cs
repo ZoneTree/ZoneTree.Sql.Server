@@ -24,6 +24,8 @@ sealed class DaemonAdministration(DataRoot root, SystemDatabase system, StorageS
     // A directory database named x.ztdb would read as the file database x.
     if (name.EndsWith(DataRoot.FileExtension, StringComparison.OrdinalIgnoreCase))
       throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, $"A database name cannot end with {DataRoot.FileExtension}.");
+    if (OperatingSystem.IsWindows() && DataRoot.ReservedWindowsName(name))
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, $"'{name}' is not a valid database name on Windows.");
     if (root.Takes(name))
       throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, $"The data root has a database named '{name}' on disk already, which the server does not serve.");
     var path = root.PathOf(name, singleFile);
@@ -59,6 +61,8 @@ sealed class DaemonAdministration(DataRoot root, SystemDatabase system, StorageS
     if (backup != null && backup.EndsWith(DataRoot.FileExtension, StringComparison.OrdinalIgnoreCase))
       throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, $"A backup name cannot end with {DataRoot.FileExtension}.");
     backup ??= $"{name}-{DateTime.UtcNow:yyyyMMdd-HHmmss}";
+    if (OperatingSystem.IsWindows() && DataRoot.ReservedWindowsName(backup))
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, $"'{backup}' is not a valid backup name on Windows.");
     var layout = singleFile ?? entry.SingleFile;
     var path = Path.Combine(root.Backups, layout ? backup + DataRoot.FileExtension : backup);
     if (File.Exists(path) || Directory.Exists(path))

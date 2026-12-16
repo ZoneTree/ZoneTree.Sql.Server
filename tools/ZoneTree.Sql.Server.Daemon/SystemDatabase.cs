@@ -43,7 +43,7 @@ sealed class SystemDatabase : IZoneTreeSqlUserStore, IDisposable
     if (Directory.Exists(path))
       throw new IOException($"'{path}' exists already.");
     if (OperatingSystem.IsWindows())
-      Directory.CreateDirectory(path);
+      WindowsPaths.CreateCredentials(path);
     else
       Directory.CreateDirectory(path, OwnerOnly);
     var system = new SystemDatabase(ZoneTreeSqlDatabase.Open(path));
