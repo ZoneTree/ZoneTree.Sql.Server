@@ -195,7 +195,7 @@ sealed partial class CliTerminal(TextWriter output, TextWriter errors, Func<stri
     return readLine()?.Trim() ?? throw new OperationCanceledException();
   }
 
-  public string Ask(string label, string fallback, Func<string, string> validate)
+  public T Ask<T>(string label, string fallback, Func<string, T> validate)
   {
     if (!interactive)
       return validate(fallback);

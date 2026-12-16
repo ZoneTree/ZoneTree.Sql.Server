@@ -9,7 +9,6 @@ sealed class WindowsInstaller(WindowsHost host, CliTerminal ui)
 {
   public void Install(ServiceOptions options, ServiceUnit installed, Func<string, string> env)
   {
-    ui.Header(options.DryRun ? "Installation preview" : "Service installation");
     string Setting(string flag, string label, string current, string fallback) =>
         options.Get(flag) is { } value ? WindowsPaths.DirectoryPath(value) : current ?? ui.Ask(label, fallback, WindowsPaths.DirectoryPath);
     var bin = Setting("bin-dir", "Install directory", installed?.BinDir, host.Instance.WindowsBin);

@@ -337,6 +337,7 @@ transaction. `SHUTDOWN` drains the server before it closes the databases.
 ### Run as a service
 
 Run `ztsqld install --dry-run` to preview the paths, service account and listeners.
+At **Service name**, press Enter for `default` or type a name such as `analytics`.
 The wizard can initialize a new data directory or reuse one you select. Stop any
 foreground server using the same data or port first.
 
@@ -364,7 +365,7 @@ sudo "$HOME/.dotnet/tools/ztsqld" install --name analytics --listen 127.0.0.1:96
 
 List services with `ztsqld instances`. Check the second server with
 `ztsqld status --name analytics` and connect with `ztsql zt://admin@127.0.0.1:9664/main`.
-Omitting `--name` selects `default`. Each [named instance](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/ztsqld.md#named-instances)
+Management commands without `--name` select `default`. Each [named instance](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/ztsqld.md#named-instances)
 has its own process, GC heap, executable, data, SQL users and configuration.
 Instances can share an OS account. The wizard can pick a free port, or you can
 [listen only on a Unix socket](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/ztsqld.md#listen-only-on-a-unix-socket).

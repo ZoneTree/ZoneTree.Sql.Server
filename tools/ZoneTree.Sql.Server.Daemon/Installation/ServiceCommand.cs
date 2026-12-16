@@ -14,19 +14,31 @@ static class ServiceCommand
       terminal ??= CliTerminal.ConsoleTerminal(options.Batch, noColor || options.Switch("no-color"), environment);
       if (options.Switch("help"))
         return terminal.Help(command, options.Instance);
-      host ??= OperatingSystem.IsLinux() ? new LinuxHost(options.Instance) :
-          OperatingSystem.IsWindows() ? new WindowsHost(options.Instance) :
-          OperatingSystem.IsMacOS() ? new MacOSHost(options.Instance) :
+
+      var instance = options.Instance;
+      if (command == "install")
+      {
+        terminal.Header(options.DryRun ? "Installation preview" : "Service installation");
+        if (terminal.Interactive && !options.Batch && options.Get("name") == null)
+        {
+          instance = terminal.Ask("Service name", ServiceInstance.Default.Name, name => new ServiceInstance(name));
+          args = [.. args, "--name", instance.Name];
+        }
+      }
+
+      host ??= OperatingSystem.IsLinux() ? new LinuxHost(instance) :
+          OperatingSystem.IsWindows() ? new WindowsHost(instance) :
+          OperatingSystem.IsMacOS() ? new MacOSHost(instance) :
           throw new IOException("Service management requires Linux with systemd, macOS or Windows. Use ztsqld init and run on this platform.");
       if (command == "instances")
         return InstanceCatalog.List(host, terminal);
-      if (host.Instance != options.Instance)
+      if (host.Instance != instance)
         throw new ArgumentException("The selected service does not match --name.");
       if (command is "start" or "stop" or "restart" or "logs" or "status")
         return host.Manage(command, options.Switch("follow"), terminal);
 
       if (command is "install" or "upgrade" && !options.DryRun && host.Source == null)
-        return terminal.NeedsNativeBuild(command, options.Instance);
+        return terminal.NeedsNativeBuild(command, instance);
       if (!options.DryRun && !host.IsAdministrator)
         return terminal.NeedsAdministrator(command, args, options.Switch("purge"));
       if (!terminal.Interactive && !options.Batch && !options.DryRun)

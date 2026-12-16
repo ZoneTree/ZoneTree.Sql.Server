@@ -108,8 +108,12 @@ Each instance can serve multiple databases. For example, put a reporting
 database in its own instance to keep its GC pauses and maintenance windows
 independent of an application database. Clients connect using the same API.
 
-Omitting `--name` selects `default`, including for removal. Names are
-case-insensitive and stored in lowercase. Start with an ASCII letter or digit.
+The installer asks for **Service name** first. Press Enter to select `default`
+or type a name to create or reopen an instance. Supply `--name` to skip this
+prompt. Unattended installs and other service commands without `--name`
+select `default`, including for removal.
+
+Names are case-insensitive and stored in lowercase. Start with an ASCII letter or digit.
 You can also use dots, underscores and hyphens after the first character.
 Avoid trailing dots and reserved device names such as `con` and `com1`.
 

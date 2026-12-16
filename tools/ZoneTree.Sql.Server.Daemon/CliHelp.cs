@@ -173,6 +173,7 @@ sealed partial class CliTerminal
         Example($"{Cli.Elevate}{exe} install");
         Example($"{Cli.Elevate}{exe} install --name analytics --listen 127.0.0.1:9664");
         Blank();
+        Detail("At the service name prompt, press Enter for default or type a name. Pass --name to skip this prompt.");
         Detail("Omit --listen to select an available loopback port automatically.");
         Detail("Supply any settings you already know. The wizard asks for the rest and shows a plan before applying changes.");
         Section("Service");

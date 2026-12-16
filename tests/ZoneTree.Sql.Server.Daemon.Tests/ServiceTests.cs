@@ -63,21 +63,40 @@ public sealed class ServiceTests
   [Test]
   public void WizardRetriesBadInputAndCancelsBeforeChanges()
   {
-    var tty = Script("relative", unit.BinDir, unit.Data, "root", unit.User, "bad", "", "y", "n", "",
+    var tty = Script("", "relative", unit.BinDir, unit.Data, "root", unit.User, "bad", "", "y", "n", "",
         "one", "two", Secret, Secret, "n");
     Assert.That(Run("install", [], tty, password: null), Is.EqualTo(1));
-    Assert.That(output.ToString(), Does.Contain("\x1b[").And.Contain("Passwords differ").And.Contain("Cancelled")
-        .And.Contain("Skip enable").And.Not.Contain(Secret));
+    Assert.That(output.ToString(), Does.Contain("\x1b[").And.Contain("Service name").And.Contain("[default]")
+        .And.Contain("Passwords differ").And.Contain("Cancelled").And.Contain("Skip enable").And.Not.Contain(Secret));
     Assert.That(host.Commands.Any(c => c.StartsWith("useradd", StringComparison.Ordinal)), Is.False);
     Assert.That(Directory.Exists(unit.Data), Is.False);
     Assert.That(File.Exists(unit.Executable), Is.False);
   }
 
   [Test]
+  public void WizardValidatesTheServiceNameBeforeLookingUpAnInstallation()
+  {
+    var selected = unit with { Instance = new ServiceInstance("reports") };
+    var reports = new TestHost(directory.FullName, selected);
+    var result = ServiceCommand.Run("install", [.. Options, "--admin", "admin", "--no-start", "--no-enable"],
+        key => key == "ZTSQLD_ADMIN_PASSWORD" ? Secret : null, reports, Script("../bad", "Reports", "", "y"));
+    Assert.That(result, Is.Zero, output.ToString());
+    Assert.That(output.ToString(), Does.Contain("Service name").And.Contain("for --name").And.Contain(selected.Instance.UnitName));
+    Assert.That(ServiceUnit.Read(selected.Instance, reports.UnitPath), Is.EqualTo(selected));
+    Assert.That(File.Exists(host.UnitPath), Is.False);
+
+    output.GetStringBuilder().Clear();
+    result = ServiceCommand.Run("install", ["--dry-run", "--no-start", "--no-enable"], _ => null, reports, Script("reports"));
+    Assert.That(result, Is.Zero, output.ToString());
+    Assert.That(output.ToString(), Does.Contain("Existing data").And.Contain(selected.Data));
+  }
+
+  [Test]
   public void FlagsSkipPromptsAndTheWizardUsesTheSameInitAndReadinessChecks()
   {
-    Assert.That(Run("install", [.. Options, "--admin", "dbadmin", "--listen=127.0.0.1:9001", "--no-enable"],
+    Assert.That(Run("install", [.. Options, "--name", "default", "--admin", "dbadmin", "--listen=127.0.0.1:9001", "--no-enable"],
         Script("", Secret, Secret, ""), password: null), Is.Zero, output.ToString());
+    Assert.That(output.ToString(), Does.Not.Contain("Service name"));
     Assert.That(output.ToString(), Does.Contain("zt://dbadmin@localhost:9001/main").And.Contain("reported ready").And.Not.Contain(Secret));
     Assert.That(host.Started, Is.True);
     Assert.That(host.Enabled, Is.False);
@@ -306,7 +325,7 @@ public sealed class ServiceTests
     listener.Start();
     var busy = (IPEndPoint)listener.LocalEndpoint;
     var suggested = InstanceCatalog.Suggest(host);
-    var tty = Script("y", "99999", busy.Port.ToString(), "", "y");
+    var tty = Script("", "y", "99999", busy.Port.ToString(), "", "y");
     Assert.That(Run("install", [.. Options, "--admin", "dbadmin", "--listen", busy.ToString(), "--no-enable"], tty),
         Is.Zero, output.ToString());
     Assert.That(output.ToString(), Does.Contain("in use").And.Contain("New port").And.Contain("65535").And.Contain(suggested));
@@ -330,7 +349,7 @@ public sealed class ServiceTests
       Assert.That(prompt, Is.LessThanOrEqualTo(3));
       return "y";
     }, null, true, false);
-    Assert.That(Run("install", ["--no-enable"], tty), Is.Zero, output.ToString());
+    Assert.That(Run("install", ["--name=default", "--no-enable"], tty), Is.Zero, output.ToString());
     Assert.That(output.ToString(), Does.Contain("Check again"));
     Assert.That(File.ReadAllText(unit.Root.ConfigFile), Is.EqualTo(edited));
     Assert.That(host.Started, Is.True);

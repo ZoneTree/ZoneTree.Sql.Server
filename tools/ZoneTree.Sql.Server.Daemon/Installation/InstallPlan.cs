@@ -14,7 +14,6 @@ sealed record InstallPlan(ServiceUnit Unit, ConfigFileModel Configuration, strin
   public static InstallPlan Create(ServiceOptions options, ServiceUnit installed, CliTerminal ui, Func<string, string> env,
       LinuxHost host)
   {
-    ui.Header(options.DryRun ? "Installation preview" : "Service installation");
     if (ui.Interactive && installed == null &&
         (options.Get("bin-dir") == null || options.Get("data") == null || options.Get("service-user") == null))
       ui.Section("Service");
