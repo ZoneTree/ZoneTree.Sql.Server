@@ -48,7 +48,7 @@
       "type": "boolean", "default": false
     },
     "unixPeerLogins": {
-      "description": "On Linux, authenticate Unix socket clients by their operating system user name.",
+      "description": "On Linux and macOS, authenticate Unix socket clients by their operating system user name.",
       "type": "boolean", "default": false
     },
     "drainTimeoutSeconds": {

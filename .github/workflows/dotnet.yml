@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -59,6 +59,20 @@ jobs:
           dotnet publish tools/ZoneTree.Sql.Server.Daemon -c Release -r win-x64 -o $destination
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "ZTSQLD_TEST_WINDOWS_SERVICE=$destination\ztsqld.exe" >> $env:GITHUB_ENV
+      # Exercise the native tool from an isolated local feed on both Mac architectures.
+      - name: Install the native daemon for the launchd service test
+        if: runner.os == 'macOS'
+        working-directory: ZoneTree.Sql.Server
+        shell: bash
+        run: |
+          feed="$RUNNER_TEMP/daemon-feed"
+          tool="$RUNNER_TEMP/native daemon"
+          dotnet pack tools/ZoneTree.Sql.Server.Daemon -c Release -o "$feed"
+          config="$RUNNER_TEMP/daemon.config"
+          echo "<configuration><packageSources><clear/><add key='local' value='$feed'/></packageSources></configuration>" > "$config"
+          dotnet tool install --tool-path "$tool" --configfile "$config" ZoneTree.Sql.Server.Daemon
+          "$tool/ztsqld" --version
+          echo "ZTSQLD_TEST_MACOS_SERVICE=$tool/ztsqld" >> "$GITHUB_ENV"
       # A test that hangs fails the run with the hanging test's name instead of waiting for the job timeout.
       - name: Test
         working-directory: ZoneTree.Sql.Server

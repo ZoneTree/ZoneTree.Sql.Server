@@ -11,11 +11,11 @@
     <AssemblyName>ztsqld</AssemblyName>
     <RootNamespace>ZoneTree.Sql.Server.Daemon</RootNamespace>
     <PackageId>ZoneTree.Sql.Server.Daemon</PackageId>
-    <Description>ztsqld, the standalone ZoneTree.Sql database server for Linux and Windows.</Description>
+    <Description>ztsqld, the standalone ZoneTree.Sql database server for Linux, macOS and Windows.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>ztsqld</ToolCommandName>
-    <ToolPackageRuntimeIdentifiers>linux-x64;linux-arm64;win-x64;win-arm64;any</ToolPackageRuntimeIdentifiers>
+    <ToolPackageRuntimeIdentifiers>linux-x64;linux-arm64;win-x64;win-arm64;osx-arm64;osx-x64;any</ToolPackageRuntimeIdentifiers>
     <!-- A plain dotnet pack builds the selector and the host's native package in one invocation. -->
     <RuntimeIdentifiers Condition="'$(RuntimeIdentifier)' == ''">$(NETCoreSdkPortableRuntimeIdentifier)</RuntimeIdentifiers>
     <IncludeSymbols>false</IncludeSymbols>

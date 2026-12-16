@@ -4,7 +4,7 @@ An application that opens a ZoneTree.Sql database can serve it to remote
 clients in the same process. This example hosts `shop` on loopback TCP,
 keeps the database on disk and gives the `app` account write access.
 For a standalone server with persistent users and service management, see
-[the daemon guide](ztsqld.md).
+[the daemon guide](ztsqld.md) for Windows services, Linux systemd units and macOS LaunchDaemons.
 
 ## Start the server
 

@@ -12,9 +12,9 @@ public sealed class PeerLoginTests
   [Test]
   public async Task AUnixSocketLogsInTheUserItsClientRunsAs()
   {
-    if (!OperatingSystem.IsLinux())
+    if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS())
     {
-      Assert.Ignore("Peer credentials are Linux's.");
+      Assert.Ignore("Peer credentials require Linux or macOS.");
       return;
     }
     // The user running these tests, by the name the system resolves for its id.

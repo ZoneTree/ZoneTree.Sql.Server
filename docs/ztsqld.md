@@ -1,16 +1,16 @@
-# Running ztsqld on Windows and Linux
+# Running ztsqld on Windows, Linux and macOS
 
 `ztsqld` is the ZoneTree.Sql database server. Use `ztsql`, the separate SQL
 shell, to connect to it. A single daemon serves all databases in one data
 directory. Each client chooses its database when it opens a session.
 
-[Install](#install-the-command) · [First connection](#start-in-the-foreground) · [Windows service](#windows-service) · [Linux service](#linux-service) · [Commands](#command-reference) · [Configuration](#configuration) · [Upgrade](#upgrade) · [Troubleshooting](#troubleshooting)
+[Install](#install-the-command) · [First connection](#start-in-the-foreground) · [Windows service](#windows-service) · [Linux service](#linux-service) · [macOS service](#macos-service) · [Commands](#command-reference) · [Configuration](#configuration) · [Upgrade](#upgrade) · [Troubleshooting](#troubleshooting)
 
 ## Install the command
 
 ### Install the .NET tool
 
-With the .NET 10 SDK or later, install `ztsqld` from NuGet in PowerShell or Bash.
+With the .NET 10 SDK or later, install `ztsqld` from NuGet in PowerShell, Bash or zsh.
 
 ```sh
 dotnet tool install --global ZoneTree.Sql.Server.Daemon
@@ -18,7 +18,7 @@ ztsqld --version
 ztsqld --help
 ```
 
-The SDK selects the native executable for Windows or Linux on x64 or Arm64.
+The SDK selects the native executable for Windows, Linux or macOS on x64 or Arm64.
 The global tool belongs to your user account. You can now
 [start in the foreground](#start-in-the-foreground) or
 [install a service](#install-a-service).
@@ -29,12 +29,13 @@ The native executable runs without the .NET SDK or runtime.
 [Download and verify a Linux archive](server-guide.md#verify-a-linux-archive)
 or [build from source](../README.md#building-from-source) on the target OS.
 Run the command for your platform from the repository root.
-Choose the Arm64 identifier on an Arm64 build host.
+Use `osx-arm64` on Apple Silicon and `osx-x64` on Intel Macs. Install the Xcode command line tools to build on macOS.
 
 | Host | x64 | Arm64 |
 | --- | --- | --- |
 | Windows | `win-x64` | `win-arm64` |
 | Linux | `linux-x64` | `linux-arm64` |
+| macOS | `osx-x64` | `osx-arm64` |
 
 ```powershell
 dotnet publish tools/ZoneTree.Sql.Server.Daemon -c Release -r win-x64 -o ./publish/windows
@@ -46,8 +47,13 @@ dotnet publish tools/ZoneTree.Sql.Server.Daemon -c Release -r linux-x64 -o ./pub
 ./publish/linux/ztsqld --version
 ```
 
+```sh
+dotnet publish tools/ZoneTree.Sql.Server.Daemon -c Release -r osx-arm64 -o ./publish/macos
+./publish/macos/ztsqld --version
+```
+
 The examples below assume `ztsqld` is on PATH. From the directory containing
-the executable, use `.\ztsqld.exe` in PowerShell or `./ztsqld` in Bash.
+the executable, use `.\ztsqld.exe` in PowerShell or `./ztsqld` in Bash or zsh.
 A framework-dependent build can run in the foreground. Service installation
 and upgrades require a native executable because the service gets its own copy.
 
@@ -96,14 +102,14 @@ startup settings. It asks for confirmation before applying the plan.
 `install --dry-run` skips passwords and changes. The default installation
 initializes fresh data, starts immediately and enables automatic startup.
 
-| Setting | Windows | Linux |
-| --- | --- | --- |
-| Manager | Windows Service Control Manager | systemd |
-| Service name | `ztsqld` | `ztsqld.service` |
-| Default identity | `NT SERVICE\ztsqld` | `ztsqld` |
-| Default executable | `C:\Program Files\ZoneTree.Sql\ztsqld.exe` | `/usr/local/bin/ztsqld` |
-| Default data | `C:\ProgramData\ZoneTree.Sql` | `/var/lib/ztsqld` |
-| Service log | Windows Application log, source `ztsqld` | systemd journal |
+| Setting | Windows | Linux | macOS |
+| --- | --- | --- | --- |
+| Manager | Windows Service Control Manager | systemd | launchd |
+| Service name | `ztsqld` | `ztsqld.service` | `dev.zonetree.ztsqld` |
+| Default identity | `NT SERVICE\ztsqld` | `ztsqld` | `_ztsqld` |
+| Default executable | `C:\Program Files\ZoneTree.Sql\ztsqld.exe` | `/usr/local/bin/ztsqld` | `/Library/Application Support/ZoneTree/bin/ztsqld` |
+| Default data | `C:\ProgramData\ZoneTree.Sql` | `/var/lib/ztsqld` | `/Library/Application Support/ZoneTree/data` |
+| Service log | Windows Application log, source `ztsqld` | systemd journal | `/Library/Logs/ZoneTree/ztsqld.log` |
 
 The service always uses its own executable. An update or removal of your
 personal .NET tool leaves the installed service running its current version.
@@ -157,6 +163,53 @@ to systemd. For socket activation, use the [manual service and socket units](../
 together. Activated sockets take precedence over `listen`. The installer
 refuses to take over a manual unit or an enabled or active socket unit.
 
+### macOS service
+
+Install a system LaunchDaemon to run the database independently of a desktop login.
+Use the full path to the global tool with `sudo`. For a standalone build, substitute
+the absolute path to the downloaded or built executable.
+
+```sh
+ztsqld install --dry-run
+sudo "$HOME/.dotnet/tools/ztsqld" install
+ztsqld status
+sudo "$HOME/.dotnet/tools/ztsqld" logs --follow
+```
+
+The installer creates the hidden, non-login account `_ztsqld`. It copies the
+executable to a root-owned directory and initializes the database as the
+service account. The data and log directories use mode `0700`. Use TCP on
+`127.0.0.1:9663` from your own account. The default socket lives inside the
+private data directory. Grant the service account read access to any TLS files.
+
+The service reads `/Library/Application Support/ZoneTree/data/ztsqld.json`
+by default. After editing the file, restart and verify readiness.
+
+```sh
+sudo "$HOME/.dotnet/tools/ztsqld" restart
+ztsqld status
+```
+
+| First installation | Runs immediately | Starts at boot |
+| --- | --- | --- |
+| `install` | Yes | Yes |
+| `install --no-start` | No | Yes |
+| `install --no-enable` | Yes | No |
+| `install --no-start --no-enable` | No | No |
+
+Automatic registration uses `/Library/LaunchDaemons/dev.zonetree.ztsqld.plist`.
+Manual registration keeps the same file under `/Library/Application Support/ZoneTree`.
+Run `install` again to enable automatic startup. Use `stop` to stop the server
+for this boot. The installer refuses to overwrite an edited registration.
+
+`start` waits for SQL readiness. After a crash, launchd restarts the server.
+An administrator's `SHUTDOWN` leaves it stopped. The launchd stop timeout is
+120 seconds. Leave time for checkpoints when configuring `drainTimeoutSeconds`.
+
+The service keeps one rotated log, `ztsqld.log.1`, alongside the current log.
+It rotates at 16 MiB. Use `sudo` for `logs` and service changes. You can run
+`status` from your own account.
+
 ### Unattended installation
 
 Store one nonempty line in a protected password file. The installer reads
@@ -170,11 +223,11 @@ verifier. You can remove the input file after successful initialization.
 ztsqld install --non-interactive --admin-password-file 'C:\secrets\ztsqld.txt'
 ```
 
-**Bash**
+**Linux and macOS**
 
-```bash
+```sh
 sudo "$HOME/.dotnet/tools/ztsqld" install --non-interactive \
-  --admin-password-file /run/secrets/ztsqld
+  --admin-password-file "$HOME/.ztsqld-password"
 ```
 
 For foreground setup, `init` reads `ZTSQLD_ADMIN_PASSWORD`, a terminal prompt
@@ -194,8 +247,8 @@ to `install`.
 | `--no-start` | Skip starting now. An already running service keeps running. |
 | `--no-enable` | Skip enabling automatic startup. An existing boot setting stays unchanged. |
 | `--service-user <user>` | Choose a dedicated, unprivileged Linux account. |
-| `--grant-data-access` | On Linux, allow the reviewed directory group and access changes. On Windows, allow replacing the data and `_system` directory ACLs. Review existing access before using it. |
-| `--take-system-ownership` | On Linux, allow transferring the existing `_system` database to the service account. |
+| `--grant-data-access` | On Linux, allow the reviewed directory group and access changes. On Windows, allow replacing the data and `_system` directory ACLs. On macOS, allow transferring existing data outside `_system` to `_ztsqld` with private permissions. Review existing access before using it. |
+| `--take-system-ownership` | On Linux and macOS, allow transferring the existing `_system` database to the service account. |
 | `--dry-run` | Preview `install`, `upgrade` or `uninstall` without changes. |
 | `--non-interactive` | Accept defaults and supplied flags without prompts. Required to apply changes with redirected input or output. |
 
@@ -211,6 +264,13 @@ Review the paths and permissions in the wizard. On Windows, child objects with
 explicit permissions or disabled inheritance can require separate attention.
 On Linux, make sure the service account can traverse parent directories and
 read and write every database. Keep TLS files accessible to that account.
+
+On macOS, use a dedicated directory with root-owned parents that other users
+cannot modify. Keep it separate from the executable directory. The installer
+checks for links, mounted filesystems, special files and ACLs that grant access.
+Review both ownership changes when importing data from a foreground server.
+The installer can change ownership recursively, including databases and backups.
+Back up the original permissions and contents before approving the transfer.
 
 Running `install` again keeps the existing executable and service paths.
 To change paths or the Linux account, uninstall while keeping the data, then
@@ -257,15 +317,15 @@ addresses in the file, or override it for one foreground run.
 ztsqld run --data ./data --listen 127.0.0.1:9777 --drain-timeout 45
 ```
 
-Both platforms support password authentication, TLS and client certificates.
-Unix socket **peer login** uses Linux credentials and is disabled by default.
+All three platforms support password authentication, TLS and client certificates.
+Unix socket **peer login** uses the connecting process’s identity on Linux and macOS. It is disabled by default.
 Other platforms reject `unixPeerLogins: true`. Use TCP for a portable client
-configuration.
+configuration. A filesystem socket path can use up to 103 UTF-8 bytes on macOS and 107 on Linux.
 
 For remote clients, use a certificate matching the server's DNS name and
 restrict network access to the intended clients. The daemon requires TLS
 outside loopback by default. This example replaces the listener and TLS
-settings in a Windows service configuration. Use absolute Linux paths on Linux.
+settings in a Windows service configuration. On Linux and macOS, use absolute Unix paths.
 
 ```json
 {
@@ -287,7 +347,7 @@ and the [JSON schema](../schemas/ztsqld.schema.json).
 
 ## Shutdown and backups
 
-Ctrl+C, SIGTERM on Linux, a Windows service stop and an administrator's
+Ctrl+C, SIGTERM on Linux or macOS, a Windows service stop and an administrator's
 `SHUTDOWN` request all use the daemon's drain procedure. The server stops
 accepting new work, allows active work to finish for up to `drainTimeoutSeconds`
 (default 30), rolls back remaining transactions and checkpoints the databases.
@@ -327,9 +387,9 @@ For a service, run `upgrade` from the updated tool to replace the service copy.
 ztsqld status
 ```
 
-**Bash**
+**Linux and macOS**
 
-```bash
+```sh
 sudo "$HOME/.dotnet/tools/ztsqld" upgrade --dry-run
 sudo "$HOME/.dotnet/tools/ztsqld" upgrade
 ztsqld status
@@ -344,7 +404,7 @@ Check the service log for the startup version and verify a query after upgrading
 ## Remove a service or tool
 
 Run `ztsqld uninstall --dry-run` to review the paths. Run `ztsqld uninstall`
-in elevated PowerShell or `sudo ztsqld uninstall` on Linux. On Windows, use
+in elevated PowerShell or `sudo "$HOME/.dotnet/tools/ztsqld" uninstall` on Linux and macOS. On Windows, use
 the tool or a separate executable so Windows can remove the service copy.
 The data, accounts, configuration and backups remain available for reuse.
 
@@ -359,7 +419,8 @@ Remove the global tool separately with
 
 | Symptom | Check |
 | --- | --- |
-| The shell can't find `ztsqld` | Run `dotnet tool list --global`. Check `$HOME/.dotnet/tools` on Linux or `$HOME\.dotnet\tools` on Windows in PATH. |
+| The shell can't find `ztsqld` | Run `dotnet tool list --global`. Check `$HOME/.dotnet/tools` on Linux and macOS or `$HOME\.dotnet\tools` on Windows in PATH. |
+| macOS reports a launchd error | Check `ztsqld status`, `sudo "$HOME/.dotnet/tools/ztsqld" logs` and `sudo launchctl print system/dev.zonetree.ztsqld`. Check background item settings in System Settings. |
 | Startup reports no `_system` | Check `--data` and `status`. Use `init` only for a new root. |
 | The port is busy | Stop the other foreground process or service, or pick a different TCP port and update the client. |
 | The service starts but a database is missing | Read `ztsqld logs` for `cannot open database`. Verify its path, name and service account permissions. |

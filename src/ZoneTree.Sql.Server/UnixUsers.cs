@@ -4,14 +4,13 @@ namespace ZoneTree.Sql.Server;
 
 /// <summary>
 /// The names of the operating system's users, as the C library resolves them (getpwuid_r): local accounts, and
-/// those of a directory service the system uses. For peer logins on Linux, whose kernel tells a Unix socket's
-/// server the connecting process's user id.
+/// those of a directory service the system uses. Linux and macOS supply the peer's user ID on a Unix socket.
 /// </summary>
 static unsafe partial class UnixUsers
 {
   const int RangeError = 34;
 
-  // Larger than struct passwd of the C libraries (glibc, musl), whose first member is the name: only that is read.
+  // Larger than struct passwd of the C libraries (glibc, musl, Darwin), whose first member is the name: only that is read.
   const int PasswdBytes = 256;
 
   [LibraryImport("libc", EntryPoint = "getpwuid_r")]

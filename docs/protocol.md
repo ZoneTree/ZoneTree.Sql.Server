@@ -59,10 +59,11 @@ in turns, 250 ms apart after one failure, doubling to 2 s; attempts made at once
 one whose turn is more than 3 s off fails at once, unchecked, like a wrong password. A proof that passes clears
 the name; a name is forgotten 15 minutes after its last failure. Logins without a proof neither wait nor count.
 
-**Peer logins.** With `UnixPeerLogins` (Linux), a Unix socket accepts an empty proof from any user, and after
-the proof, before ready, the server checks the client process's user id, which the kernel gives it: the
-operating system user of that id must have the user's name, or ready carries `unauthorized` and the client
-reports `Perm`. The check applies to every login on the socket, a client's SCRAM proof included.
+**Peer logins.** With `UnixPeerLogins` on Linux or macOS, a client can send an empty proof on a Unix socket.
+Before sending `ready`, the server resolves the connecting process's user ID to an operating system account
+name. Linux supplies the credentials through `SO_PEERCRED` and macOS through `getpeereid`. The account
+name must match the requested database user exactly, even when the client supplies a valid password.
+An unavailable identity or a mismatch fails with `unauthorized`, which the client reports as `Perm`.
 
 ## Encoding
 

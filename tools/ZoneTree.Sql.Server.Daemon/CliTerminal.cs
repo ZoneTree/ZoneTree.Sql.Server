@@ -31,7 +31,7 @@ sealed partial class CliTerminal(TextWriter output, TextWriter errors, Func<stri
       output.WriteLine($"  {Muted("╰")}  {subtitle}");
   }
 
-  static string ServicePlatform => OperatingSystem.IsWindows() ? "Windows" : "Linux / systemd";
+  static string ServicePlatform => OperatingSystem.IsWindows() ? "Windows" : OperatingSystem.IsMacOS() ? "macOS / launchd" : "Linux / systemd";
 
   public void Header(string title)
   {
@@ -100,7 +100,7 @@ sealed partial class CliTerminal(TextWriter output, TextWriter errors, Func<stri
     var action = command switch
     {
       "install" => "Installing", "uninstall" => "Removing", "upgrade" => "Upgrading",
-      "start" => "Starting", "stop" => "Stopping", _ => "Restarting"
+      "start" => "Starting", "stop" => "Stopping", "logs" => "Reading logs for", _ => "Restarting"
     };
     var invocation = $"{Cli.Executable} {command}" + string.Concat(args.Select(arg => " " + Cli.Quote(arg)));
     if (interactive && !Console.IsErrorRedirected)
@@ -129,7 +129,7 @@ sealed partial class CliTerminal(TextWriter output, TextWriter errors, Func<stri
     var ui = Diagnostics();
     if (interactive && !Console.IsErrorRedirected)
       ui.Title();
-    var rid = (OperatingSystem.IsWindows() ? "win-" : "linux-") + RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant();
+    var rid = (OperatingSystem.IsWindows() ? "win-" : OperatingSystem.IsMacOS() ? "osx-" : "linux-") + RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant();
     ui.Blank();
     ui.Note("Service installation and upgrades require the native ztsqld executable.");
     ui.Detail("Run these commands from the ZoneTree.Sql.Server.Daemon project directory.");

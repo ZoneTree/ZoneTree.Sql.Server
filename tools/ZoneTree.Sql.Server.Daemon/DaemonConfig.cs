@@ -56,7 +56,7 @@ sealed class DaemonConfig
 
   public bool AllowPlaintextNetworkAccess { get; private init; }
 
-  /// <summary>Unix socket clients log in as the user named as their operating system user (Linux).</summary>
+  /// <summary>Unix socket clients log in as the user named as their operating system user (Linux and macOS).</summary>
   public bool UnixPeerLogins { get; private init; }
 
   public TimeSpan DrainTimeout { get; private init; }
@@ -223,8 +223,8 @@ sealed class DaemonConfig
     var tls = model.Tls ?? new TlsModel();
     var plaintext = model.AllowPlaintextNetworkAccess ?? false;
     var peerLogins = model.UnixPeerLogins ?? false;
-    if (peerLogins && !OperatingSystem.IsLinux())
-      errors.Add("unixPeerLogins: peer logins need Linux, whose kernel tells a Unix socket's server who connects.");
+    if (peerLogins && !OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS())
+      errors.Add("unixPeerLogins: peer logins need Linux or macOS.");
     foreach (var endpoint in endpoints)
     {
       if (ExposureError(endpoint, tls.Pfx != null || tls.Certificate != null, plaintext) is { } exposed)
@@ -351,10 +351,11 @@ sealed class DaemonConfig
         return false;
       }
       path = Path.GetFullPath(path);
-      // sun_path holds 108 bytes with its terminator.
-      if (Encoding.UTF8.GetByteCount(path) > 107)
+      // Reserve the terminating byte of sockaddr_un.sun_path.
+      var limit = OperatingSystem.IsMacOS() ? 103 : 107;
+      if (Encoding.UTF8.GetByteCount(path) > limit)
       {
-        error = $"the Unix socket path '{path}' is longer than 107 bytes.";
+        error = $"the Unix socket path '{path}' is longer than {limit} bytes.";
         return false;
       }
       endpoint = new UnixDomainSocketEndPoint(path);
@@ -521,7 +522,7 @@ sealed class ConfigFileModel
 
   public bool? AllowPlaintextNetworkAccess { get; set; }
 
-  /// <summary>Unix socket clients log in as the user named as their operating system user, without a password (Linux).</summary>
+  /// <summary>Unix socket clients log in as the user named as their operating system user, without a password (Linux and macOS).</summary>
   public bool? UnixPeerLogins { get; set; }
 
   public double? DrainTimeoutSeconds { get; set; }

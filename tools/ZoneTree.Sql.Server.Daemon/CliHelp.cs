@@ -60,12 +60,12 @@ sealed partial class CliTerminal
   {
     var exe = Cli.Executable;
     Title();
-    if (OperatingSystem.IsWindows() && Cli.IsNative)
+    if ((OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()) && Cli.IsNative)
     {
-      Section("Windows service");
+      Section(OperatingSystem.IsWindows() ? "Windows service" : "macOS service");
       Example($"{exe} install --dry-run");
       Example($"{exe} status");
-      Example($"{exe} logs --follow");
+      Example($"{(OperatingSystem.IsMacOS() ? Cli.Elevate : "")}{exe} logs --follow");
     }
     else if (OperatingSystem.IsLinux() && Cli.IsNative)
     {
@@ -73,7 +73,7 @@ sealed partial class CliTerminal
       {
         Section("Manage the service");
         Example($"{exe} status");
-        Example($"{exe} logs --follow");
+        Example($"{(OperatingSystem.IsMacOS() ? Cli.Elevate : "")}{exe} logs --follow");
       }
       else
       {
@@ -109,7 +109,8 @@ sealed partial class CliTerminal
   {
     var exe = Cli.Executable;
     var windows = OperatingSystem.IsWindows();
-    var service = windows ? "Windows service" : "systemd service";
+    var mac = OperatingSystem.IsMacOS();
+    var service = windows ? "Windows service" : mac ? "launchd service" : "systemd service";
     switch (topic)
     {
       case null or "help" or "--help" or "-h":
@@ -117,9 +118,9 @@ sealed partial class CliTerminal
         Section("Local server");
         Item("init", "Create a database and its first administrator.");
         Item("run", "Start the server in the foreground.");
-        Section(windows ? "Windows service" : "Linux service");
+        Section(windows ? "Windows service" : mac ? "macOS service" : "Linux service");
         Item("install", $"Set up a {service} with the wizard or flags.");
-        Item("status", windows ? "Show service state, startup and data paths." : "Show the service state and listening addresses.");
+        Item("status", windows || mac ? "Show service state, startup and data paths." : "Show the service state and listening addresses.");
         Item("logs [--follow]", "Read recent log entries or follow them live.");
         Item("start, stop, restart", "Control the service.");
         Item("upgrade", "Install a new release and restart a running server.");
@@ -168,6 +169,13 @@ sealed partial class CliTerminal
           Item("--grant-data-access", "Replace the data and _system directory permissions to allow only the service, Administrators and SYSTEM.", 27);
           Detail($"The service runs as {WindowsService.Account}. Grant this account read access to any TLS files.");
         }
+        else if (mac)
+        {
+          Item("--bin-dir <dir>", $"Root-owned executable directory [{LaunchDaemon.DefaultBin}]", 27);
+          Item("--data <dir>", $"Private data directory [{LaunchDaemon.DefaultData}]", 27);
+          Item("--grant-data-access", $"Transfer existing data except _system to {LaunchDaemon.Account} with private permissions.", 27);
+          Item("--take-system-ownership", $"Transfer _system and its contents to {LaunchDaemon.Account} with private permissions.", 27);
+        }
         else
         {
           Item("--bin-dir <dir>", "Executable directory [/usr/local/bin]. Use a root-owned path without group or public write access.", 27);
@@ -187,6 +195,13 @@ sealed partial class CliTerminal
           Detail("Omit administrator and listener options when reusing existing data. Choose a separate executable directory outside the data directory.");
           Section("Unattended setup");
           Example($@"{exe} install --non-interactive --admin-password-file C:\secrets\ztsqld.txt");
+        }
+        else if (mac)
+        {
+          Detail($"The system LaunchDaemon runs as {LaunchDaemon.Account}. Use root-owned parent directories. The account needs read access to TLS files.");
+          Detail("Omit administrator and listener options when reusing an existing data directory.");
+          Section("Unattended setup");
+          Example($"{Cli.Elevate}{exe} install --non-interactive --admin-password-file /private/etc/ztsqld.password");
         }
         else
         {
@@ -213,7 +228,7 @@ sealed partial class CliTerminal
         Example($"{Cli.Elevate}{exe} uninstall");
         Blank();
         Detail(windows ? "Remove the service registration and executable. Keep databases, configuration and backups."
-            : "Stop and disable the service, then remove the unit and executable. Keep the service account, databases, configuration and backups.");
+            : "Stop the service and remove the registration and executable. Keep the service account, databases, configuration and backups.");
         Section("Erase the data directory");
         Example($"{Cli.Elevate}{exe} uninstall --purge");
         Blank();
@@ -225,7 +240,7 @@ sealed partial class CliTerminal
       case "start" or "stop" or "restart" or "status" or "logs":
         Title(ServicePlatform);
         Section("Usage");
-        var sudo = topic is "status" or "logs" ? "" : Cli.Elevate;
+        var sudo = topic == "status" || topic == "logs" && !mac ? "" : Cli.Elevate;
         Example($"{sudo}{exe} {topic}");
         Blank();
         Detail(topic switch
@@ -234,12 +249,13 @@ sealed partial class CliTerminal
           "stop" => "Drain active sessions, checkpoint databases and stop the server.",
           "restart" => "Stop the server gracefully, then start with the current configuration.",
           "status" => "Show the service state, startup setting and process details. Returns zero when running.",
-          _ => windows ? "Show the last 50 ztsqld entries in the Windows Application log." : "Show the last 50 journal entries for ztsqld.service."
+          _ => windows ? "Show the last 50 ztsqld entries in the Windows Application log." :
+              mac ? $"Show the last 50 entries in {LaunchDaemon.LogFile}." : "Show the last 50 journal entries for ztsqld.service."
         });
         if (topic == "logs")
         {
           Section("Follow live");
-          Example($"{exe} logs --follow");
+          Example($"{(OperatingSystem.IsMacOS() ? Cli.Elevate : "")}{exe} logs --follow");
           Detail("Press Ctrl+C to stop following.");
         }
         break;
@@ -277,7 +293,8 @@ sealed partial class CliTerminal
     Title("Run a foreground server");
     Section("Usage");
     Example($"{Cli.Executable} run --data ./data");
-    Example($"{Cli.Executable} run --config " + (OperatingSystem.IsWindows() ? @"C:\ProgramData\ZoneTree.Sql\ztsqld.json" : "/etc/ztsqld.json"));
+    Example($"{Cli.Executable} run --config " + (OperatingSystem.IsWindows() ? @"C:\ProgramData\ZoneTree.Sql\ztsqld.json" :
+        OperatingSystem.IsMacOS() ? "./data/ztsqld.json" : "/etc/ztsqld.json"));
     Blank();
     Detail("With a configuration, run is optional. The server opens databases/<name> directories and <name>.ztdb files for users in _system.");
     Detail("Set --config or ZTSQLD_CONFIG, or use ztsqld.json in the data directory or current directory. Flags override environment variables, which override the file.");
@@ -285,7 +302,7 @@ sealed partial class CliTerminal
     Item("--config <file>", "Configuration file [ZTSQLD_CONFIG]", 27);
     Option("data <dir>", "dataRoot", "Initialized data directory.");
     Option("listen <endpoint>", "listen", $"Repeat for host:port or unix:/path [{DaemonConfig.DefaultListen}]. Separate environment values with commas.");
-    Option("unix-peer-logins", "unixPeerLogins", "On Linux, use the OS user name for passwordless Unix socket login. By default sockets require a password.");
+    Option("unix-peer-logins", "unixPeerLogins", "On Linux and macOS, use the OS user name for passwordless Unix socket login. By default sockets require a password.");
     Section("TLS");
     Option("tls-certificate <pem>", "tls.certificate", "Server certificate for TCP.");
     Option("tls-key <pem>", "tls.key", "Private key for the PEM certificate.");
@@ -314,6 +331,8 @@ sealed partial class CliTerminal
     Section("Service and shutdown");
     if (OperatingSystem.IsWindows())
       Detail("A Windows service reports ready once listening. Stopping the service drains active sessions.");
+    else if (OperatingSystem.IsMacOS())
+      Detail("Under launchd, start waits for SQL readiness. A service stop sends SIGTERM to drain sessions.");
     else
       Detail("Under systemd, NOTIFY_SOCKET receives readiness and LISTEN_FDS supplies sockets in place of listen.");
     var signals = OperatingSystem.IsWindows() ? "Ctrl+C" : "Ctrl+C, SIGTERM";

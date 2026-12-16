@@ -246,7 +246,7 @@ authentication failed, permission denied, connection lost.
     server's nonce, the salt and the iteration count; `proof` the client's proof; and a final authenticator
     message with `ready` carries the server's proof (G1). The server stores the salt, the iteration count and
     the derived keys, never the password or an equivalent.
-  - **Unix peer credentials** (`UnixPeerLogins`, done): on Linux, a Unix socket's client logs in only as the user
+  - **Unix peer credentials** (`UnixPeerLogins`, done): on Linux and macOS, a Unix socket's client logs in only as the user
     named as the operating system user its process runs as, which the kernel tells the server; without a
     password, as PostgreSQL's `peer`.
   - **Client certificates** (mutual TLS, done for 1.0): a TLS endpoint may require a client certificate that the

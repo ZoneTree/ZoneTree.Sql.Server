@@ -5,7 +5,7 @@
 ## Install the daemon
 
 See the [ztsqld guide](ztsqld.md) for the .NET tool, Windows services,
-systemd, unattended installation, upgrades and troubleshooting.
+systemd, macOS LaunchDaemons, unattended installation, upgrades and troubleshooting.
 
 ### Verify a Linux archive
 
@@ -54,6 +54,12 @@ Choose a directory the daemon can write. Initialize it once, then start the serv
 In PowerShell as Administrator, run `ztsqld install` to start the wizard.
 Use `ztsqld status` and `ztsqld logs --follow` to inspect the running service.
 See [Windows service setup](ztsqld.md#windows-service) for paths and permissions.
+
+### Manage the macOS service
+
+Run `sudo "$HOME/.dotnet/tools/ztsqld" install` to register a system LaunchDaemon.
+Check readiness with `ztsqld status`. The [macOS service guide](ztsqld.md#macos-service)
+covers the service account, private log, startup settings and data permissions.
 
 ### Manage the systemd service
 
@@ -121,7 +127,7 @@ certificate is configured. Other loopback connections and Unix sockets use no TL
 | **TLS** | On TCP endpoints, with the server's certificate. Unix sockets are protected by their file permissions. |
 | **Mutual TLS** | `VerifyCA` requires a client certificate signed by the authorities you trust. `VerifyFull` also requires that it names the user (a DNS subject alternative name, or else the common name). A user with a password then needs both. |
 | **Certificate-only users** | Log in with their certificate alone, on a `VerifyFull` endpoint. Other endpoints reject the login. |
-| **Peer logins** | On Linux, a Unix socket client may log in as the user named like its operating system user, without a password. |
+| **Peer logins** | On Linux and macOS, a Unix socket client may log in as the user named like its operating system user, without a password. |
 | **Login backoff** | After a wrong password, further attempts for that user name take turns 250 ms apart, doubling to 2 s, however many connections try. |
 | **Safe defaults** | A server without users, or without TLS, refuses addresses other than loopback unless explicitly allowed (`AllowUnauthenticatedNetworkAccess`, `AllowPlaintextNetworkAccess`). |
 

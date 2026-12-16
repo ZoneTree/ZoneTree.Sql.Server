@@ -47,6 +47,7 @@ static class ServiceInstaller
     }
     if (!Approved(ui, preview, "Upgrade this service?"))
       return;
+    using var change = OperatingSystem.IsMacOS() && host is MacOSHost ? MacOSHost.BeginChange() : null;
     if (host.Read(preview: false) != unit)
       throw new IOException("The service registration changed during upgrade.");
     host.CheckPaths(unit);
@@ -88,7 +89,7 @@ static class ServiceInstaller
   }
 
   public static bool SamePath(string a, string b) =>
-      string.Equals(a, b, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+      string.Equals(a, b, OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
   public static string Temporary(string path) => $"{path}.{Guid.NewGuid():N}.tmp";
 

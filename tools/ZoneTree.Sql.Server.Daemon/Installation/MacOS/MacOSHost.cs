@@ -1,0 +1,176 @@
+using System.Diagnostics;
+using System.Runtime.Versioning;
+using static ZoneTree.Sql.Server.Daemon.MacOSCommand;
+
+namespace ZoneTree.Sql.Server.Daemon;
+
+[SupportedOSPlatform("macos")]
+sealed class MacOSHost : IServiceHost
+{
+  const string Launchctl = "/bin/launchctl";
+  const string Target = "system/" + LaunchDaemon.Label;
+
+  public string ProcessPath => Environment.ProcessPath;
+  public string Source => Cli.IsNative ? ProcessPath : null;
+  public bool IsAdministrator => MacOSService.UserId() == 0;
+  public bool Active => MacOSService.Held(LaunchDaemon.Running);
+  static bool Ready => MacOSService.Held(LaunchDaemon.Ready);
+  public bool Automatic => File.Exists(LaunchDaemon.Automatic);
+  public string Registration => Automatic ? LaunchDaemon.Automatic : LaunchDaemon.Manual;
+
+  // Share one lock across invocations, including a CLI from a different tool version.
+  public static FileStream BeginChange()
+  {
+    MacOSFiles.Secure(LaunchDaemon.Home, create: true);
+    var path = LaunchDaemon.Home + "/installer.lock";
+    MacOSFiles.Secure(path, file: true);
+    return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+  }
+
+  // launchctl print's text is explicitly not an API. Only query whether the job is loaded.
+  static bool Loaded()
+  {
+    var (code, _) = Execute(Launchctl, ["print", Target], check: false);
+    return code switch
+    {
+      0 => true,
+      3 or 113 => false,
+      _ => throw new IOException($"Cannot query {Target} (launchctl exit {code}).")
+    };
+  }
+
+  public ServiceUnit Read(bool preview)
+  {
+    MacOSFiles.Secure(LaunchDaemon.Automatic, file: true);
+    MacOSFiles.Secure(LaunchDaemon.Manual, file: true);
+    if (File.Exists(LaunchDaemon.Manual) && Automatic)
+      throw new IOException($"Found two registrations for {LaunchDaemon.Label}. Review both before continuing.");
+    var path = Registration;
+    if (!File.Exists(path))
+    {
+      if (!preview && Loaded())
+        throw new IOException($"A different {Target} job is already loaded.");
+      return null;
+    }
+    if (new FileInfo(path).Length > 65536)
+      throw new IOException($"Unexpected registration at {path}.");
+    return LaunchDaemon.Parse(File.ReadAllText(path));
+  }
+
+  public void CheckPaths(ServiceUnit unit)
+  {
+    LaunchDaemon.Validate(unit);
+    MacOSFiles.Secure(unit.Executable, file: true);
+    MacOSFiles.Secure(Path.GetDirectoryName(unit.Data));
+    unit.CheckDataPath();
+  }
+
+  public void Install(ServiceOptions options, ServiceUnit installed, CliTerminal ui, Func<string, string> environment) =>
+      new MacOSInstaller(this, ui).Install(options, installed, environment);
+
+  public void Uninstall(ServiceUnit unit, bool preview, bool purge, CliTerminal ui) =>
+      new MacOSInstaller(this, ui).Uninstall(unit, preview, purge);
+
+  public void Register(ServiceUnit unit, bool automatic)
+  {
+    var path = automatic ? LaunchDaemon.Automatic : LaunchDaemon.Manual;
+    MacOSFiles.Secure(Path.GetDirectoryName(path), create: true);
+    var stage = ServiceInstaller.Temporary(path);
+    try
+    {
+      using (var file = new FileStream(stage, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+      {
+        file.Write(System.Text.Encoding.UTF8.GetBytes(LaunchDaemon.Render(unit)));
+        file.Flush(flushToDisk: true);
+      }
+      File.SetUnixFileMode(stage, (UnixFileMode)0x1a4); // 0644
+      Run("/usr/bin/plutil", "-lint", stage);
+      File.Move(stage, path);
+    }
+    finally
+    {
+      File.Delete(stage);
+    }
+  }
+
+  public void Start()
+  {
+    var unit = Read(preview: false) ?? throw new IOException("Missing launchd registration.");
+    CheckPaths(unit);
+    if (MacOSAccount.Find() is not { } uid || MacOSFiles.StatOwner(LaunchDaemon.Running) != uid ||
+        MacOSFiles.StatOwner(LaunchDaemon.Ready) != uid)
+      throw new IOException("Check the service account and reinstall the service.");
+    MacOSFiles.CheckPrivateDirectory(unit.Data, uid);
+    MacOSFiles.CheckPrivateDirectory(unit.Root.SystemDatabase, uid);
+    MacOSFiles.CheckPrivateDirectory(LaunchDaemon.LogDirectory, uid);
+    if (!Loaded())
+      Run(Launchctl, "bootstrap", "system", Registration);
+    else if (!Active)
+      Run(Launchctl, "kickstart", Target);
+    var timer = Stopwatch.StartNew();
+    bool starting = false;
+    while (!Active || !Ready)
+    {
+      if (Active)
+        starting = true;
+      else if (starting || timer.Elapsed.TotalSeconds > 15)
+        throw new IOException("The service did not start. Check ztsqld logs and macOS background item settings.");
+      if (timer.Elapsed.TotalSeconds > 120)
+        throw new IOException("Timed out waiting for the server to report ready. Check ztsqld logs.");
+      Thread.Sleep(100);
+    }
+  }
+
+  public void Stop()
+  {
+    // Removing the job from this boot prevents a restart while upgrading. Its plist stays on disk.
+    if (Loaded())
+      Run(Launchctl, "bootout", Target);
+    var timer = Stopwatch.StartNew();
+    while (Active || Loaded())
+    {
+      if (timer.Elapsed.TotalSeconds > LaunchDaemon.ExitTimeout + 5)
+        throw new IOException("Timed out waiting for launchd to stop ztsqld.");
+      Thread.Sleep(100);
+    }
+  }
+
+  public int Manage(string command, bool follow, CliTerminal ui)
+  {
+    if (command != "status" && !IsAdministrator)
+      return ui.NeedsAdministrator(command, follow ? ["--follow"] : [], false);
+    if (command == "logs")
+    {
+      if (MacOSAccount.Find() == null)
+        throw new IOException("No ztsqld service account was found.");
+      // Never read a file in a service-writable directory as root.
+      AsService(follow ? ["/usr/bin/tail", "-n", "50", "-F", LaunchDaemon.LogFile]
+          : ["/usr/bin/tail", "-n", "50", LaunchDaemon.LogFile], stream: true);
+      return 0;
+    }
+    var unit = Read(preview: command == "status");
+    if (unit == null)
+      return ui.Failure(command, "No installer-managed ztsqld service was found.");
+    if (command == "status")
+    {
+      var ready = Active && Ready;
+      ui.Title(LaunchDaemon.Label);
+      ui.State(ready ? "active" : Active ? "Starting or stopping" : "inactive");
+      ui.Row("Startup", Automatic ? "Automatic" : "Manual");
+      ui.Row("Registration", Registration);
+      ui.Row("Executable", unit.Executable);
+      ui.Row("Account", unit.User);
+      ui.Row("Data", unit.Data);
+      ui.Row("Log", LaunchDaemon.LogFile);
+      return ready ? 0 : 1;
+    }
+    using var change = BeginChange();
+    if (Read(preview: false) != unit)
+      throw new IOException("The service registration changed. Retry the command.");
+    if (command is "stop" or "restart")
+      ui.Step("Draining active sessions…", Stop, "Stopped the service");
+    if (command is "start" or "restart")
+      ui.Step("Waiting for the server…", Start, "Server reported ready");
+    return 0;
+  }
+}

@@ -280,7 +280,7 @@ public sealed class ConfigTests
   public void PeerLoginsAreOffUnlessAskedFor()
   {
     Assert.That(DaemonConfig.Load(Flags("--data", PathOf("data")), Environment()).UnixPeerLogins, Is.False);
-    if (!OperatingSystem.IsLinux())
+    if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS())
     {
       var error = Assert.Throws<DaemonConfigException>(() =>
           DaemonConfig.Load(Flags("--data", PathOf("data"), "--unix-peer-logins"), Environment()));
@@ -357,6 +357,18 @@ public sealed class ConfigTests
   }
 
   [Test]
+  public void UnixSocketPathLimitCountsUtf8BytesIncludingTheTerminator()
+  {
+    if (OperatingSystem.IsWindows())
+      return;
+    var limit = OperatingSystem.IsMacOS() ? 103 : 107;
+    var address = "unix:/" + new string('s', limit - 3) + "é";
+    Assert.That(DaemonConfig.TryParseEndPoint(address, out _, out _), Is.True);
+    Assert.That(DaemonConfig.TryParseEndPoint(address + "s", out _, out var error), Is.False);
+    Assert.That(error, Does.Contain($"{limit} bytes"));
+  }
+
+  [Test]
   public void EveryProblemIsListed()
   {
     var e = Assert.Throws<DaemonConfigException>(() => DaemonConfig.Load(
@@ -370,7 +382,7 @@ public sealed class ConfigTests
         Flags("--listen", "nowhere:1", "--listen", "unix:/" + new string('s', 120), "--max-active-sessions-per-connection", "0"), Environment()));
     Assert.That(e.Errors, Has.Count.EqualTo(4));
     Assert.That(e.Message, Does.Contain("No data root"));
-    Assert.That(e.Message, Does.Contain("longer than 107 bytes"));
+    Assert.That(e.Message, Does.Contain(OperatingSystem.IsMacOS() ? "longer than 103 bytes" : "longer than 107 bytes"));
     Assert.That(e.Message, Does.Contain("maxActiveSessionsPerConnection"));
 
     e = Assert.Throws<DaemonConfigException>(() => DaemonConfig.Load(Flags("--config", PathOf("missing.json")), Environment()));

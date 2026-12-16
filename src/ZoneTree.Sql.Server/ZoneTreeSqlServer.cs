@@ -63,8 +63,8 @@ public sealed class ZoneTreeSqlServer : IAsyncDisposable
     CheckClientCertificates(options);
     if (options.UnixPeerLogins && options.Users == null)
       throw new ArgumentException("UnixPeerLogins log users in by their operating system user's name: set Users.", nameof(options));
-    if (options.UnixPeerLogins && !OperatingSystem.IsLinux())
-      throw new PlatformNotSupportedException("UnixPeerLogins need Linux, whose kernel tells a Unix socket's server who connects.");
+    if (options.UnixPeerLogins && !OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS())
+      throw new PlatformNotSupportedException("UnixPeerLogins need Linux or macOS.");
     foreach (var endpoint in options.EndPoints)
       CheckExposure(endpoint, options);
     foreach (var socket in options.ListenSockets)
@@ -81,8 +81,10 @@ public sealed class ZoneTreeSqlServer : IAsyncDisposable
             options.TlsClientCertificateMode == ZoneTreeSqlClientCertificateMode.VerifyFull ? scram.WithCertificateLogins() : fabric.Authenticator,
             TlsFilter(options));
     // Unix sockets: with peer logins, every connection logs in as its process's operating system user.
-    var unix = options.UnixPeerLogins ? Fabric(options, scram.WithPeerLogins(), NoSocketStreamFilter.Shared) : fabric;
-    var peers = options.UnixPeerLogins ? PeerLogins : null;
+    var unix = options.UnixPeerLogins
+        ? Fabric(options, scram.WithPeerLogins(), OperatingSystem.IsMacOS() ? MacOSPeerLogins.Instance : NoSocketStreamFilter.Shared)
+        : fabric;
+    var peers = options.UnixPeerLogins && OperatingSystem.IsLinux() ? PeerLogins : null;
     var handler = new ServerHandler(core);
     var listeners = new List<SocketListener>();
     try

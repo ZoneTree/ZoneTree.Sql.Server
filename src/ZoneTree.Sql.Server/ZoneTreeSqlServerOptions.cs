@@ -56,7 +56,7 @@ public sealed class ZoneTreeSqlServerOptions
   public IZoneTreeSqlUserStore Users { get; set; }
 
   /// <summary>
-  /// Peer logins on Unix sockets, as PostgreSQL's <c>peer</c> method (Linux, with <see cref="Users"/>): the kernel
+  /// Peer logins on Unix sockets, as PostgreSQL's <c>peer</c> method (Linux or macOS, with <see cref="Users"/>): the kernel
   /// tells the server which operating system user runs the client, and a connection logs in only as the user of
   /// that name. A client without a password logs in by that alone; one with a password gives it too. Off by
   /// default; TCP endpoints are not affected.

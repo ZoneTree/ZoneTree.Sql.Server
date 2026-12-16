@@ -16,7 +16,8 @@ static class ServiceCommand
         return terminal.Help(command);
       host ??= OperatingSystem.IsLinux() ? new LinuxHost() :
           OperatingSystem.IsWindows() ? new WindowsHost() :
-          throw new IOException("Service management requires Linux with systemd or Windows. Use ztsqld init and run on this platform.");
+          OperatingSystem.IsMacOS() ? new MacOSHost() :
+          throw new IOException("Service management requires Linux with systemd, macOS or Windows. Use ztsqld init and run on this platform.");
       if (command is "start" or "stop" or "restart" or "logs" or "status")
         return host.Manage(command, options.Switch("follow"), terminal);
 
@@ -68,7 +69,9 @@ sealed class ServiceOptions
           ("admin", false, false), ("admin-password-file", false, false), ("listen", false, true),
           ("tls-certificate", false, false), ("tls-key", false, false), ("no-start", true, false), ("no-enable", true, false)]);
     if (command == "install" && !OperatingSystem.IsWindows())
-      known.AddRange([("service-user", false, false), ("take-system-ownership", true, false)]);
+      known.Add(("take-system-ownership", true, false));
+    if (command == "install" && OperatingSystem.IsLinux())
+      known.Add(("service-user", false, false));
     if (command == "uninstall")
       known.Add(("purge", true, false));
     if (command == "logs")

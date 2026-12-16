@@ -178,7 +178,7 @@ sealed record InstallPlan(ServiceUnit Unit, ConfigFileModel Configuration, strin
       ui.Row("Database", "main");
       ui.Row("Administrator", Admin);
     }
-    ui.Row("Service", OperatingSystem.IsWindows() ? WindowsService.Name : ServiceUnit.Name);
+    ui.Row("Service", OperatingSystem.IsWindows() ? WindowsService.Name : OperatingSystem.IsMacOS() ? LaunchDaemon.Label : ServiceUnit.Name);
     ui.Row("Startup", installed
         ? (Start ? "Start if stopped" : "Leave running or stopped") + (Enable ? "  ·  Enable at boot" : "  ·  Leave boot setting")
         : (Start ? "Start now" : "Skip start") + (Enable ? "  ·  Enable at boot" : "  ·  Skip enable"));
@@ -201,7 +201,8 @@ sealed record InstallPlan(ServiceUnit Unit, ConfigFileModel Configuration, strin
 
   public void NextSteps(CliTerminal ui)
   {
-    var exe = OperatingSystem.IsWindows() ? Cli.Executable : Unit.BinDir == "/usr/local/bin" ? "ztsqld" : Unit.Executable;
+    var exe = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? Cli.Executable :
+        Unit.BinDir == "/usr/local/bin" ? "ztsqld" : Unit.Executable;
     if (!Start)
       ui.Command("Start", $"{Cli.Elevate}{exe} start");
     if (Configuration != null)
@@ -224,7 +225,7 @@ sealed record InstallPlan(ServiceUnit Unit, ConfigFileModel Configuration, strin
         ui.Command("Connect", $"ztsql 'zt+unix://{user}@{Uri.EscapeDataString(socket.ToString()).Replace("%2F", "/")}?database=main'");
     }
     ui.Command("Status", $"{exe} status");
-    ui.Command("Logs", $"{exe} logs --follow");
+    ui.Command("Logs", $"{(OperatingSystem.IsMacOS() ? Cli.Elevate : "")}{exe} logs --follow");
     ui.Row("Config", Unit.Root.ConfigFile);
   }
 

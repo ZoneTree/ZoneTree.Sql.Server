@@ -40,7 +40,7 @@ used SQL dumps with one `INSERT` per row.
 ## Quick start
 
 Run `ztsqld` in one terminal and connect with the `ztsql` shell in another.
-These commands work in PowerShell on Windows and Bash on Linux.
+These commands work in PowerShell on Windows, Bash on Linux and zsh on macOS.
 
 ### 1. Install the daemon and shell
 
@@ -306,7 +306,7 @@ unless the client supplies a certificate. Unix sockets rely on file permissions.
 ## Security
 
 The server supports SCRAM-SHA-256 login, TLS, mutual TLS, certificate-only accounts
-and Linux peer authentication on Unix sockets. A password login sends a proof and
+and Unix socket peer authentication on Linux and macOS. A password login sends a proof and
 the server stores a verifier. Grant `Read`, `Write` or `Owner` per database.
 
 By default, the server refuses to listen beyond loopback without both authentication
@@ -340,12 +340,19 @@ Run `ztsqld install --dry-run` to preview the paths, service account and listene
 The wizard can initialize a new data directory or reuse one you select. Stop any
 foreground server using the same data or port first.
 
-| Task | Windows in elevated PowerShell | Linux with systemd |
-| --- | --- | --- |
-| Install from the global tool | `ztsqld install` | `sudo "$HOME/.dotnet/tools/ztsqld" install` |
-| Check readiness | `ztsqld status` | `ztsqld status` |
-| Follow logs | `ztsqld logs --follow` | `ztsqld logs --follow` |
-| Restart | `ztsqld restart` | `sudo ztsqld restart` |
+**Windows** — in an elevated PowerShell window, run `ztsqld install`.
+
+**Linux and macOS** — install the systemd service or
+[macOS LaunchDaemon](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/ztsqld.md#macos-service)
+from your global tool.
+
+```sh
+sudo "$HOME/.dotnet/tools/ztsqld" install
+```
+
+Check readiness with `ztsqld status`. Follow the log with `ztsqld logs --follow`
+on Windows and Linux or `sudo "$HOME/.dotnet/tools/ztsqld" logs --follow` on macOS.
+Use `start`, `stop` and `restart` with the same privileges as `install`.
 
 The service has its own executable. After updating the tool, run `upgrade`
 from the updated tool to replace the service copy. Uninstalling the service
@@ -392,8 +399,8 @@ Pass `-p:UsePackages=true` to use published packages for both dependencies.
 
 For a standalone daemon, install the
 [Native AOT prerequisites](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites)
-and publish on the target operating system. For Arm64, use `win-arm64` or
-`linux-arm64` with the corresponding toolchain.
+and publish on the target operating system. On Windows and Linux,
+use `win-arm64` or `linux-arm64` for Arm64. On an Intel Mac, use `osx-x64`.
 
 **Windows PowerShell**
 
@@ -407,6 +414,13 @@ dotnet publish tools/ZoneTree.Sql.Server.Daemon -c Release -r win-x64 -o ./publi
 ```bash
 dotnet publish tools/ZoneTree.Sql.Server.Daemon -c Release -r linux-x64 -o ./publish/linux-x64
 ./publish/linux-x64/ztsqld --help
+```
+
+**macOS on Apple Silicon**
+
+```sh
+dotnet publish tools/ZoneTree.Sql.Server.Daemon -c Release -r osx-arm64 -o ./publish/osx-arm64
+./publish/osx-arm64/ztsqld --help
 ```
 
 Run `python3 scripts/readme_charts.py` to regenerate the overview, query speedups

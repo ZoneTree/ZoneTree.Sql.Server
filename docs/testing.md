@@ -25,6 +25,25 @@ dotnet test tests/ZoneTree.Sql.Server.Daemon.Tests -c Release --filter FullyQual
 Remove-Item Env:ZTSQLD_TEST_WINDOWS_SERVICE
 ```
 
+The macOS jobs install the native .NET tool from a local NuGet feed on
+Apple Silicon and Intel. They register a real LaunchDaemon, connect over TLS,
+write and read SQL data, exercise manual and automatic registration, restart
+after a crash, upgrade, drain and reinstall with the original data.
+
+To run the service test locally, use a disposable Mac with passwordless
+`sudo` and no existing `dev.zonetree.ztsqld` service. Run the tests as the
+ordinary user. Only service operations use `sudo`. The test removes its
+registration and data. The dedicated account and service logs remain.
+
+```sh
+dotnet publish tools/ZoneTree.Sql.Server.Daemon -c Release -r osx-arm64 -o ./publish/macos
+ZTSQLD_TEST_MACOS_SERVICE="$PWD/publish/macos/ztsqld" \
+  dotnet test tests/ZoneTree.Sql.Server.Daemon.Tests -c Release --filter FullyQualifiedName~MacOSServiceTests
+```
+
+Use `osx-x64` on an Intel Mac. Without `ZTSQLD_TEST_MACOS_SERVICE`, the test
+suite leaves launchd untouched.
+
 ## Same results as embedded: the remote sqllogictest runner
 
 A statement must return the same rows, types and errors through the server as it does embedded.
