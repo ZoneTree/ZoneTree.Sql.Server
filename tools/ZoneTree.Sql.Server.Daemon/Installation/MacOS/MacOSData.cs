@@ -90,7 +90,7 @@ sealed class MacOSData
 
   public static void CheckPurge(ServiceUnit unit)
   {
-    if (!unit.Root.IsInitialized || !Directory.Exists(unit.Root.Databases) || MacOSAccount.Find() is not { } uid)
+    if (!unit.Root.IsInitialized || !Directory.Exists(unit.Root.Databases) || MacOSAccount.Find(unit.User) is not { } uid)
       throw new IOException("Refusing to erase an unrecognized data directory.");
     var review = Review(unit, uid);
     if (review.DataAccess || review.SystemAccess)

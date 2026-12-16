@@ -124,7 +124,7 @@ sealed partial class CliTerminal(TextWriter output, TextWriter errors, Func<stri
     return 1;
   }
 
-  public int NeedsNativeBuild(string command)
+  public int NeedsNativeBuild(string command, ServiceInstance instance)
   {
     var ui = Diagnostics();
     if (interactive && !Console.IsErrorRedirected)
@@ -136,7 +136,7 @@ sealed partial class CliTerminal(TextWriter output, TextWriter errors, Func<stri
     ui.Blank();
     ui.Command("Publish", $"dotnet publish -c Release -r {rid}");
     var exe = OperatingSystem.IsWindows() ? "ztsqld.exe" : "ztsqld";
-    ui.Command("Run", $"{Cli.Elevate}./bin/Release/net11.0/{rid}/publish/{exe} {command}");
+    ui.Command("Run", $"{Cli.Elevate}./bin/Release/net11.0/{rid}/publish/{exe} {command} {instance.Argument}");
     ui.Blank();
     return 1;
   }
@@ -170,6 +170,9 @@ sealed partial class CliTerminal(TextWriter output, TextWriter errors, Func<stri
     }
     Done(completed);
   }
+
+  public void InstanceRow(string name, string state, string pid, string version, string listen, string data) =>
+      output.WriteLine($"{name,-20}  {state,-10}  {pid,7}  {version,-12}  {listen}  {data}");
 
   public void State(string state)
   {
@@ -232,6 +235,13 @@ sealed partial class CliTerminal(TextWriter output, TextWriter errors, Func<stri
       throw new ArgumentException("--purge requires an interactive terminal to confirm the data directory.");
     if (Read("Type the directory to erase", Warning(data)) != data)
       throw new OperationCanceledException();
+  }
+
+  public string ServicePassword(string user)
+  {
+    if (!interactive)
+      throw new ArgumentException("Supply --service-password-file or ZTSQLD_SERVICE_PASSWORD for the Windows service account.");
+    return readSecret(Prompt($"Windows password for {user}", Muted("(hidden)")));
   }
 
   public string Password(string user)

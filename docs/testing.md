@@ -11,17 +11,32 @@ listeners, authentication, backups, process recovery and graceful shutdown.
 Linux installer tests simulate systemd and service accounts in a temporary
 directory. Windows path and preview tests run without service registration.
 
+On disposable Linux, Windows and macOS runners, `NativeInstanceTests` installs
+two named services under the same OS account on separate ports. It verifies distinct PIDs, SQL credentials
+and data, then holds one SQL session open while it stops, starts, upgrades and
+removes the other service. The test removes the registrations. Data, service
+accounts and logs can remain on the host. Normal local test runs skip native
+service registration unless you set the matching environment variable below.
+
+On a disposable Linux host with systemd and passwordless `sudo`, run
+
+```sh
+dotnet publish tools/ZoneTree.Sql.Server.Daemon -c Release -r linux-x64 -o ./publish/linux
+ZTSQLD_TEST_LINUX_SERVICE="$PWD/publish/linux/ztsqld" \
+  dotnet test tests/ZoneTree.Sql.Server.Daemon.Tests -c Release --filter FullyQualifiedName~NativeInstanceTests
+```
+
 The Windows CI runner also publishes a native executable and exercises
 installation, startup, SQL, restart, upgrade, administrator drain, logging
 and removal through the Windows Service Control Manager. To run that test
 locally, use an elevated PowerShell on a disposable Windows host with no
-`ztsqld` service installed. It creates a real service and test directories
+`ztsqld-integration` service installed. It creates a real service and test directories
 under Program Files and ProgramData.
 
 ```powershell
 dotnet publish tools/ZoneTree.Sql.Server.Daemon -c Release -r win-x64 -o ./publish/windows
 $env:ZTSQLD_TEST_WINDOWS_SERVICE = (Resolve-Path .\publish\windows\ztsqld.exe).Path
-dotnet test tests/ZoneTree.Sql.Server.Daemon.Tests -c Release --filter FullyQualifiedName~WindowsServiceTests
+dotnet test tests/ZoneTree.Sql.Server.Daemon.Tests -c Release --filter "FullyQualifiedName~WindowsServiceTests|FullyQualifiedName~NativeInstanceTests"
 Remove-Item Env:ZTSQLD_TEST_WINDOWS_SERVICE
 ```
 
@@ -31,14 +46,14 @@ write and read SQL data, exercise manual and automatic registration, restart
 after a crash, upgrade, drain and reinstall with the original data.
 
 To run the service test locally, use a disposable Mac with passwordless
-`sudo` and no existing `dev.zonetree.ztsqld` service. Run the tests as the
+`sudo` and no existing `dev.zonetree.ztsqld.integration` service. Run the tests as the
 ordinary user. Only service operations use `sudo`. The test removes its
 registration and data. The dedicated account and service logs remain.
 
 ```sh
 dotnet publish tools/ZoneTree.Sql.Server.Daemon -c Release -r osx-arm64 -o ./publish/macos
 ZTSQLD_TEST_MACOS_SERVICE="$PWD/publish/macos/ztsqld" \
-  dotnet test tests/ZoneTree.Sql.Server.Daemon.Tests -c Release --filter FullyQualifiedName~MacOSServiceTests
+  dotnet test tests/ZoneTree.Sql.Server.Daemon.Tests -c Release --filter "FullyQualifiedName~MacOSServiceTests|FullyQualifiedName~NativeInstanceTests"
 ```
 
 Use `osx-x64` on an Intel Mac. Without `ZTSQLD_TEST_MACOS_SERVICE`, the test

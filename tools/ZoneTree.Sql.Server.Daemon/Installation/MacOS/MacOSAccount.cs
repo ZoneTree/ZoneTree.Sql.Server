@@ -24,8 +24,17 @@ static class MacOSAccount
     return result;
   }
 
-  public static uint? Find()
+  public static uint? Find(string user)
   {
+    if (user != User)
+    {
+      if (string.IsNullOrWhiteSpace(user) || user[0] is '-' or '#' || user.Any(char.IsControl))
+        throw new ArgumentException("Supply the short name of a non-root macOS account.");
+      var (exit, value) = Execute("/usr/bin/id", ["-u", user], check: false);
+      if (exit != 0 || !uint.TryParse(value, out var uid) || uid == 0)
+        throw new ArgumentException($"Choose an existing non-root macOS account for --service-user. Cannot use {user}.");
+      return uid;
+    }
     var users = Users();
     var (code, actual) = Execute("/usr/bin/id", ["-u", User], check: false);
     if (!users.TryGetValue(User, out var id) && code != 0)
@@ -38,9 +47,9 @@ static class MacOSAccount
     return (uint)id;
   }
 
-  public static uint Ensure()
+  public static uint Ensure(string user)
   {
-    if (Find() is { } uid)
+    if (Find(user) is { } uid)
       return uid;
     var users = Users();
     var id = Enumerable.Range(400, 100).FirstOrDefault(candidate =>
@@ -64,6 +73,6 @@ static class MacOSAccount
       Run(Dscl, ".", "-delete", Record);
       throw;
     }
-    return Find() ?? throw new IOException($"Cannot resolve the new {User} account.");
+    return Find(user) ?? throw new IOException($"Cannot resolve the new {User} account.");
   }
 }

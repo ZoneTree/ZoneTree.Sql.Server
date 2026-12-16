@@ -49,7 +49,7 @@ jobs:
       - name: Build
         working-directory: ZoneTree.Sql.Server
         run: dotnet build --configuration Release --no-restore
-      # Only the disposable Windows runner opts into registering and removing a real service.
+      # Service tests register real services only on disposable runners.
       - name: Build the native daemon for the Windows service test
         if: runner.os == 'Windows'
         working-directory: ZoneTree.Sql.Server
@@ -59,9 +59,9 @@ jobs:
           dotnet publish tools/ZoneTree.Sql.Server.Daemon -c Release -r win-x64 -o $destination
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "ZTSQLD_TEST_WINDOWS_SERVICE=$destination\ztsqld.exe" >> $env:GITHUB_ENV
-      # Exercise the native tool from an isolated local feed on both Mac architectures.
-      - name: Install the native daemon for the launchd service test
-        if: runner.os == 'macOS'
+      # Install the native tool from an isolated local feed for systemd and launchd.
+      - name: Install the native daemon for Unix service tests
+        if: runner.os == 'macOS' || runner.os == 'Linux'
         working-directory: ZoneTree.Sql.Server
         shell: bash
         run: |
@@ -72,7 +72,11 @@ jobs:
           echo "<configuration><packageSources><clear/><add key='local' value='$feed'/></packageSources></configuration>" > "$config"
           dotnet tool install --tool-path "$tool" --configfile "$config" ZoneTree.Sql.Server.Daemon
           "$tool/ztsqld" --version
-          echo "ZTSQLD_TEST_MACOS_SERVICE=$tool/ztsqld" >> "$GITHUB_ENV"
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            echo "ZTSQLD_TEST_LINUX_SERVICE=$tool/ztsqld" >> "$GITHUB_ENV"
+          else
+            echo "ZTSQLD_TEST_MACOS_SERVICE=$tool/ztsqld" >> "$GITHUB_ENV"
+          fi
       # A test that hangs fails the run with the hanging test's name instead of waiting for the job timeout.
       - name: Test
         working-directory: ZoneTree.Sql.Server

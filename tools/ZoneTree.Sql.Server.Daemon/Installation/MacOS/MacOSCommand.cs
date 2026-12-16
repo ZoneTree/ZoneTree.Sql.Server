@@ -8,8 +8,8 @@ static class MacOSCommand
 {
   public static string Run(string tool, params string[] args) => Execute(tool, args).Output;
 
-  public static void AsService(string[] args, string input = null, bool stream = false) =>
-      Execute("/usr/bin/sudo", ["-n", "-u", LaunchDaemon.Account, "--", .. args], input, stream);
+  public static void AsService(string user, string[] args, string input = null, bool stream = false) =>
+      Execute("/usr/bin/sudo", ["-n", "-u", user, "--", .. args], input, stream);
 
   public static (int Code, string Output) Execute(string tool, string[] args, string input = null, bool stream = false,
       bool check = true)

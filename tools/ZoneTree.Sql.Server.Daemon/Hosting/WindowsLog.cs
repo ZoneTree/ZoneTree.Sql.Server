@@ -8,9 +8,9 @@ namespace ZoneTree.Sql.Server.Daemon;
 
 /// <summary>The structured daemon line is the event's insertion string, independent of OS language.</summary>
 [SupportedOSPlatform("windows")]
-sealed class WindowsLog : TextWriter
+sealed class WindowsLog(ServiceInstance instance) : TextWriter
 {
-  readonly EventLog events = new("Application", ".", WindowsService.Name);
+  readonly EventLog events = new("Application", ".", instance.Id);
   public override Encoding Encoding => Encoding.UTF8;
 
   public override void WriteLine(string line)
@@ -36,13 +36,13 @@ sealed class WindowsLog : TextWriter
     base.Dispose(disposing);
   }
 
-  public static void Read(bool follow)
+  public static void Read(ServiceInstance instance, bool follow)
   {
     long last = 0;
     var initial = true;
     do
     {
-      var filter = $"*[System[Provider[@Name='{WindowsService.Name}'] and EventRecordID > {last}]]";
+      var filter = $"*[System[Provider[@Name='{instance.Id}'] and EventRecordID > {last}]]";
       var query = new EventLogQuery("Application", PathType.LogName, filter) { ReverseDirection = initial };
       using (var reader = new EventLogReader(query))
       {

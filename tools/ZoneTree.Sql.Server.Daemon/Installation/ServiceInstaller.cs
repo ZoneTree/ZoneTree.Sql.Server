@@ -3,11 +3,16 @@ namespace ZoneTree.Sql.Server.Daemon;
 /// <summary>Service management stays outside the server and its request path.</summary>
 interface IServiceHost
 {
+  ServiceInstance Instance { get; }
+  IEnumerable<IServiceHost> Discover();
+  (string State, string Pid) Describe();
+  IDisposable BeginChange();
   string Source { get; }
   string ProcessPath { get; }
   bool IsAdministrator { get; }
   bool Active { get; }
-  ServiceUnit Read(bool preview);
+  // Discovery skips unrelated registrations with similar names. An explicit command must refuse them.
+  ServiceUnit Read(bool preview, bool discovery = false);
   int Manage(string command, bool follow, CliTerminal ui);
   void Install(ServiceOptions options, ServiceUnit installed, CliTerminal ui, Func<string, string> environment);
   void Uninstall(ServiceUnit unit, bool preview, bool purge, CliTerminal ui);
@@ -34,6 +39,7 @@ static class ServiceInstaller
   {
     ui.Header("Service upgrade");
     ui.Section("Replace the executable");
+    ui.Row("Instance", unit.Instance.Name);
     ui.Row("Target", unit.Executable);
     ui.Row("Data", $"Keep {unit.Data}");
     ui.Row("Service", "Drain and restart if running");
@@ -47,10 +53,11 @@ static class ServiceInstaller
     }
     if (!Approved(ui, preview, "Upgrade this service?"))
       return;
-    using var change = OperatingSystem.IsMacOS() && host is MacOSHost ? MacOSHost.BeginChange() : null;
+    using var change = host.BeginChange();
     if (host.Read(preview: false) != unit)
       throw new IOException("The service registration changed during upgrade.");
     host.CheckPaths(unit);
+    InstanceCatalog.CheckPaths(host, unit);
     var active = host.Active;
     var backup = Temporary(unit.Executable);
     var temp = StageBinary(host, unit);
@@ -64,6 +71,7 @@ static class ServiceInstaller
         ui.Done("Replaced the executable");
         if (active)
           ui.Step("Waiting for the new server…", host.Start, "Server reported ready");
+        InstanceCatalog.WriteInfo(unit);
       }
       catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception
           or InvalidOperationException or System.ServiceProcess.TimeoutException)

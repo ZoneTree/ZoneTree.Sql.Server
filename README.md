@@ -295,7 +295,7 @@ provides a working implementation.
 | --- | --- |
 | Local TCP | `Server=127.0.0.1;Port=9663;Database=shop;User=app` |
 | Remote TCP with certificate verification | `Server=db.example.com;Database=shop;User=app;Tls=VerifyFull` |
-| Unix socket | `Unix Socket=/var/lib/ztsqld/ztsqld.sock;Database=shop;User=app` |
+| Unix socket | `Unix Socket=/var/lib/ztsqld/default/ztsqld.sock;Database=shop;User=app` |
 
 Add credentials with `ZoneTreeSqlClientConnectionStringBuilder`. The default `Tls=Auto`
 uses full certificate verification for remote TCP. It uses plaintext on loopback
@@ -354,9 +354,22 @@ Check readiness with `ztsqld status`. Follow the log with `ztsqld logs --follow`
 on Windows and Linux or `sudo "$HOME/.dotnet/tools/ztsqld" logs --follow` on macOS.
 Use `start`, `stop` and `restart` with the same privileges as `install`.
 
-The service has its own executable. After updating the tool, run `upgrade`
-from the updated tool to replace the service copy. Uninstalling the service
-keeps the databases and configuration by default.
+To run a second server in its own process, give it a name and a free port.
+On Windows, run `ztsqld install --name analytics --listen 127.0.0.1:9664`
+as Administrator. On Linux and macOS, run
+
+```sh
+sudo "$HOME/.dotnet/tools/ztsqld" install --name analytics --listen 127.0.0.1:9664
+```
+
+List services with `ztsqld instances`. Check the second server with
+`ztsqld status --name analytics` and connect with `ztsql zt://admin@127.0.0.1:9664/main`.
+Omitting `--name` selects `default`. Each [named instance](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/ztsqld.md#named-instances)
+has its own process, GC heap, executable, data, SQL users and configuration.
+Instances can share an OS account. The wizard can pick a free port, or you can
+[listen only on a Unix socket](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/ztsqld.md#listen-only-on-a-unix-socket).
+After updating the tool, run `upgrade` for each instance you want to update.
+Uninstalling a service keeps its data by default.
 
 [Daemon guide](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/ztsqld.md) · [Unattended installation](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/ztsqld.md#unattended-installation) · [Configuration](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/server-guide.md#configuration) · [Storage settings](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/server-guide.md#storage-settings) · [Docker and systemd examples](https://github.com/ZoneTree/ZoneTree.Sql.Server/tree/main/tools/ZoneTree.Sql.Server.Daemon/deploy)
 

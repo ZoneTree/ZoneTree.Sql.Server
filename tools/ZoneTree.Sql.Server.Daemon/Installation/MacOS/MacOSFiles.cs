@@ -47,10 +47,10 @@ static partial class MacOSFiles
   [LibraryImport("libc", EntryPoint = "acl_free")]
   private static partial int Free(nint acl);
 
-  public static SafeFileHandle Open(string path, bool optional = false)
+  public static SafeFileHandle Open(string path, bool optional = false, bool writable = false)
   {
     const int noFollowAny = 0x20000000, closeOnExec = 0x01000000, nonBlocking = 4;
-    int fd = OpenFile(path, noFollowAny | closeOnExec | nonBlocking);
+    int fd = OpenFile(path, noFollowAny | closeOnExec | nonBlocking | (writable ? 2 : 0));
     if (fd >= 0)
       return new SafeFileHandle(fd, ownsHandle: true);
     if (optional && Marshal.GetLastPInvokeError() == 2)
@@ -147,7 +147,7 @@ static partial class MacOSFiles
     using var directory = Open(path);
     var info = Stat(directory);
     if (!info.Directory || info.Owner != uid || File.GetUnixFileMode(directory) != SystemDatabase.OwnerOnly)
-      throw new IOException($"Expected a private directory owned by {LaunchDaemon.Account} at {path}.");
+      throw new IOException($"Expected a private directory owned by UID {uid} at {path}.");
     CheckAcl(directory, path);
   }
 }

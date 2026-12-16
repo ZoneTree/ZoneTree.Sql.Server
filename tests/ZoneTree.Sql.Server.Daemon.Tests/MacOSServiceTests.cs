@@ -11,6 +11,8 @@ namespace ZoneTree.Sql.Server.Daemon.Tests;
 
 public sealed class MacOSServiceTests
 {
+  static readonly ServiceInstance Instance = new("integration");
+  static readonly LaunchDaemon Job = new(Instance);
   [TestCase("relative")]
   [TestCase("/")]
   [TestCase("/Library/../etc")]
@@ -20,34 +22,36 @@ public sealed class MacOSServiceTests
       Assert.Throws<ArgumentException>(() => LaunchDaemon.DirectoryPath(path));
 
   [TestCase("/Library/Application Support/ZoneTree")]
-  [TestCase("/library/application support/ZONETREE/Bin/Data")]
+  [TestCase("/library/application support/ZONETREE/integration/Bin/Data")]
   [TestCase("/Library/Logs/ZoneTree")]
   [TestCase("/Library/LaunchDaemons")]
   [TestCase("/private/tmp/example")]
   public void ServiceDataCannotOverlapProtectedPaths(string path) =>
-      Assert.Throws<ArgumentException>(() => LaunchDaemon.Validate(new(LaunchDaemon.DefaultBin, path, LaunchDaemon.Account)));
+      Assert.Throws<ArgumentException>(() => Job.Validate(new(Instance, Job.DefaultBin, path, LaunchDaemon.Account)));
 
   [Test]
   public void RegistrationKeepsArgumentsSeparateAndRestartsOnlyFailures()
   {
     if (OperatingSystem.IsWindows())
       Assert.Ignore("The registration uses Unix paths.");
-    var unit = new ServiceUnit(LaunchDaemon.DefaultBin, "/Library/Data & <Other> 'Test'", LaunchDaemon.Account);
-    var text = LaunchDaemon.Render(unit);
-    Assert.That(LaunchDaemon.Parse(text), Is.EqualTo(unit));
+    var unit = new ServiceUnit(Instance, Job.DefaultBin, "/Library/Data & <Other> 'Test'", LaunchDaemon.Account);
+    var text = Job.Render(unit);
+    Assert.That(Job.Parse(text), Is.EqualTo(unit));
+    var custom = unit with { User = "dbsvc" };
+    Assert.That(Job.Parse(Job.Render(custom)), Is.EqualTo(custom));
     var dict = XElement.Parse(text).Element("dict");
     XElement Setting(string key) => dict.Elements("key").Single(k => k.Value == key).ElementsAfterSelf().First();
     Assert.That(Setting("ProgramArguments").Elements().Select(x => x.Value),
-        Is.EqualTo(new[] { unit.Executable, "--launchd", "--data", unit.Data }));
+        Is.EqualTo(new[] { unit.Executable, "--launchd", "--name", Instance.Name, "--data", unit.Data }));
     Assert.That(Setting("UserName").Value, Is.EqualTo(LaunchDaemon.Account));
     Assert.That(Setting("RunAtLoad").Name.LocalName, Is.EqualTo("true"));
     Assert.That(Setting("KeepAlive").Element("key").Value, Is.EqualTo("SuccessfulExit"));
     Assert.That(Setting("KeepAlive").Element("false"), Is.Not.Null);
     Assert.That(Setting("ExitTimeOut").Value, Is.EqualTo(LaunchDaemon.ExitTimeout.ToString()));
-    Assert.Throws<IOException>(() => LaunchDaemon.Parse(text.Replace(LaunchDaemon.Account, "root")));
-    Assert.Throws<IOException>(() => LaunchDaemon.Parse(text.Replace("SuccessfulExit", "Crashed")));
-    Assert.Throws<IOException>(() => LaunchDaemon.Parse("<!DOCTYPE plist>" + text));
-    Assert.Throws<IOException>(() => LaunchDaemon.Parse("<broken"));
+    Assert.Throws<IOException>(() => Job.Parse(text.Replace(LaunchDaemon.Account, "root")));
+    Assert.Throws<IOException>(() => Job.Parse(text.Replace("SuccessfulExit", "Crashed")));
+    Assert.Throws<IOException>(() => Job.Parse("<!DOCTYPE plist>" + text));
+    Assert.Throws<IOException>(() => Job.Parse("<broken"));
   }
 
   [Test]
@@ -94,7 +98,7 @@ public sealed class MacOSServiceTests
       Assert.That(info.Directory, Is.True);
       Assert.That(info.Owner, Is.EqualTo(MacOSService.UserId()));
       MacOSFiles.CheckAcl(fd, path);
-      var data = new ServiceUnit(LaunchDaemon.DefaultBin, path, LaunchDaemon.Account);
+      var data = new ServiceUnit(Instance, Job.DefaultBin, path, LaunchDaemon.Account);
       var database = Directory.CreateDirectory(data.Root.SystemDatabase, SystemDatabase.OwnerOnly);
       File.WriteAllText(Path.Combine(database.FullName, "entry"), "value");
       var review = MacOSData.Review(data, MacOSService.UserId());
@@ -123,10 +127,10 @@ public sealed class MacOSServiceTests
       Assert.Ignore("Run with a native ztsqld on a disposable macOS host.");
       return;
     }
-    var host = new MacOSHost();
+    var host = new MacOSHost(Instance);
     Assert.That(host.Read(preview: true), Is.Null, "Never modify a pre-existing service.");
-    var parent = Path.Combine(LaunchDaemon.Home, $"test {Guid.NewGuid():N}"[..17]);
-    var unit = new ServiceUnit(Path.Combine(parent, "bin"), Path.Combine(parent, "data"), LaunchDaemon.Account);
+    var parent = Path.Combine(Job.Home, $"test {Guid.NewGuid():N}"[..17]);
+    var unit = new ServiceUnit(Instance, Path.Combine(parent, "bin"), Path.Combine(parent, "data"), LaunchDaemon.Account);
     var password = Guid.NewGuid().ToString("N");
     var secret = Path.Combine(Path.GetTempPath(), $"ztsqld-{Guid.NewGuid():N}.txt");
     int port;
@@ -158,7 +162,7 @@ public sealed class MacOSServiceTests
       return text;
     }
 
-    Task<string> Run(params string[] args) => Sudo([executable, .. args]);
+    Task<string> Run(params string[] args) => Sudo([executable, .. args, "--name", Instance.Name]);
     Task Write(string name, string text) => Sudo(["-u", unit.User, "/usr/bin/tee", Path.Combine(unit.Data, name)], text);
     using var authority = TestCertificates.Authority("ztsqld launchd");
     using var server = TestCertificates.Server(authority);
@@ -178,9 +182,10 @@ public sealed class MacOSServiceTests
         Mode = FileMode.CreateNew, Access = FileAccess.Write, UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
       }))
         await file.WriteAsync(System.Text.Encoding.UTF8.GetBytes(password));
-      await Run([.. install, "--admin-password-file", secret, "--no-start", "--no-enable"]);
+      await Run([.. install, "--listen", $"127.0.0.1:{port}", "--admin-password-file", secret, "--no-start", "--no-enable"]);
       Assert.That(host.Read(preview: true), Is.EqualTo(unit));
       Assert.That(host.Automatic || host.Active, Is.False);
+      Assert.That(await Sudo([executable, "instances"]), Does.Contain(Instance.Name).And.Contain(unit.Data));
       await Write("server.crt", server.ExportCertificatePem());
       using (var key = server.GetECDsaPrivateKey())
         await Write("server.key", key.ExportPkcs8PrivateKeyPem());
@@ -199,9 +204,9 @@ public sealed class MacOSServiceTests
       }
       await Run("restart");
       await Run("upgrade", "--non-interactive");
-      await Sudo(["/bin/launchctl", "kill", "SIGKILL", "system/" + LaunchDaemon.Label]);
+      await Sudo(["/bin/launchctl", "kill", "SIGKILL", "system/" + Job.Label]);
       Assert.That(() => !host.Active, Is.True.After(5000, 50));
-      Assert.That(() => MacOSService.Held(LaunchDaemon.Ready), Is.True.After(60000, 200));
+      Assert.That(() => MacOSService.Held(Job.Ready), Is.True.After(60000, 200));
       await using (var client = await Connect())
       {
         await using (var session = await client.OpenSessionAsync())
@@ -221,7 +226,7 @@ public sealed class MacOSServiceTests
       await using (var client = await Connect())
       await using (var session = await client.OpenSessionAsync())
         Assert.That(await session.ExecuteScalarAsync("SELECT n FROM t"), Is.EqualTo(42L));
-      await Sudo([executable, "uninstall", "--non-interactive", "--purge"], expected: 2);
+      await Sudo([executable, "uninstall", "--name", Instance.Name, "--non-interactive", "--purge"], expected: 2);
     }
     finally
     {

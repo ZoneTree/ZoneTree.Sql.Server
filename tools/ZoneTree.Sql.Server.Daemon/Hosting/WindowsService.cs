@@ -7,24 +7,22 @@ namespace ZoneTree.Sql.Server.Daemon;
 [SupportedOSPlatform("windows")]
 sealed class WindowsService : ServiceBase
 {
-  public const string Name = "ztsqld";
-  public const string Account = @"NT SERVICE\ztsqld";
   readonly string data;
   readonly CancellationTokenSource stop = new();
   Task<int> run;
 
-  WindowsService(string data)
+  WindowsService(ServiceInstance instance, string data)
   {
     this.data = data;
-    ServiceName = Name;
+    ServiceName = instance.Id;
     CanShutdown = true;
     AutoLog = false;
   }
 
-  public static int Dispatch(string data)
+  public static int Dispatch(ServiceInstance instance, string data)
   {
-    using var service = new WindowsService(data);
-    using var log = new WindowsLog();
+    using var service = new WindowsService(instance, data);
+    using var log = new WindowsLog(instance);
     Log.Output = log;
     try
     {

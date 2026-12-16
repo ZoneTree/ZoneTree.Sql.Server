@@ -69,7 +69,7 @@ sealed partial class CliTerminal
     }
     else if (OperatingSystem.IsLinux() && Cli.IsNative)
     {
-      if (File.Exists(new LinuxHost().UnitPath))
+      if (File.Exists(new LinuxHost(ServiceInstance.Default).UnitPath))
       {
         Section("Manage the service");
         Example($"{exe} status");
@@ -81,6 +81,8 @@ sealed partial class CliTerminal
         Example($"{Cli.Elevate}{exe} install");
       }
     }
+    if (Cli.IsNative)
+      Example($"{exe} instances");
     Section("Run locally");
     if (!new DataRoot("./data").IsInitialized)
       Example($"{exe} init --data ./data --admin admin");
@@ -105,11 +107,13 @@ sealed partial class CliTerminal
     Blank();
   }
 
-  public int Help(string topic)
+  public int Help(string topic, ServiceInstance selected = null)
   {
     var exe = Cli.Executable;
     var windows = OperatingSystem.IsWindows();
     var mac = OperatingSystem.IsMacOS();
+    var instance = selected ?? ServiceInstance.Default;
+    var job = new LaunchDaemon(instance);
     var service = windows ? "Windows service" : mac ? "launchd service" : "systemd service";
     switch (topic)
     {
@@ -119,12 +123,14 @@ sealed partial class CliTerminal
         Item("init", "Create a database and its first administrator.");
         Item("run", "Start the server in the foreground.");
         Section(windows ? "Windows service" : mac ? "macOS service" : "Linux service");
+        Item("instances", "List installed instances, their status, listeners and paths.");
         Item("install", $"Set up a {service} with the wizard or flags.");
         Item("status", windows || mac ? "Show service state, startup and data paths." : "Show the service state and listening addresses.");
         Item("logs [--follow]", "Read recent log entries or follow them live.");
         Item("start, stop, restart", "Control the service.");
         Item("upgrade", "Install a new release and restart a running server.");
         Item("uninstall", "Remove the service and keep the data.");
+        Detail("Use --name <name> on service commands to select an instance. The default name is default.");
         Section("Help and output");
         Item("-h, --help", "List commands or use <command> --help for details.");
         Item("--version", "Show daemon, server and engine versions.");
@@ -132,6 +138,12 @@ sealed partial class CliTerminal
         Blank();
         Command("Setup", $"{exe} install --help");
         Command("Configuration", $"{exe} run --help");
+        break;
+
+      case "instances":
+        Title("Installed instances");
+        Example($"{exe} instances");
+        Detail("List running and stopped installations. Each has its own process, executable, data and listeners.");
         break;
 
       case "init":
@@ -159,28 +171,33 @@ sealed partial class CliTerminal
         if (windows)
           Detail("Open PowerShell as Administrator.");
         Example($"{Cli.Elevate}{exe} install");
+        Example($"{Cli.Elevate}{exe} install --name analytics --listen 127.0.0.1:9664");
         Blank();
+        Detail("Omit --listen to select an available loopback port automatically.");
         Detail("Supply any settings you already know. The wizard asks for the rest and shows a plan before applying changes.");
         Section("Service");
         if (OperatingSystem.IsWindows())
         {
-          Item("--bin-dir <dir>", $"Protected executable directory [{WindowsPaths.DefaultBin}]", 27);
-          Item("--data <dir>", $"Local data directory [{WindowsPaths.DefaultData}]", 27);
+          Item("--bin-dir <dir>", $"Protected executable directory [{instance.WindowsBin}]", 27);
+          Item("--data <dir>", $"Local data directory [{instance.WindowsData}]", 27);
           Item("--grant-data-access", "Replace the data and _system directory permissions to allow only the service, Administrators and SYSTEM.", 27);
-          Detail($"The service runs as {WindowsService.Account}. Grant this account read access to any TLS files.");
+          Item("--service-user <user>", $"Existing Windows account [{instance.WindowsAccount}]. A local or domain user needs Log on as a service.", 27);
+          Item("--service-password-file <file>", "Windows account password for a new registration. Also accepts ZTSQLD_SERVICE_PASSWORD or a hidden prompt.", 27);
+          Detail("Grant the selected Windows account read access to any TLS files.");
         }
         else if (mac)
         {
-          Item("--bin-dir <dir>", $"Root-owned executable directory [{LaunchDaemon.DefaultBin}]", 27);
-          Item("--data <dir>", $"Private data directory [{LaunchDaemon.DefaultData}]", 27);
-          Item("--grant-data-access", $"Transfer existing data except _system to {LaunchDaemon.Account} with private permissions.", 27);
-          Item("--take-system-ownership", $"Transfer _system and its contents to {LaunchDaemon.Account} with private permissions.", 27);
+          Item("--bin-dir <dir>", $"Root-owned executable directory [{job.DefaultBin}]", 27);
+          Item("--data <dir>", $"Private data directory [{job.DefaultData}]", 27);
+          Item("--service-user <user>", $"Existing non-root macOS account [{LaunchDaemon.Account}].", 27);
+          Item("--grant-data-access", "Transfer existing data except _system to the selected account with private permissions.", 27);
+          Item("--take-system-ownership", "Transfer _system and its contents to the selected account with private permissions.", 27);
         }
         else
         {
-          Item("--bin-dir <dir>", "Executable directory [/usr/local/bin]. Use a root-owned path without group or public write access.", 27);
-          Item("--data <dir>", "Absolute path [/var/lib/ztsqld]. The wizard asks before changing directory access.", 27);
-          Item("--service-user <user>", "Linux service account [ztsqld]", 27);
+          Item("--bin-dir <dir>", $"Executable directory [{instance.LinuxBin}]. Use a root-owned path without group or public write access.", 27);
+          Item("--data <dir>", $"Absolute path [{instance.LinuxData}]. The wizard asks before changing directory access.", 27);
+          Item("--service-user <user>", $"Linux service account [{ServiceUnit.LinuxUser}]. Instances may share a non-root account and its file permissions.", 27);
           Item("--grant-data-access", "Allow changing this directory's group to the service account's primary group and granting it rwx when needed. Keeps the owner, parents and contents unchanged.", 27);
           Item("--take-system-ownership", "Transfer an existing _system directory and its contents to the service account and make _system private (0700). Application databases are checked separately and left unchanged.", 27);
         }
@@ -189,7 +206,7 @@ sealed partial class CliTerminal
         Section("New data directory");
         Item("--admin <name>", "First database administrator [admin]", 27);
         Item("--admin-password-file <file>", "One line in a protected file. Takes precedence over ZTSQLD_ADMIN_PASSWORD.", 27);
-        ListenerHelp();
+        ListenerHelp(install: true);
         if (windows)
         {
           Detail("Omit administrator and listener options when reusing existing data. Choose a separate executable directory outside the data directory.");
@@ -198,7 +215,7 @@ sealed partial class CliTerminal
         }
         else if (mac)
         {
-          Detail($"The system LaunchDaemon runs as {LaunchDaemon.Account}. Use root-owned parent directories. The account needs read access to TLS files.");
+          Detail("Use root-owned parent directories. The account needs read access to TLS files.");
           Detail("Omit administrator and listener options when reusing an existing data directory.");
           Section("Unattended setup");
           Example($"{Cli.Elevate}{exe} install --non-interactive --admin-password-file /private/etc/ztsqld.password");
@@ -250,7 +267,7 @@ sealed partial class CliTerminal
           "restart" => "Stop the server gracefully, then start with the current configuration.",
           "status" => "Show the service state, startup setting and process details. Returns zero when running.",
           _ => windows ? "Show the last 50 ztsqld entries in the Windows Application log." :
-              mac ? $"Show the last 50 entries in {LaunchDaemon.LogFile}." : "Show the last 50 journal entries for ztsqld.service."
+              mac ? $"Show the last 50 entries in {job.LogFile}." : "Show the last 50 journal entries for the selected systemd unit."
         });
         if (topic == "logs")
         {
@@ -270,6 +287,12 @@ sealed partial class CliTerminal
       default:
         return Failure(null, $"Unknown command '{topic}'.", 2);
     }
+    if (topic is "install" or "upgrade" or "uninstall" or "status" or "logs" or "start" or "stop" or "restart")
+    {
+      Section("Instance");
+      Item("--name <name>", "Select a service [default]. Names are case-insensitive. Use letters A-Z, digits, dots, underscores or hyphens. Start with a letter or digit.");
+      Example($"{(topic == "status" || topic == "logs" && !mac ? "" : Cli.Elevate)}{exe} {topic} --name analytics");
+    }
     if (topic is "install" or "upgrade" or "uninstall")
     {
       Section("Options");
@@ -281,9 +304,11 @@ sealed partial class CliTerminal
     return 0;
   }
 
-  void ListenerHelp()
+  void ListenerHelp(bool install = false)
   {
-    Item("--listen <endpoint>", "Repeat for multiple addresses. Defaults to loopback TCP on port 9663 and a Unix socket.", 27);
+    Item("--listen <endpoint>", install
+        ? "Repeat for multiple addresses. Omit for a free loopback port starting at 9663. Supply only unix:/absolute/path for a socket without TCP."
+        : "Repeat for multiple addresses. Defaults to loopback TCP on port 9663 and a Unix socket.", 27);
     Item("--tls-certificate <pem>", "Server certificate for TCP. Required outside loopback.", 27);
     Item("--tls-key <pem>", "Private key for the server certificate.", 27);
   }
@@ -293,7 +318,7 @@ sealed partial class CliTerminal
     Title("Run a foreground server");
     Section("Usage");
     Example($"{Cli.Executable} run --data ./data");
-    Example($"{Cli.Executable} run --config " + (OperatingSystem.IsWindows() ? @"C:\ProgramData\ZoneTree.Sql\ztsqld.json" :
+    Example($"{Cli.Executable} run --config " + (OperatingSystem.IsWindows() ? @".\data\ztsqld.json" :
         OperatingSystem.IsMacOS() ? "./data/ztsqld.json" : "/etc/ztsqld.json"));
     Blank();
     Detail("With a configuration, run is optional. The server opens databases/<name> directories and <name>.ztdb files for users in _system.");

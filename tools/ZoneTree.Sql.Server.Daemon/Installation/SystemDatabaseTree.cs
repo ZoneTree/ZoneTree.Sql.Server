@@ -9,24 +9,6 @@ namespace ZoneTree.Sql.Server.Daemon;
 sealed partial class SystemDatabaseTree : IDisposable
 {
   const int EmptyPath = 0x1000; // AT_EMPTY_PATH
-  const uint Required = 0x111f; // STATX_MNT_ID, INO, GID, UID, NLINK, MODE, TYPE
-
-  // Linux statx has the same layout on x64 and arm64.
-  [StructLayout(LayoutKind.Explicit, Size = 256)]
-  struct FileStatus
-  {
-    [FieldOffset(0)] public uint Mask;
-    [FieldOffset(16)] public uint Links;
-    [FieldOffset(20)] public uint Owner;
-    [FieldOffset(24)] public uint Group;
-    [FieldOffset(28)] public ushort Mode;
-    [FieldOffset(32)] public ulong Inode;
-    [FieldOffset(144)] public ulong Mount;
-  }
-
-  [LibraryImport("libc", EntryPoint = "statx", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
-  private static partial int Stat(SafeFileHandle fd, string path, int flags, uint mask, out FileStatus status);
-
   [LibraryImport("libc", EntryPoint = "fchownat", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
   private static partial int ChangeOwner(SafeFileHandle fd, string path, uint owner, uint group, int flags);
 
@@ -35,20 +17,13 @@ sealed partial class SystemDatabaseTree : IDisposable
   public SafeFileHandle Root => entries[0].Handle;
   public Entry[] Snapshot() => entries.Select(e => e.Before).ToArray();
 
-  static FileStatus Status(SafeFileHandle handle)
-  {
-    if (Stat(handle, "", EmptyPath, Required, out var status) != 0 || (status.Mask & Required) != Required)
-      throw new IOException("Cannot verify file identities and mounts in _system.");
-    return status;
-  }
-
   public static SystemDatabaseTree Open(string path)
   {
     var tree = new SystemDatabaseTree();
     try
     {
       using var parent = DataDirectory.OpenParent(path, create: false);
-      var mount = Status(parent).Mount;
+      var mount = DataDirectory.Status(parent).Mount;
       tree.Add(parent, Path.GetFileName(path), path, mount, root: true);
       return tree;
     }
@@ -66,7 +41,7 @@ sealed partial class SystemDatabaseTree : IDisposable
     bool directory;
     try
     {
-      var info = Status(handle);
+      var info = DataDirectory.Status(handle);
       directory = (info.Mode & 0xf000) == 0x4000;
       if (info.Mount != mount || !directory && ((info.Mode & 0xf000) != 0x8000 || info.Links != 1))
         throw new IOException($"Refusing to transfer a link, mount or special file at {path}.");

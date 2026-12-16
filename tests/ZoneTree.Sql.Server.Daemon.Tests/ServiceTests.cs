@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Runtime.Versioning;
 using System.Security.Cryptography.X509Certificates;
 using ZoneTree.Sql.Server.Tests;
@@ -20,7 +22,7 @@ public sealed class ServiceTests
   public void SetUp()
   {
     directory = Directory.CreateTempSubdirectory("zt-service-");
-    unit = new ServiceUnit(Path.Combine(directory.FullName, "bin"), Path.Combine(directory.FullName, "db"), "zt");
+    unit = new ServiceUnit(ServiceInstance.Default, Path.Combine(directory.FullName, "bin"), Path.Combine(directory.FullName, "db"), "zt");
     host = new TestHost(directory.FullName, unit);
     File.WriteAllText(host.Source, "release 1");
     output = new StringWriter();
@@ -52,7 +54,7 @@ public sealed class ServiceTests
   {
     Assert.That(Run("install", ["--dry-run", .. Options, "--admin-password-file", "/missing"], password: null), Is.Zero);
     Assert.That(output.ToString(), Does.Contain(unit.Executable).And.Contain(Path.Combine(unit.Data, "ztsqld.sock"))
-        .And.Contain("127.0.0.1:9663").And.Not.Contain("First administrator"));
+        .And.Contain(InstanceCatalog.Suggest(host)).And.Not.Contain("First administrator"));
     Assert.That(output.ToString().Contains('\x1b'), Is.False);
     Assert.That(host.Commands, Is.Empty);
     Assert.That(File.Exists(host.UnitPath), Is.False);
@@ -87,7 +89,7 @@ public sealed class ServiceTests
     using var system = SystemDatabase.Open(unit.Root.SystemDatabase);
     Assert.That(system.ListUsers().Single().Name, Is.EqualTo("dbadmin"));
     Assert.That(File.ReadAllText(unit.Root.ConfigFile), Does.Not.Contain(Secret));
-    Assert.That(ServiceUnit.Read(host.UnitPath), Is.EqualTo(unit));
+    Assert.That(ServiceUnit.Read(unit.Instance, host.UnitPath), Is.EqualTo(unit));
     var text = File.ReadAllText(host.UnitPath);
     Assert.That(text, Does.Contain("Type=notify").And.Contain("ProtectSystem=strict").And.Contain("User=zt\n")
         .And.Contain("ReadWritePaths=" + unit.Data).And.Contain($"ExecStart={unit.Executable} run --data {unit.Data}")
@@ -186,7 +188,7 @@ public sealed class ServiceTests
     Assert.That(Run("upgrade", ["--non-interactive"]), Is.Zero);
     Assert.That(host.Started, Is.False);
     Assert.That(File.ReadAllText(unit.Root.ConfigFile), Is.EqualTo(config));
-    Assert.That(Directory.GetFiles(unit.BinDir), Is.EqualTo(new[] { unit.Executable }));
+    Assert.That(Directory.GetFiles(unit.BinDir), Is.EquivalentTo(new[] { unit.Executable, unit.InfoPath }));
   }
 
   [Test]
@@ -287,9 +289,185 @@ public sealed class ServiceTests
     Assert.That(unit.Root.IsInitialized, Is.False);
   }
 
-  sealed class TestHost(string directory, ServiceUnit unit) : LinuxHost
+  [Test]
+  public void ServiceCanListenOnlyOnAUnixSocket()
   {
-    public override string UnitPath => Path.Combine(directory, ServiceUnit.Name);
+    var socket = "unix:" + Path.Combine(unit.Data, "sql.sock");
+    Assert.That(Install("--listen", socket), Is.Zero, output.ToString());
+    var config = DaemonConfig.Load(new Dictionary<string, List<string>> { ["data"] = [unit.Data] }, _ => null);
+    Assert.That(config.Listen, Is.EqualTo(new[] { socket }));
+    Assert.That(output.ToString(), Does.Contain("zt+unix://").And.Not.Contain("127.0.0.1"));
+  }
+
+  [Test]
+  public void WizardOffersAnotherPortAndRetriesInvalidChoices()
+  {
+    using var listener = new TcpListener(IPAddress.Loopback, 0);
+    listener.Start();
+    var busy = (IPEndPoint)listener.LocalEndpoint;
+    var suggested = InstanceCatalog.Suggest(host);
+    var tty = Script("y", "99999", busy.Port.ToString(), "", "y");
+    Assert.That(Run("install", [.. Options, "--admin", "dbadmin", "--listen", busy.ToString(), "--no-enable"], tty),
+        Is.Zero, output.ToString());
+    Assert.That(output.ToString(), Does.Contain("in use").And.Contain("New port").And.Contain("65535").And.Contain(suggested));
+    var config = DaemonConfig.Load(new Dictionary<string, List<string>> { ["data"] = [unit.Data] }, _ => null);
+    Assert.That(config.Listen, Does.Contain(suggested).And.Not.Contain(busy.ToString()));
+  }
+
+  [Test]
+  public void WizardRechecksExistingSettingsWithoutReplacingThem()
+  {
+    using var listener = new TcpListener(IPAddress.Loopback, 0);
+    listener.Start();
+    Assert.That(Install("--listen", listener.LocalEndpoint.ToString(), "--no-start"), Is.Zero, output.ToString());
+    var before = File.ReadAllText(unit.Root.ConfigFile);
+    var edited = before.Replace(listener.LocalEndpoint.ToString(), InstanceCatalog.Suggest(host));
+    var prompt = 0;
+    var tty = new CliTerminal(output, output, () =>
+    {
+      if (++prompt == 2)
+        File.WriteAllText(unit.Root.ConfigFile, edited);
+      Assert.That(prompt, Is.LessThanOrEqualTo(3));
+      return "y";
+    }, null, true, false);
+    Assert.That(Run("install", ["--no-enable"], tty), Is.Zero, output.ToString());
+    Assert.That(output.ToString(), Does.Contain("Check again"));
+    Assert.That(File.ReadAllText(unit.Root.ConfigFile), Is.EqualTo(edited));
+    Assert.That(host.Started, Is.True);
+  }
+
+  [Test]
+  public void CanRegisterWithABusyPortWhenStartIsDeferred()
+  {
+    using var listener = new TcpListener(IPAddress.Loopback, 0);
+    listener.Start();
+    Assert.That(Install("--listen", listener.LocalEndpoint.ToString(), "--no-start"), Is.Zero, output.ToString());
+    Assert.That(output.ToString(), Does.Contain("in use"));
+    Assert.That(host.Started, Is.False);
+  }
+
+  [Test]
+  public void ActiveTcpPortAndOverlappingWildcardsAreRejectedBeforeCreatingData()
+  {
+    using var listener = new TcpListener(IPAddress.Loopback, 0);
+    listener.Start();
+    var endpoint = (IPEndPoint)listener.LocalEndpoint;
+    Assert.That(Install("--listen", endpoint.ToString()), Is.EqualTo(2), output.ToString());
+    Assert.That(output.ToString(), Does.Contain("in use"));
+    var config = new ConfigFileModel { Listen = [endpoint.ToString(), $"0.0.0.0:{endpoint.Port}"] };
+    listener.Stop();
+    var error = Assert.Throws<ArgumentException>(() => InstanceCatalog.CheckListeners(host, unit, config,
+        new CliTerminal(output, output, null, null, false, false), starting: true));
+    Assert.That(error.Message, Does.Contain("overlaps"));
+    Assert.That(Directory.Exists(unit.Data), Is.False);
+  }
+
+  [Test]
+  public void DiscoverySkipsUnrelatedUnitsAndRefusesToManageThem()
+  {
+    File.WriteAllText(host.UnitPath, "[Unit]\nDescription=Manual service\n");
+    Assert.That(Run("instances", []), Is.Zero);
+    Assert.That(output.ToString(), Does.Contain("No installed ztsqld instances"));
+    Assert.That(Install(), Is.EqualTo(1));
+    Assert.That(Run("stop", []), Is.EqualTo(1));
+    Assert.That(File.ReadAllText(host.UnitPath), Does.Contain("Manual service"));
+    File.WriteAllText(host.UnitPath, unit.Render() + "Modified\n");
+    Assert.That(Run("instances", []), Is.EqualTo(1), "Changes to a managed unit must remain visible.");
+  }
+
+  [Test]
+  public void DiscoveryReadsEditedConfigurationAndRefusesLinks()
+  {
+    Assert.That(Install("--no-start"), Is.Zero, output.ToString());
+    File.WriteAllText(unit.Root.ConfigFile, """{"listen":["127.0.0.1:12345"]}""");
+    output.GetStringBuilder().Clear();
+    Assert.That(Run("instances", []), Is.Zero, output.ToString());
+    Assert.That(output.ToString(), Does.Contain("127.0.0.1:12345"));
+    var config = Path.Combine(directory.FullName, "outside.json");
+    File.Move(unit.Root.ConfigFile, config);
+    File.CreateSymbolicLink(unit.Root.ConfigFile, config);
+    Assert.That(Run("instances", []), Is.EqualTo(1));
+    Assert.That(output.ToString(), Does.Contain("regular configuration file"));
+    File.WriteAllText(host.Source, "release 2");
+    Assert.That(Run("upgrade", ["--non-interactive"]), Is.Zero, output.ToString());
+    Assert.That(File.ReadAllText(unit.Executable), Is.EqualTo("release 2"));
+    Assert.That(host.Started, Is.False);
+  }
+
+  [Test]
+  public void InstallationRechecksTheDirectoryAfterReviewAndReleasesTheLockOnFailure()
+  {
+    var options = new ServiceOptions("install", ["--non-interactive", .. Options]);
+    var terminal = new CliTerminal(output, output, null, null, false, false);
+    var plan = InstallPlan.Create(options, null, terminal, _ => null, host);
+    Directory.CreateDirectory(unit.Data);
+    File.WriteAllText(Path.Combine(unit.Data, "unexpected"), "keep");
+    Assert.Throws<IOException>(() => InstanceCatalog.BeginInstall(host, plan, installed: false));
+    using var locked = host.BeginChange();
+    Assert.That(File.Exists(unit.Executable), Is.False);
+  }
+
+  [Test]
+  public void NamedServicesKeepIndependentStateAcrossUpgradeRollbackAndPurge()
+  {
+    var name = new ServiceInstance("analytics");
+    var other = new ServiceUnit(name, Path.Combine(directory.FullName, "bin2"), Path.Combine(directory.FullName, "db2"), unit.User);
+    var second = new TestHost(directory.FullName, other) { AccountExists = true };
+    second.Siblings.Add(host);
+    host.Siblings.Add(second);
+    var batch = new CliTerminal(output, output, null, null, false, false);
+    int Named(string command, params string[] args) =>
+        ServiceCommand.Run(command, ["--name", name.Name, .. args], key => key == "ZTSQLD_ADMIN_PASSWORD" ? Secret : null,
+            second, batch);
+    string[] options = ["--non-interactive", "--data", other.Data, "--bin-dir", other.BinDir, "--service-user", unit.User];
+    var firstAddress = InstanceCatalog.Suggest(host);
+    Assert.That(Install("--no-start", "--listen", firstAddress), Is.Zero, output.ToString());
+    var secondAddress = InstanceCatalog.Suggest(second);
+    Assert.That(secondAddress, Is.Not.EqualTo(firstAddress));
+    Assert.That(Named("install", [.. options, "--dry-run", "--listen", firstAddress.Replace("127.0.0.1", "localhost")]), Is.Zero);
+    Assert.That(output.ToString(), Does.Contain("also uses"));
+    Assert.That(Named("install", [.. options, "--listen", secondAddress, "--data", Path.Combine(unit.Data, "nested")]), Is.EqualTo(2));
+    Assert.That(Named("install", [.. options, "--listen", secondAddress, "--bin-dir", unit.BinDir]), Is.EqualTo(2));
+    Assert.That(File.Exists(second.UnitPath) || Directory.Exists(other.Data), Is.False);
+    Assert.That(Named("install", options), Is.Zero, output.ToString());
+    Assert.That(second.Commands, Has.None.StartsWith("useradd"));
+    Assert.That(second.Started && !host.Started, Is.True);
+    Assert.That(ServiceUnit.Read(name, second.UnitPath), Is.EqualTo(other));
+    Assert.Throws<IOException>(() => ServiceUnit.Read(unit.Instance, second.UnitPath));
+    Assert.That(Named("logs", "--follow"), Is.Zero);
+    Assert.That(second.Commands.Last(), Does.Contain("-u ztsqld-analytics.service"));
+    output.GetStringBuilder().Clear();
+    Assert.That(Run("instances", []), Is.Zero, output.ToString());
+    var list = output.ToString().Split('\n');
+    Assert.That(list.Single(line => line.StartsWith("analytics", StringComparison.Ordinal)),
+        Does.Contain("Running").And.Contain(secondAddress).And.Contain(other.Data).And.Contain(Cli.Version));
+    Assert.That(list.Single(line => line.StartsWith("default", StringComparison.Ordinal)),
+        Does.Contain("Stopped").And.Contain(firstAddress).And.Contain(unit.Data));
+    Assert.That(Run("start", []), Is.Zero);
+    Assert.That(Named("install", "--non-interactive"), Is.Zero, output.ToString());
+    File.WriteAllText(second.Source, "release 2");
+    second.FailStart = true;
+    Assert.That(Named("upgrade", "--non-interactive"), Is.EqualTo(1));
+    Assert.That(second.Started && host.Started, Is.True);
+    Assert.That(File.ReadAllText(other.Executable), Is.EqualTo("release 1"));
+    Assert.That(Named("upgrade", "--non-interactive"), Is.Zero, output.ToString());
+    Assert.That(File.ReadAllText(other.Executable), Is.EqualTo("release 2"));
+    Assert.That(File.ReadAllText(unit.Executable), Is.EqualTo("release 1"));
+    Assert.That(ServiceCommand.Run("uninstall", ["--name", name.Name, "--purge"], _ => null, second,
+        Script(unit.Data)), Is.EqualTo(1));
+    Assert.That(second.Started, Is.True);
+    Assert.That(ServiceCommand.Run("uninstall", ["--name", name.Name, "--purge"], _ => null, second,
+        Script(other.Data, "y")), Is.Zero, output.ToString());
+    Assert.That(Directory.Exists(other.Data) || File.Exists(other.InfoPath) || File.Exists(second.UnitPath), Is.False);
+    Assert.That(host.Started && unit.Root.IsInitialized && File.Exists(unit.Executable), Is.True);
+  }
+
+  sealed class TestHost(string directory, ServiceUnit unit) : LinuxHost(unit.Instance)
+  {
+    public List<TestHost> Siblings { get; } = [];
+    public override IEnumerable<IServiceHost> Discover() => Siblings.Append(this).Where(h => File.Exists(h.UnitPath));
+    public override IDisposable BeginChange() => new FileStream(Path.Combine(directory, "installer.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+    public override string UnitPath => Path.Combine(directory, Instance.UnitName);
     public override string Source => Path.Combine(directory, "source");
     public override void CheckVisibility(string path) { }
     public override void CheckProtectedPath(string path) { }
@@ -297,7 +475,7 @@ public sealed class ServiceTests
     public List<string> Commands { get; } = [];
     public bool Started, Enabled, FailStart, Root = true;
     public string Password, Undeletable;
-    bool account;
+    public bool AccountExists;
 
     protected override (int Code, string Output, string Error) Execute(string tool, string[] args, string input = null, bool stream = false)
     {
@@ -305,8 +483,8 @@ public sealed class ServiceTests
       switch (tool)
       {
         case "id": return (0, Root ? "0" : "1000", "");
-        case "getent": return account ? (0, $"{unit.User}:x:123:123:service:/:/usr/sbin/nologin", "") : (2, "", "");
-        case "useradd": account = true; break;
+        case "getent": return AccountExists ? (0, $"{unit.User}:x:123:123:service:/:/usr/sbin/nologin", "") : (2, "", "");
+        case "useradd": AccountExists = true; break;
         case "stat": return (0, "123", "");
         case "find": return (0, "", "");
         case "runuser" when args[3] == unit.Executable:
@@ -329,7 +507,7 @@ public sealed class ServiceTests
           switch (args[0])
           {
             case "show":
-              if (args[1] != ServiceUnit.Name || !File.Exists(UnitPath))
+              if (args[1] != Instance.UnitName || !File.Exists(UnitPath))
                 return (4, "LoadState=not-found", "");
               return (0, $"LoadState=loaded\nFragmentPath={UnitPath}\nActiveState={(Started ? "active" : "inactive")}", "");
             case "start" or "restart":

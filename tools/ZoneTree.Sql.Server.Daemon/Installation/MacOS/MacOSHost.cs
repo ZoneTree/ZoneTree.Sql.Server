@@ -5,30 +5,52 @@ using static ZoneTree.Sql.Server.Daemon.MacOSCommand;
 namespace ZoneTree.Sql.Server.Daemon;
 
 [SupportedOSPlatform("macos")]
-sealed class MacOSHost : IServiceHost
+sealed class MacOSHost(ServiceInstance instance) : IServiceHost
 {
+  public ServiceInstance Instance { get; } = instance;
+  public LaunchDaemon Job { get; } = new(instance);
+
+  public IEnumerable<IServiceHost> Discover()
+  {
+    static IEnumerable<ServiceInstance> Registrations(string directory) =>
+        Directory.Exists(directory) ? InstanceCatalog.Names(Directory.EnumerateFiles(directory,
+            LaunchDaemon.Prefix + "*.plist").Select(Path.GetFileName), LaunchDaemon.Prefix, ".plist") : [];
+    return Registrations(LaunchDaemon.AutoRoot).Concat(Registrations(LaunchDaemon.Root)).Distinct()
+        .Select(name => new MacOSHost(name));
+  }
+
+  public (string State, string Pid) Describe()
+  {
+    if (!Active)
+      return ("Stopped", "-");
+    using var file = MacOSFiles.Open(Job.Running);
+    Span<byte> pid = stackalloc byte[sizeof(int)];
+    var id = RandomAccess.Read(file, pid, 0) == pid.Length ? BitConverter.ToInt32(pid).ToString() : "-";
+    return (Ready ? "Running" : "Starting or stopping", id);
+  }
+
   const string Launchctl = "/bin/launchctl";
-  const string Target = "system/" + LaunchDaemon.Label;
+  string Target => "system/" + Job.Label;
 
   public string ProcessPath => Environment.ProcessPath;
   public string Source => Cli.IsNative ? ProcessPath : null;
   public bool IsAdministrator => MacOSService.UserId() == 0;
-  public bool Active => MacOSService.Held(LaunchDaemon.Running);
-  static bool Ready => MacOSService.Held(LaunchDaemon.Ready);
-  public bool Automatic => File.Exists(LaunchDaemon.Automatic);
-  public string Registration => Automatic ? LaunchDaemon.Automatic : LaunchDaemon.Manual;
+  public bool Active => MacOSService.Held(Job.Running);
+  bool Ready => MacOSService.Held(Job.Ready);
+  public bool Automatic => File.Exists(Job.Automatic);
+  public string Registration => Automatic ? Job.Automatic : Job.Manual;
 
   // Share one lock across invocations, including a CLI from a different tool version.
-  public static FileStream BeginChange()
+  public IDisposable BeginChange()
   {
-    MacOSFiles.Secure(LaunchDaemon.Home, create: true);
-    var path = LaunchDaemon.Home + "/installer.lock";
+    MacOSFiles.Secure(LaunchDaemon.Root, create: true);
+    var path = LaunchDaemon.Root + "/installer.lock";
     MacOSFiles.Secure(path, file: true);
     return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
   }
 
   // launchctl print's text is explicitly not an API. Only query whether the job is loaded.
-  static bool Loaded()
+  bool Loaded()
   {
     var (code, _) = Execute(Launchctl, ["print", Target], check: false);
     return code switch
@@ -39,12 +61,12 @@ sealed class MacOSHost : IServiceHost
     };
   }
 
-  public ServiceUnit Read(bool preview)
+  public ServiceUnit Read(bool preview, bool discovery = false)
   {
-    MacOSFiles.Secure(LaunchDaemon.Automatic, file: true);
-    MacOSFiles.Secure(LaunchDaemon.Manual, file: true);
-    if (File.Exists(LaunchDaemon.Manual) && Automatic)
-      throw new IOException($"Found two registrations for {LaunchDaemon.Label}. Review both before continuing.");
+    MacOSFiles.Secure(Job.Automatic, file: true);
+    MacOSFiles.Secure(Job.Manual, file: true);
+    if (File.Exists(Job.Manual) && Automatic)
+      throw new IOException($"Found two registrations for {Job.Label}. Review both before continuing.");
     var path = Registration;
     if (!File.Exists(path))
     {
@@ -54,12 +76,13 @@ sealed class MacOSHost : IServiceHost
     }
     if (new FileInfo(path).Length > 65536)
       throw new IOException($"Unexpected registration at {path}.");
-    return LaunchDaemon.Parse(File.ReadAllText(path));
+    var text = File.ReadAllText(path);
+    return discovery && !text.Contains(LaunchDaemon.Marker, StringComparison.Ordinal) ? null : Job.Parse(text);
   }
 
   public void CheckPaths(ServiceUnit unit)
   {
-    LaunchDaemon.Validate(unit);
+    Job.Validate(unit);
     MacOSFiles.Secure(unit.Executable, file: true);
     MacOSFiles.Secure(Path.GetDirectoryName(unit.Data));
     unit.CheckDataPath();
@@ -73,14 +96,14 @@ sealed class MacOSHost : IServiceHost
 
   public void Register(ServiceUnit unit, bool automatic)
   {
-    var path = automatic ? LaunchDaemon.Automatic : LaunchDaemon.Manual;
+    var path = automatic ? Job.Automatic : Job.Manual;
     MacOSFiles.Secure(Path.GetDirectoryName(path), create: true);
     var stage = ServiceInstaller.Temporary(path);
     try
     {
       using (var file = new FileStream(stage, FileMode.CreateNew, FileAccess.Write, FileShare.None))
       {
-        file.Write(System.Text.Encoding.UTF8.GetBytes(LaunchDaemon.Render(unit)));
+        file.Write(System.Text.Encoding.UTF8.GetBytes(Job.Render(unit)));
         file.Flush(flushToDisk: true);
       }
       File.SetUnixFileMode(stage, (UnixFileMode)0x1a4); // 0644
@@ -97,12 +120,12 @@ sealed class MacOSHost : IServiceHost
   {
     var unit = Read(preview: false) ?? throw new IOException("Missing launchd registration.");
     CheckPaths(unit);
-    if (MacOSAccount.Find() is not { } uid || MacOSFiles.StatOwner(LaunchDaemon.Running) != uid ||
-        MacOSFiles.StatOwner(LaunchDaemon.Ready) != uid)
+    if (MacOSAccount.Find(unit.User) is not { } uid || MacOSFiles.StatOwner(Job.Running) != uid ||
+        MacOSFiles.StatOwner(Job.Ready) != uid)
       throw new IOException("Check the service account and reinstall the service.");
     MacOSFiles.CheckPrivateDirectory(unit.Data, uid);
     MacOSFiles.CheckPrivateDirectory(unit.Root.SystemDatabase, uid);
-    MacOSFiles.CheckPrivateDirectory(LaunchDaemon.LogDirectory, uid);
+    MacOSFiles.CheckPrivateDirectory(Job.LogDirectory, uid);
     if (!Loaded())
       Run(Launchctl, "bootstrap", "system", Registration);
     else if (!Active)
@@ -114,9 +137,9 @@ sealed class MacOSHost : IServiceHost
       if (Active)
         starting = true;
       else if (starting || timer.Elapsed.TotalSeconds > 15)
-        throw new IOException("The service did not start. Check ztsqld logs and macOS background item settings.");
+        throw new IOException($"The service did not start. Check ztsqld logs {Instance.Argument} and macOS background item settings.");
       if (timer.Elapsed.TotalSeconds > 120)
-        throw new IOException("Timed out waiting for the server to report ready. Check ztsqld logs.");
+        throw new IOException($"Timed out waiting for the server to report ready. Check ztsqld logs {Instance.Argument}.");
       Thread.Sleep(100);
     }
   }
@@ -138,30 +161,32 @@ sealed class MacOSHost : IServiceHost
   public int Manage(string command, bool follow, CliTerminal ui)
   {
     if (command != "status" && !IsAdministrator)
-      return ui.NeedsAdministrator(command, follow ? ["--follow"] : [], false);
+      return ui.NeedsAdministrator(command, follow ? ["--name", Instance.Name, "--follow"] : ["--name", Instance.Name], false);
     if (command == "logs")
     {
-      if (MacOSAccount.Find() == null)
+      var user = Read(preview: true)?.User ?? LaunchDaemon.Account;
+      if (MacOSAccount.Find(user) == null)
         throw new IOException("No ztsqld service account was found.");
       // Never read a file in a service-writable directory as root.
-      AsService(follow ? ["/usr/bin/tail", "-n", "50", "-F", LaunchDaemon.LogFile]
-          : ["/usr/bin/tail", "-n", "50", LaunchDaemon.LogFile], stream: true);
+      AsService(user, follow ? ["/usr/bin/tail", "-n", "50", "-F", Job.LogFile]
+          : ["/usr/bin/tail", "-n", "50", Job.LogFile], stream: true);
       return 0;
     }
     var unit = Read(preview: command == "status");
     if (unit == null)
-      return ui.Failure(command, "No installer-managed ztsqld service was found.");
+      return ui.Failure(command, $"Instance {Instance.Name} is not installed.");
     if (command == "status")
     {
       var ready = Active && Ready;
-      ui.Title(LaunchDaemon.Label);
+      ui.Title(Job.Label);
+      ui.Row("Instance", Instance.Name);
       ui.State(ready ? "active" : Active ? "Starting or stopping" : "inactive");
       ui.Row("Startup", Automatic ? "Automatic" : "Manual");
       ui.Row("Registration", Registration);
       ui.Row("Executable", unit.Executable);
       ui.Row("Account", unit.User);
       ui.Row("Data", unit.Data);
-      ui.Row("Log", LaunchDaemon.LogFile);
+      ui.Row("Log", Job.LogFile);
       return ready ? 0 : 1;
     }
     using var change = BeginChange();

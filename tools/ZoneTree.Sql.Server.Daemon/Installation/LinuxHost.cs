@@ -6,9 +6,33 @@ namespace ZoneTree.Sql.Server.Daemon;
 
 /// <summary>Linux operations used by the installer. No shell expansion, inherited server settings or secrets in argv.</summary>
 [SupportedOSPlatform("linux")]
-class LinuxHost : IServiceHost
+class LinuxHost(ServiceInstance instance) : IServiceHost
 {
-  public virtual string UnitPath => "/etc/systemd/system/" + ServiceUnit.Name;
+  public ServiceInstance Instance { get; } = instance;
+  public virtual IEnumerable<IServiceHost> Discover()
+  {
+    var directory = Path.GetDirectoryName(UnitPath);
+    if (!Directory.Exists(directory))
+      return [];
+    var names = Directory.EnumerateFiles(directory, ServiceInstance.Prefix + "*.service").Select(Path.GetFileName);
+    return InstanceCatalog.Names(names, ServiceInstance.Prefix, ".service").Select(name => new LinuxHost(name));
+  }
+
+  public virtual IDisposable BeginChange()
+  {
+    CheckProtectedPath("/run/ztsqld-installer.lock");
+    return new FileStream("/run/ztsqld-installer.lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+  }
+
+  public (string State, string Pid) Describe()
+  {
+    var values = Properties();
+    var state = values.GetValueOrDefault("ActiveState", "unknown");
+    return (state switch { "active" => "Running", "inactive" => "Stopped", _ => state },
+        values.GetValueOrDefault("MainPID") is { Length: > 0 } pid && pid != "0" ? pid : "-");
+  }
+
+  public virtual string UnitPath => "/etc/systemd/system/" + Instance.UnitName;
   public virtual string Source => Cli.IsNative ? "/proc/self/exe" : null;
   public virtual string ProcessPath => Environment.ProcessPath;
 
@@ -50,11 +74,11 @@ class LinuxHost : IServiceHost
     return output;
   }
 
-  public ServiceUnit Read(bool preview)
+  public ServiceUnit Read(bool preview, bool discovery = false)
   {
     if (!preview)
       Preflight();
-    return ServiceUnit.Read(UnitPath);
+    return ServiceUnit.Read(Instance, UnitPath, discovery: discovery);
   }
 
   public void Install(ServiceOptions options, ServiceUnit installed, CliTerminal ui, Func<string, string> environment)
@@ -74,10 +98,10 @@ class LinuxHost : IServiceHost
     var properties = Properties();
     if (properties.GetValueOrDefault("LoadState") != "not-found" &&
         (properties.GetValueOrDefault("FragmentPath") != UnitPath || !File.Exists(UnitPath)))
-      throw new IOException("Another ztsqld.service is loaded. Check systemctl status ztsqld before installing.");
-    var socket = Properties("ztsqld.socket");
+      throw new IOException($"Another {Instance.UnitName} is loaded. Check systemctl status {Instance.UnitName} before installing.");
+    var socket = Properties(Instance.Id + ".socket");
     if (socket.GetValueOrDefault("ActiveState") == "active" || socket.GetValueOrDefault("UnitFileState") is "enabled" or "enabled-runtime")
-      throw new IOException("Socket activation is configured. Disable and stop ztsqld.socket before managing the service.");
+      throw new IOException($"Disable and stop {Instance.Id}.socket before managing the service.");
   }
 
   /// <summary>Trust only paths whose existing ancestors cannot be replaced by an unprivileged user.</summary>
@@ -124,7 +148,7 @@ class LinuxHost : IServiceHost
     var fields = entry.Split(':');
     if (code != 0 || fields.Length != 7 || fields[0] != unit.User || !uint.TryParse(fields[2], out var uid) || uid == 0 ||
         !uint.TryParse(fields[3], out var gid) || gid == 0)
-      throw new IOException($"Cannot use {unit.User}. Choose a dedicated, unprivileged service account. {error}");
+      throw new IOException($"Cannot use {unit.User}. Choose an unprivileged service account. {error}");
     return new ServiceAccount(uid, gid);
   }
 
@@ -197,9 +221,11 @@ class LinuxHost : IServiceHost
   public void PrepareData(InstallPlan plan, ServiceAccount account, CliTerminal ui)
   {
     var unit = plan.Unit;
+    if (Account(unit) != account)
+      throw new IOException($"The account {unit.User} changed during setup. Review the installation again.");
     if (account == null)
     {
-      Run("useradd", ["--system", "--user-group", "--no-create-home", "--home-dir", unit.Data, "--shell", "/usr/sbin/nologin", unit.User]);
+      Run("useradd", ["--system", "--user-group", "--no-create-home", "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", unit.User]);
       ui.Done($"Created the {unit.User} account");
       account = Account(unit) ?? throw new IOException($"Cannot find the new account {unit.User}.");
     }
@@ -384,8 +410,9 @@ class LinuxHost : IServiceHost
 
   public void Systemctl(params string[] args) => Run("systemctl", args);
 
-  Dictionary<string, string> Properties(string name = ServiceUnit.Name)
+  Dictionary<string, string> Properties(string name = null)
   {
+    name ??= Instance.UnitName;
     var (code, output, error) = Execute("systemctl", ["show", name, "--no-pager",
         "--property=LoadState,FragmentPath,ActiveState,UnitFileState,MainPID,ActiveEnterTimestamp,StatusText"]);
     var values = output.Split('\n').Select(line => line.Split('=', 2)).Where(pair => pair.Length == 2)
@@ -397,14 +424,14 @@ class LinuxHost : IServiceHost
 
   public bool Active => Properties().GetValueOrDefault("ActiveState") == "active";
 
-  public void Stop() => Systemctl("stop", ServiceUnit.Name);
+  public void Stop() => Systemctl("stop", Instance.UnitName);
 
   public void Start()
   {
     // Type=notify makes the synchronous start job wait for the daemon's READY=1.
-    Systemctl("start", ServiceUnit.Name);
+    Systemctl("start", Instance.UnitName);
     if (!Active)
-      throw new IOException("The service did not stay active. Check journalctl -u ztsqld -n 50.");
+      throw new IOException($"The service did not stay active. Check journalctl -u {Instance.UnitName} -n 50.");
   }
 
   public int Manage(string command, bool follow, CliTerminal ui)
@@ -413,29 +440,32 @@ class LinuxHost : IServiceHost
     {
       if (ui.Interactive)
         ui.Title(follow ? "Service log  ·  Ctrl+C stops following" : "Service log  ·  Last 50 entries");
-      return Execute("journalctl", follow ? ["-u", ServiceUnit.Name, "--no-pager", "--follow"]
-          : ["-u", ServiceUnit.Name, "--no-pager", "-n", "50"], stream: true).Code;
+      return Execute("journalctl", follow ? ["-u", Instance.UnitName, "--no-pager", "--follow"]
+          : ["-u", Instance.UnitName, "--no-pager", "-n", "50"], stream: true).Code;
     }
     if (command != "status")
     {
+      if (Read(preview: true) == null)
+        return ui.Failure(command, $"Instance {Instance.Name} is not installed.");
       try
       {
-        Systemctl(command, ServiceUnit.Name);
+        Systemctl(command, Instance.UnitName);
       }
       catch (IOException e) when (e.Message.Contains("Access denied", StringComparison.OrdinalIgnoreCase) ||
           e.Message.Contains("authentication required", StringComparison.OrdinalIgnoreCase))
       {
-        return ui.NeedsAdministrator(command, [], false);
+        return ui.NeedsAdministrator(command, ["--name", Instance.Name], false);
       }
-      ui.Title("Linux / systemd");
+      ui.Title($"Linux / systemd  ·  {Instance.Name}");
       ui.Finish(command switch { "start" => "Service started.", "stop" => "Service stopped.", _ => "Service restarted." });
       return 0;
     }
     var values = Properties();
     if (values["LoadState"] == "not-found")
-      return ui.Failure("status", "The ztsqld service is not installed.", example: $"sudo {Cli.Executable} install");
+      return ui.Failure("status", $"Instance {Instance.Name} is not installed.", example: $"sudo {Cli.Executable} install {Instance.Argument}");
     var state = values.GetValueOrDefault("ActiveState", "unknown");
-    ui.Title("Service status  ·  Linux / systemd");
+    ui.Title($"Service status  ·  Linux / systemd  ·  {Instance.Name}");
+    ui.Row("Instance", Instance.Name);
     ui.Blank();
     ui.State(state);
     ui.Row("Startup", values.GetValueOrDefault("UnitFileState", "unknown"));
@@ -446,13 +476,14 @@ class LinuxHost : IServiceHost
       if (values.GetValueOrDefault("StatusText") is { Length: > 0 } status)
         ui.Row("Status", status);
     }
-    if (values.GetValueOrDefault("FragmentPath") == UnitPath && ServiceUnit.Read(UnitPath, requireManaged: false) is { } unit)
+    if (values.GetValueOrDefault("FragmentPath") == UnitPath && ServiceUnit.Read(Instance, UnitPath, requireManaged: false) is { } unit)
     {
+      ui.Row("Account", unit.User);
       ui.Row("Data", unit.Data);
       ui.Row("Config", unit.Root.ConfigFile);
     }
     ui.Blank();
-    ui.Command("Logs", $"{Cli.Executable} logs --follow");
+    ui.Command("Logs", $"{Cli.Executable} logs {Instance.Argument} --follow");
     ui.Blank();
     return state == "active" ? 0 : 1;
   }

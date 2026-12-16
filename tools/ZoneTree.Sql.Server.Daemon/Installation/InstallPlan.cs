@@ -20,14 +20,15 @@ sealed record InstallPlan(ServiceUnit Unit, ConfigFileModel Configuration, strin
       ui.Section("Service");
     string Setting(string flag, string label, string current, string fallback, Func<string, string> validate) =>
         options.Get(flag) is { } value ? validate(value) : current ?? ui.Ask(label, fallback, validate);
-    var bin = Setting("bin-dir", "Install directory", installed?.BinDir, "/usr/local/bin", ServiceUnit.DirectoryPath);
-    var data = Setting("data", "Data directory", installed?.Data, env("ZTSQLD_DATA_ROOT") ?? "/var/lib/ztsqld", ServiceUnit.DirectoryPath);
-    var user = Setting("service-user", "Service account", installed?.User, "ztsqld", ServiceUnit.UserName);
-    var unit = new ServiceUnit(bin, data, user);
+    var bin = Setting("bin-dir", "Install directory", installed?.BinDir, host.Instance.LinuxBin, ServiceUnit.DirectoryPath);
+    var data = Setting("data", "Data directory", installed?.Data, env("ZTSQLD_DATA_ROOT") ?? host.Instance.LinuxData, ServiceUnit.DirectoryPath);
+    var user = Setting("service-user", "Service account", installed?.User, ServiceUnit.LinuxUser, ServiceUnit.UserName);
+    var unit = new ServiceUnit(host.Instance, bin, data, user);
     unit.Validate();
     if (installed != null && unit != installed)
       throw new ArgumentException($"A service already uses {installed.Data}. Uninstall it before changing paths or the service account.");
 
+    InstanceCatalog.CheckPaths(host, unit);
     unit.CheckDataPath();
     var reuse = Reuse(unit, installed != null, options, ui);
     var access = host.PlanDataAccess(unit, options.DryRun);
@@ -52,7 +53,7 @@ sealed record InstallPlan(ServiceUnit Unit, ConfigFileModel Configuration, strin
       if (!ui.Confirm("Transfer _system and its contents to the service account?"))
         throw new OperationCanceledException();
     }
-    return Complete(unit, installed != null, options, ui, env, reuse, access, systemAccess);
+    return Complete(host, unit, installed != null, options, ui, env, reuse, access, systemAccess);
   }
 
   public static bool Reuse(ServiceUnit unit, bool installed, ServiceOptions options, CliTerminal ui)
@@ -72,7 +73,7 @@ sealed record InstallPlan(ServiceUnit Unit, ConfigFileModel Configuration, strin
     return reuse;
   }
 
-  public static InstallPlan Complete(ServiceUnit unit, bool installed, ServiceOptions options, CliTerminal ui,
+  public static InstallPlan Complete(IServiceHost host, ServiceUnit unit, bool installed, ServiceOptions options, CliTerminal ui,
       Func<string, string> env, bool reuse, DataAccessChange access = null, SystemAccessChange systemAccess = null)
   {
     ConfigFileModel config = null;
@@ -81,14 +82,19 @@ sealed record InstallPlan(ServiceUnit Unit, ConfigFileModel Configuration, strin
     if (!reuse)
     {
       if (ui.Interactive && options.Listen == null)
+      {
         ui.Section("Connections");
-      var listen = options.Listen ?? [ui.Ask("Listen address", DaemonConfig.DefaultListen, value => DaemonConfig.Describe(ParseEndpoint(value, data)))];
+        var socket = "unix:" + Path.Combine(data, "ztsqld.sock");
+        if (DaemonConfig.TryParseEndPoint(socket, out _, out _))
+          ui.Note($"For a Unix socket without TCP, enter {socket}");
+      }
+      var listen = options.Listen ?? [ui.Ask("Listen address", InstanceCatalog.Suggest(host, ui), value => DaemonConfig.Describe(ParseEndpoint(value, data)))];
       var needsTls = false;
       var seen = new HashSet<EndPoint>();
       foreach (var address in listen)
       {
         var endpoint = ParseEndpoint(address, data);
-        if (!seen.Add(endpoint))
+        if (!seen.Add(endpoint) && (!ui.Interactive || endpoint is not IPEndPoint))
           throw new ArgumentException($"Duplicate listen endpoint {address}.");
         needsTls |= DaemonConfig.ExposureError(endpoint, false, false) != null;
       }
@@ -108,6 +114,8 @@ sealed record InstallPlan(ServiceUnit Unit, ConfigFileModel Configuration, strin
       ui.Section("Startup");
     // An installed service keeps its state when the answer is no: nothing here stops or disables it.
     var start = !options.Switch("no-start") && ui.Confirm(!installed ? "Start now?" : "Start it now if it is stopped?");
+    if (!installed || start && !options.DryRun && !host.Active)
+      InstanceCatalog.CheckListeners(host, unit, config, ui, start);
     var enable = !options.Switch("no-enable") &&
         ui.Confirm(!installed ? "Start automatically at boot?" : "Enable it at boot if it is not already?");
     if (config != null)
@@ -131,14 +139,14 @@ sealed record InstallPlan(ServiceUnit Unit, ConfigFileModel Configuration, strin
       string.IsNullOrWhiteSpace(value) || value.Any(char.IsControl)
           ? throw new ArgumentException("Choose a non-empty administrator name without control characters.") : value;
 
-  static EndPoint ParseEndpoint(string value, string data)
+  internal static EndPoint ParseEndpoint(string value, string data)
   {
     if (!DaemonConfig.TryParseEndPoint(value, out var endpoint, out var error))
       throw new ArgumentException(error);
     if (value.Any(char.IsControl) || endpoint is UnixDomainSocketEndPoint && !Path.IsPathFullyQualified(value[5..]))
       throw new ArgumentException("Use an IP address and port, or unix:/absolute/path.");
     if (endpoint is UnixDomainSocketEndPoint unix && !unix.ToString().StartsWith(data + Path.DirectorySeparatorChar,
-        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+        OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase))
       throw new ArgumentException($"Place the Unix socket under {data} so the service can write it.");
     return endpoint;
   }
@@ -157,6 +165,7 @@ sealed record InstallPlan(ServiceUnit Unit, ConfigFileModel Configuration, strin
   public void Review(CliTerminal ui, bool installed = false)
   {
     ui.Section("Review installation");
+    ui.Row("Instance", Unit.Instance.Name);
     ui.Row("Executable", Unit.Executable);
     ui.Row("Account", Unit.User);
     ui.Row("Data", Unit.Data);
@@ -178,7 +187,7 @@ sealed record InstallPlan(ServiceUnit Unit, ConfigFileModel Configuration, strin
       ui.Row("Database", "main");
       ui.Row("Administrator", Admin);
     }
-    ui.Row("Service", OperatingSystem.IsWindows() ? WindowsService.Name : OperatingSystem.IsMacOS() ? LaunchDaemon.Label : ServiceUnit.Name);
+    ui.Row("Service", Unit.Instance.ServiceName);
     ui.Row("Startup", installed
         ? (Start ? "Start if stopped" : "Leave running or stopped") + (Enable ? "  ·  Enable at boot" : "  ·  Leave boot setting")
         : (Start ? "Start now" : "Skip start") + (Enable ? "  ·  Enable at boot" : "  ·  Skip enable"));
@@ -201,10 +210,10 @@ sealed record InstallPlan(ServiceUnit Unit, ConfigFileModel Configuration, strin
 
   public void NextSteps(CliTerminal ui)
   {
-    var exe = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? Cli.Executable :
-        Unit.BinDir == "/usr/local/bin" ? "ztsqld" : Unit.Executable;
+    var exe = Cli.Executable;
+    var name = Unit.Instance.Argument;
     if (!Start)
-      ui.Command("Start", $"{Cli.Elevate}{exe} start");
+      ui.Command("Start", $"{Cli.Elevate}{exe} start {name}");
     if (Configuration != null)
     {
       var user = Uri.EscapeDataString(Admin);
@@ -224,8 +233,8 @@ sealed record InstallPlan(ServiceUnit Unit, ConfigFileModel Configuration, strin
       else if (endpoint is UnixDomainSocketEndPoint socket)
         ui.Command("Connect", $"ztsql 'zt+unix://{user}@{Uri.EscapeDataString(socket.ToString()).Replace("%2F", "/")}?database=main'");
     }
-    ui.Command("Status", $"{exe} status");
-    ui.Command("Logs", $"{(OperatingSystem.IsMacOS() ? Cli.Elevate : "")}{exe} logs --follow");
+    ui.Command("Status", $"{exe} status {name}");
+    ui.Command("Logs", $"{(OperatingSystem.IsMacOS() ? Cli.Elevate : "")}{exe} logs {name} --follow");
     ui.Row("Config", Unit.Root.ConfigFile);
   }
 

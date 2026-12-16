@@ -36,6 +36,8 @@ sealed class LinuxInstaller(LinuxHost host, CliTerminal ui)
       return;
 
     ui.Section("Installing");
+    using var change = InstanceCatalog.BeginInstall(host, plan, installed, ui);
+    host.CheckPaths(unit);
     host.PrepareData(plan, account, ui);
     var copied = false;
     var registered = false;
@@ -67,26 +69,30 @@ sealed class LinuxInstaller(LinuxHost host, CliTerminal ui)
           File.Delete(temp);
         }
         host.Systemctl("daemon-reload");
-        ui.Done($"Registered {ServiceUnit.Name}");
+        ui.Done($"Registered {unit.Instance.UnitName}");
       }
+      if (copy || !installed)
+        InstanceCatalog.WriteInfo(unit);
       if (plan.Start)
         ui.Step("Waiting for the server to report ready…", host.Start, "Server reported ready");
       if (plan.Enable)
       {
-        host.Systemctl("enable", ServiceUnit.Name);
+        host.Systemctl("enable", unit.Instance.UnitName);
         ui.Done("Enabled automatic startup");
       }
     }
     catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
     {
-      ui.Note($"Keeping the service account and any data at {unit.Data}. Check journalctl -u ztsqld -n 50.");
+      ui.Note($"Keeping the service account and any data at {unit.Data}. Check journalctl -u {unit.Instance.UnitName} -n 50.");
       if (registered)
       {
         if (plan.Start)
-          host.Systemctl("stop", ServiceUnit.Name);
+          host.Systemctl("stop", unit.Instance.UnitName);
         File.Delete(host.UnitPath);
         host.Systemctl("daemon-reload");
       }
+      if (copied || registered)
+        File.Delete(unit.InfoPath);
       if (copied)
         File.Delete(unit.Executable);
       throw;
@@ -119,6 +125,11 @@ sealed class LinuxInstaller(LinuxHost host, CliTerminal ui)
     }
     if (!Approved(ui, preview, "Remove this service?"))
       return;
+    using var change = host.BeginChange();
+    if (host.Read(preview: false) != unit)
+      throw new IOException("The service registration changed during removal.");
+    host.CheckPaths(unit);
+    InstanceCatalog.CheckPaths(host, unit);
     if (purge)
     {
       // The confirmation prompts may have been open while the filesystem changed.
@@ -126,7 +137,7 @@ sealed class LinuxInstaller(LinuxHost host, CliTerminal ui)
       DataDirectory.CheckPurgeMounts(unit.Data);
       host.CheckPurgeAccess(unit);
     }
-    ui.Step("Draining active sessions…", () => host.Systemctl("disable", "--now", ServiceUnit.Name), "Stopped and disabled the service");
+    ui.Step("Draining active sessions…", () => host.Systemctl("disable", "--now", unit.Instance.UnitName), "Stopped and disabled the service");
     if (purge)
     {
       // Only the service account traverses data. Never follow links or cross filesystem boundaries as root.
@@ -138,6 +149,7 @@ sealed class LinuxInstaller(LinuxHost host, CliTerminal ui)
     }
     File.Delete(host.UnitPath);
     host.Systemctl("daemon-reload");
+    File.Delete(unit.InfoPath);
     File.Delete(unit.Executable);
     ui.Finish("Service removed.");
     if (!purge)

@@ -24,6 +24,42 @@ static partial class DataDirectory
   [LibraryImport("libc", EntryPoint = "fgetxattr", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
   private static partial nint AttributeSize(SafeFileHandle fd, string name, nint value, nuint size);
 
+  // Linux statx has the same layout on x64 and arm64.
+  [StructLayout(LayoutKind.Explicit, Size = 256)]
+  public struct FileStatus
+  {
+    [FieldOffset(0)] public uint Mask;
+    [FieldOffset(16)] public uint Links;
+    [FieldOffset(20)] public uint Owner;
+    [FieldOffset(24)] public uint Group;
+    [FieldOffset(28)] public ushort Mode;
+    [FieldOffset(32)] public ulong Inode;
+    [FieldOffset(144)] public ulong Mount;
+  }
+
+  [LibraryImport("libc", EntryPoint = "statx", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+  private static partial int Stat(SafeFileHandle fd, string path, int flags, uint mask, out FileStatus status);
+
+  public static FileStatus Status(SafeFileHandle handle, uint required = 0x111f)
+  {
+    // AT_EMPTY_PATH. By default verify the mount, inode, owner, group, link count, mode and type.
+    if (Stat(handle, "", 0x1000, required, out var status) != 0 || (status.Mask & required) != required)
+      throw new IOException("Cannot verify file identity.");
+    return status;
+  }
+
+  // The data directory is writable by the service account. Pin and identify the file before
+  // reading it as an administrator so a replacement link or pipe cannot redirect the open.
+  public static FileStream OpenConfiguration(string path)
+  {
+    using var parent = OpenExisting(Path.GetDirectoryName(path));
+    using var file = Open(Path.Combine(PathOf(parent), Path.GetFileName(path)), metadataOnly: true);
+    var info = Status(file, 0x5); // STATX_TYPE | STATX_NLINK
+    if ((info.Mode & 0xf000) != 0x8000 || info.Links != 1)
+      throw new IOException($"Expected a regular configuration file at {path}.");
+    return File.OpenRead(PathOf(file));
+  }
+
   // The installer and the install/stat child processes must see the same directory.
   public static string PathOf(SafeFileHandle directory) => $"/proc/{Environment.ProcessId}/fd/{directory.DangerousGetHandle()}";
 

@@ -1,10 +1,10 @@
 # ztsqld as a systemd service.
 #
 # Install the native executable as /usr/local/bin/ztsqld, then make the user and the data root once:
-#   useradd --system --home-dir /var/lib/ztsqld --shell /usr/sbin/nologin ztsqld
-#   install -d -o ztsqld -g ztsqld -m 0750 /var/lib/ztsqld
-#   sudo -u ztsqld /usr/local/bin/ztsqld init --data /var/lib/ztsqld --admin admin
-# init writes /var/lib/ztsqld/ztsqld.json, which run reads. Then either
+#   useradd --system --home-dir /var/lib/ztsqld-manual --shell /usr/sbin/nologin ztsqld
+#   install -d -o ztsqld -g ztsqld -m 0750 /var/lib/ztsqld-manual
+#   sudo -u ztsqld /usr/local/bin/ztsqld init --data /var/lib/ztsqld-manual --admin admin
+# init writes /var/lib/ztsqld-manual/ztsqld.json, which run reads. Then either
 #   systemctl enable --now ztsqld.service    ztsqld listens itself, as ztsqld.json says
 #   systemctl enable --now ztsqld.socket     systemd listens (ztsqld.socket) and starts ztsqld at the first connection
 [Unit]
@@ -18,7 +18,7 @@ Type=notify
 NotifyAccess=main
 User=ztsqld
 Group=ztsqld
-ExecStart=/usr/local/bin/ztsqld run --data /var/lib/ztsqld
+ExecStart=/usr/local/bin/ztsqld run --data /var/lib/ztsqld-manual
 # SIGTERM drains: no new sessions; running statements and transactions get the drain timeout (30 s by default),
 # then the rest roll back, the databases are checkpointed and closed, and ztsqld exits 0. Allow more than the
 # drain timeout before systemd kills it.
@@ -26,7 +26,7 @@ KillSignal=SIGTERM
 KillMode=mixed
 TimeoutStopSec=90
 Restart=on-failure
-StateDirectory=ztsqld
+StateDirectory=ztsqld-manual
 StateDirectoryMode=0750
 LimitNOFILE=65536
 

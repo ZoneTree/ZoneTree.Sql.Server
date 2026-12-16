@@ -10,10 +10,38 @@ namespace ZoneTree.Sql.Server.Daemon;
 
 /// <summary>SCM owns the registration. Never infer the paths to replace or remove from an arbitrary command line.</summary>
 [SupportedOSPlatform("windows")]
-partial class WindowsHost : IServiceHost
+partial class WindowsHost(ServiceInstance instance) : IServiceHost
 {
-  const string Name = WindowsService.Name;
-  const string Key = @"SYSTEM\CurrentControlSet\Services\" + Name;
+  public ServiceInstance Instance { get; } = instance;
+  const string Services = @"SYSTEM\CurrentControlSet\Services";
+  string Name => Instance.Id;
+  string Key => Services + @"\" + Name;
+
+  public virtual IEnumerable<IServiceHost> Discover()
+  {
+    using var services = Registry.LocalMachine.OpenSubKey(Services) ?? throw new IOException("Cannot read service registrations.");
+    return InstanceCatalog.Names(services.GetSubKeyNames(), ServiceInstance.Prefix, "").Select(name => new WindowsHost(name));
+  }
+
+  public IDisposable BeginChange()
+  {
+    var directory = Path.GetDirectoryName(Instance.WindowsBin);
+    WindowsPaths.CheckPath(directory, executable: true);
+    Directory.CreateDirectory(directory);
+    WindowsPaths.CheckPath(directory, executable: true);
+    var file = new FileInfo(Path.Combine(directory, "installer.lock"));
+    WindowsPaths.CheckExecutable(file);
+    return new FileStream(file.FullName, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+  }
+
+  public (string State, string Pid) Describe()
+  {
+    using var service = new ServiceController(Name);
+    var state = service.Status;
+    using var process = state == ServiceControllerStatus.Running && IsAdministrator ? ServiceProcess(service) : null;
+    return (state.ToString(), process?.Id.ToString() ?? "-");
+  }
+
   static readonly TimeSpan Timeout = TimeSpan.FromMinutes(2);
 
   public virtual string ProcessPath => Environment.ProcessPath;
@@ -27,22 +55,23 @@ partial class WindowsHost : IServiceHost
     }
   }
 
-  public static string CommandLine(ServiceUnit unit) => $"\"{unit.Executable}\" --windows-service --data \"{unit.Data}\"";
+  public static string CommandLine(ServiceUnit unit) => $"\"{unit.Executable}\" --windows-service {unit.Instance.Argument} --data \"{unit.Data}\"";
 
-  public virtual ServiceUnit Read(bool preview)
+  public virtual ServiceUnit Read(bool preview, bool discovery = false)
   {
     using var key = Registry.LocalMachine.OpenSubKey(Key);
-    if (key == null)
+    if (key == null || discovery && key.GetValue("ZtsqldBinDir") == null && key.GetValue("ZtsqldData") == null)
       return null;
     if (key.GetValue("Type") is 0x10 && key.GetValue("ZtsqldBinDir") is string bin && key.GetValue("ZtsqldData") is string data &&
-        key.GetValue("ObjectName") is string account && account.Equals(WindowsService.Account, StringComparison.OrdinalIgnoreCase))
+        key.GetValue("ZtsqldUser") is string account && key.GetValue("ObjectName") is string actual &&
+        account.Equals(actual, StringComparison.OrdinalIgnoreCase))
     {
-      var unit = new ServiceUnit(bin, data, WindowsService.Account);
+      var unit = new ServiceUnit(Instance, bin, data, account);
       WindowsPaths.Validate(unit);
       if (key.GetValue("ImagePath", null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string == CommandLine(unit))
         return unit;
     }
-    throw new IOException("The ztsqld service was installed manually or edited. Check its registration in Services.");
+    throw new IOException($"The {Name} service was installed manually or edited. Check its registration in Services.");
   }
 
   // sc.exe is only used for configuration. State and readiness come from SCM, independent of display language.
@@ -56,6 +85,7 @@ partial class WindowsHost : IServiceHost
       WorkingDirectory = Environment.SystemDirectory
     };
     start.Environment.Remove("ZTSQLD_ADMIN_PASSWORD");
+    start.Environment.Remove("ZTSQLD_SERVICE_PASSWORD");
     foreach (var arg in args)
       start.ArgumentList.Add(arg);
     using var process = Process.Start(start);
@@ -68,7 +98,7 @@ partial class WindowsHost : IServiceHost
 
   public virtual void PrepareData(ServiceUnit unit, bool grant, InstallPlan plan, string password)
   {
-    var service = WindowsPaths.ServiceSid();
+    var service = WindowsAccount.Sid(unit.User);
     WindowsPaths.PrepareData(unit, service, grant);
     if (plan.Configuration != null)
     {
@@ -78,20 +108,20 @@ partial class WindowsHost : IServiceHost
     }
   }
 
-  public virtual void Register(ServiceUnit unit)
+  public virtual void Register(ServiceUnit unit, string password)
   {
-    Configure("create", Name, "binPath=", CommandLine(unit), "obj=", WindowsService.Account,
-        "start=", "demand", "DisplayName=", "ZoneTree.Sql Server");
+    WindowsAccount.Register(unit, password);
     try
     {
       using var key = Registry.LocalMachine.OpenSubKey(Key, writable: true) ?? throw new IOException("Missing service registration.");
       key.SetValue("ZtsqldBinDir", unit.BinDir);
       key.SetValue("ZtsqldData", unit.Data);
+      key.SetValue("ZtsqldUser", key.GetValue("ObjectName") as string ?? unit.User);
       Configure("failure", Name, "reset=", "86400", "actions=", "restart/5000/restart/30000");
       if (!EventLog.SourceExists(Name))
         EventLog.CreateEventSource(Name, "Application");
       else if (!EventLog.LogNameFromSourceName(Name, ".").Equals("Application", StringComparison.OrdinalIgnoreCase))
-        throw new IOException("Another Windows event log already uses the ztsqld source.");
+        throw new IOException($"Another Windows event log already uses the {Name} source.");
     }
     catch
     {
@@ -131,7 +161,16 @@ partial class WindowsHost : IServiceHost
     if (service.Status == ServiceControllerStatus.Running)
       return;
     if (service.Status == ServiceControllerStatus.Stopped)
-      service.Start();
+    {
+      try
+      {
+        service.Start();
+      }
+      catch (InvalidOperationException e) when (e.InnerException is Win32Exception { NativeErrorCode: 1069 })
+      {
+        throw new IOException("Windows service logon failed. Check the service password and the Log on as a service right.", e);
+      }
+    }
     var watch = Stopwatch.StartNew();
     do
     {
@@ -142,7 +181,7 @@ partial class WindowsHost : IServiceHost
         break;
       Thread.Sleep(150);
     } while (watch.Elapsed < Timeout);
-    throw new IOException("The server did not report ready. Check ztsqld logs.");
+    throw new IOException($"The server did not report ready. Check ztsqld logs {Instance.Argument}.");
   }
 
   // SCM can report Stopped before Windows releases the executable. Wait for this exact process before upgrading.
@@ -193,16 +232,17 @@ partial class WindowsHost : IServiceHost
   {
     if (command == "logs")
     {
-      WindowsLog.Read(follow);
+      WindowsLog.Read(Instance, follow);
       return 0;
     }
     if (Read(preview: true) is not { } unit)
-      return ui.Failure(command, "The ztsqld service is not installed.", example: $"{Cli.Executable} install");
+      return ui.Failure(command, $"Instance {Instance.Name} is not installed.", example: $"{Cli.Executable} install {Instance.Argument}");
     if (command == "status")
     {
       using var service = new ServiceController(Name);
       var state = service.Status;
       ui.Title("Service status  ·  Windows");
+      ui.Row("Instance", Instance.Name);
       ui.Blank();
       ui.State(state switch
       {
@@ -223,11 +263,11 @@ partial class WindowsHost : IServiceHost
       ui.Row("Account", unit.User);
       ui.Row("Data", unit.Data);
       ui.Row("Config", unit.Root.ConfigFile);
-      ui.Command("Logs", $"{Cli.Executable} logs --follow");
+      ui.Command("Logs", $"{Cli.Executable} logs {Instance.Argument} --follow");
       return state == ServiceControllerStatus.Running ? 0 : 1;
     }
     if (!IsAdministrator)
-      return ui.NeedsAdministrator(command, [], false);
+      return ui.NeedsAdministrator(command, ["--name", Instance.Name], false);
     if (command is "stop" or "restart")
       Stop();
     if (command is "start" or "restart")

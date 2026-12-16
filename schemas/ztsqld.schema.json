@@ -14,7 +14,7 @@
       "type": "string",
       "pattern": "\\S",
       "description": "Directory containing databases, _system, backups and temp. May also be supplied with --data.",
-      "examples": ["/var/lib/ztsqld"]
+      "examples": ["/var/lib/ztsqld/default"]
     },
     "listen": {
       "type": "array",
@@ -23,7 +23,7 @@
       "items": {
         "type": "string",
         "pattern": "^\\s*(?:unix:.+|(?:\\*|[Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt]|[0-9.]+|\\[[0-9A-Fa-f:.%]+\\])(?::[0-9]{1,5})?)\\s*$",
-        "examples": ["127.0.0.1:9663", "[::1]:9663", "unix:/var/lib/ztsqld/ztsqld.sock"]
+        "examples": ["127.0.0.1:9663", "[::1]:9663", "unix:/var/lib/ztsqld/default/ztsqld.sock"]
       }
     },
     "tls": { "$ref": "#/definitions/tls" },

@@ -109,7 +109,7 @@ static class Cli
       case "-h":
       case "help":
         return ui.Help(rest.FirstOrDefault(arg => arg != "--no-color"));
-      case "install" or "uninstall" or "upgrade" or "start" or "stop" or "restart" or "status" or "logs":
+      case "instances" or "install" or "uninstall" or "upgrade" or "start" or "stop" or "restart" or "status" or "logs":
         return ServiceCommand.Run(command, rest, environment, noColor: noColor);
       default:
         return ui.Failure(null, $"Unknown command '{command}'.", 2);

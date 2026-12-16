@@ -8,9 +8,6 @@ namespace ZoneTree.Sql.Server.Daemon;
 [SupportedOSPlatform("windows")]
 static class WindowsPaths
 {
-  public static string DefaultBin => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ZoneTree.Sql");
-  public static string DefaultData => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "ZoneTree.Sql");
-
   static readonly SecurityIdentifier Administrators = new(WellKnownSidType.BuiltinAdministratorsSid, null);
   static readonly SecurityIdentifier SystemAccount = new(WellKnownSidType.LocalSystemSid, null);
   static readonly SecurityIdentifier TrustedInstaller = new("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464");
@@ -44,6 +41,7 @@ static class WindowsPaths
     if (credentials.LinkTarget != null || credentials.Exists && credentials.Attributes.HasFlag(FileAttributes.ReparsePoint))
       throw new IOException("Refusing to follow a link or junction at _system.");
     CheckExecutable(new FileInfo(unit.Executable));
+    CheckExecutable(new FileInfo(unit.InfoPath));
   }
 
   public static void CheckExecutable(FileInfo file)
@@ -54,7 +52,7 @@ static class WindowsPaths
       CheckAccess(file.GetAccessControl(), file.FullName, executable: true);
   }
 
-  static void CheckPath(string path, bool executable)
+  public static void CheckPath(string path, bool executable)
   {
     var dir = new DirectoryInfo(path);
     for (var current = dir; current != null; current = current.Parent)
@@ -106,9 +104,6 @@ static class WindowsPaths
     new DirectoryInfo(path).Create(PrivateDirectory(identity.User));
   }
 
-  public static SecurityIdentifier ServiceSid() =>
-      (SecurityIdentifier)new NTAccount(WindowsService.Account).Translate(typeof(SecurityIdentifier));
-
   public static bool HasPrivateAccess(string path, SecurityIdentifier service)
   {
     var security = new DirectoryInfo(path).GetAccessControl();
@@ -134,6 +129,9 @@ static class WindowsPaths
     var security = PrivateDirectory(service);
     if (!dir.Exists)
     {
+      // The parent can be shared by several services. Apply this account's ACL only to its own directory.
+      dir.Parent.Create();
+      Check(unit);
       dir.Create(security);
       Check(unit);
     }

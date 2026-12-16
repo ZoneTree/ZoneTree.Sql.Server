@@ -4,6 +4,9 @@
 
 ## Install the daemon
 
+Use [named instances](ztsqld.md#named-instances) to run isolated server processes
+on one host. The service examples in this guide target `default`.
+
 See the [ztsqld guide](ztsqld.md) for the .NET tool, Windows services,
 systemd, macOS LaunchDaemons, unattended installation, upgrades and troubleshooting.
 
@@ -69,13 +72,13 @@ unattended installation, put the administrator password in a protected file.
 
 ```bash
 sudo ./ztsqld install --non-interactive --admin-password-file /run/secrets/ztsqld_password
-ztsqld status
-ztsqld logs --follow
-sudo ztsqld restart
+./ztsqld status
+./ztsqld logs --follow
+sudo ./ztsqld restart
 ```
 
 Back up your databases before upgrading. Run `sudo ./ztsqld upgrade` from the
-new release. `sudo ztsqld uninstall` removes the service and keeps its account,
+new release. `sudo ./ztsqld uninstall` removes the service and keeps its account,
 configuration and data.
 
 Under systemd, the daemon signals readiness and accepts sockets opened by
@@ -172,7 +175,7 @@ of connection URLs.
 
 ```bash
 ztsql zt://admin@127.0.0.1/main
-ztsql "zt+unix://admin@/var/lib/ztsqld/ztsqld.sock?database=main"
+ztsql "zt+unix://admin@/var/lib/ztsqld/default/ztsqld.sock?database=main"
 ztsql --server "Server=127.0.0.1;Database=main;User=admin"
 ```
 
@@ -258,7 +261,7 @@ Use `client.Admin.KillSessionAsync(id)` to stop one session or
 ### The data root
 
 ```text
-/var/lib/ztsqld/
+/var/lib/ztsqld/default/
   databases/<name>        database directory
   databases/<name>.ztdb   single-file database
   backups/                backups that can open as databases
@@ -282,8 +285,8 @@ ignores the optional `$schema` property and never downloads it.
 ```json
 {
   "$schema": "https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql.Server/main/schemas/ztsqld.schema.json",
-  "dataRoot": "/var/lib/ztsqld",
-  "listen": ["0.0.0.0:9663", "unix:/var/lib/ztsqld/ztsqld.sock"],
+  "dataRoot": "/var/lib/ztsqld/default",
+  "listen": ["0.0.0.0:9663", "unix:/var/lib/ztsqld/default/ztsqld.sock"],
   "tls": { "certificate": "/etc/ztsqld/server.crt", "key": "/etc/ztsqld/server.key" },
   "slowStatementMs": 100,
   "storage": {

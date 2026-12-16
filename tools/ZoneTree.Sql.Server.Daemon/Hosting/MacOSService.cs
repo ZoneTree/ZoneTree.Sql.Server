@@ -28,7 +28,7 @@ static partial class MacOSService
 
   static SafeFileHandle Hold(string path)
   {
-    var fd = MacOSFiles.Open(path);
+    var fd = MacOSFiles.Open(path, writable: true);
     // A concurrent status probe may briefly hold a shared lock.
     for (int retry = 0; retry < 10; retry++)
     {
@@ -42,23 +42,24 @@ static partial class MacOSService
     throw new IOException($"Cannot claim {path}. Check for another running service.");
   }
 
-  public static async Task<int> RunAsync(string data, CancellationToken stop)
+  public static async Task<int> RunAsync(LaunchDaemon job, string data, CancellationToken stop)
   {
     var previous = Log.Output;
     SafeFileHandle ready = null;
     try
     {
-      if (UserId() == 0 || UserId() != MacOSFiles.StatOwner(LaunchDaemon.Running))
-        throw new IOException($"Run the service as {LaunchDaemon.Account}.");
-      using var running = Hold(LaunchDaemon.Running);
-      using var log = new MacOSLog(LaunchDaemon.LogFile);
+      if (UserId() == 0 || UserId() != MacOSFiles.StatOwner(job.Running))
+        throw new IOException("Run the service as its configured launchd user.");
+      using var running = Hold(job.Running);
+      RandomAccess.Write(running, BitConverter.GetBytes(Environment.ProcessId), 0);
+      using var log = new MacOSLog(job.LogFile);
       Log.Output = log;
       try
       {
         using var stopping = stop.Register(() => Interlocked.Exchange(ref ready, null)?.Dispose());
         return await Cli.RunAsync(["run", "--data", data], Environment.GetEnvironmentVariable, stop, _ =>
         {
-          ready = Hold(LaunchDaemon.Ready);
+          ready = Hold(job.Ready);
           if (stop.IsCancellationRequested)
             Interlocked.Exchange(ref ready, null)?.Dispose();
         });
