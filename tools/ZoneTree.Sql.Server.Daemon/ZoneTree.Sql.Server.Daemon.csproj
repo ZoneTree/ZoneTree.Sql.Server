@@ -31,6 +31,17 @@
     <AllowedReferenceRelatedFileExtensions>.none</AllowedReferenceRelatedFileExtensions>
   </PropertyGroup>
 
+  <!-- The SDK otherwise packs both Mac architectures after restoring only the host.
+       Keep the selector's complete platform list for the per-RID release builds. -->
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == ''">
+    <ToolPackageRuntimeIdentifiersToPack Include="$(NETCoreSdkPortableRuntimeIdentifier)" />
+  </ItemGroup>
+
+  <!-- Apple's chained fixups cannot encode the unaligned pointer in the x64 .NET GSS library. -->
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == 'osx-x64'">
+    <LinkerArg Include="-Wl,-no_fixup_chains" />
+  </ItemGroup>
+
   <ItemGroup>
     <None Include="../../README.md" Pack="true" PackagePath="/" Visible="false" />
     <PackageReference Include="System.ServiceProcess.ServiceController" />
