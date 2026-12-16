@@ -72,6 +72,26 @@ public sealed class PoolingTests : AdoNetTestBase
   }
 
   [Test]
+  public async Task AClosedTransportResponseRetiresEverySessionOnThatConnection()
+  {
+    await using var busy = Open();
+    var peer = Server.Core.Sessions[busy.NativeSession.Id].Connection.Peer;
+    var idle = Open();
+    var previous = idle.NativeSession;
+    await idle.DisposeAsync();
+
+    // The server can report connection_closed before the socket reader finishes closing.
+    await new ServerHandler(Server.Core).OnDisconnectedAsync(peer, null);
+    var error = Assert.Throws<ZoneTreeSqlException>(() => busy.ExecuteScalar("SELECT 1"));
+    Assert.That(error.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Connection));
+    await busy.CloseAsync();
+
+    await using var next = Open();
+    Assert.That(next.NativeSession, Is.Not.SameAs(previous));
+    Assert.That(next.ExecuteScalar<long>("SELECT 2"), Is.EqualTo(2));
+  }
+
+  [Test]
   public async Task ASessionALostConnectionTookIsNotReused()
   {
     var endpoint = new IPEndPoint(IPAddress.Loopback, 0);
@@ -86,15 +106,15 @@ public sealed class PoolingTests : AdoNetTestBase
     try
     {
       var cs = $"Server=127.0.0.1;Port={((IPEndPoint)server.LocalEndPoints[0]).Port};Database=main";
+      await using var b = new ZoneTreeSqlClientConnection(cs);
+      await b.OpenAsync();
+      var busy = b.NativeSession;
       ZoneTreeSqlClientSession idle;
       await using (var a = new ZoneTreeSqlClientConnection(cs))
       {
         await a.OpenAsync();
         idle = a.NativeSession;
       }
-      var b = new ZoneTreeSqlClientConnection(cs);
-      await b.OpenAsync();
-      var busy = b.NativeSession;
 
       // The server restarts: every session of the connection is gone.
       var port = ((IPEndPoint)server.LocalEndPoints[0]).Port;

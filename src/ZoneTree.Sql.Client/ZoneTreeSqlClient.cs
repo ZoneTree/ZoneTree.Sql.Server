@@ -237,11 +237,24 @@ public sealed class ZoneTreeSqlClient : IAsyncDisposable
     }
     catch (Exception e) when (e is not OperationCanceledException and not ZoneTreeSqlException)
     {
+      if (e is SocketProtocolException { ErrorCode: SocketProtocolError.ConnectionClosed })
+        await RetirePeerAsync(peer).ConfigureAwait(false);
       throw Lost(e.Message, e);
     }
     if (!result.Succeeded)
+    {
+      if (result.ErrorCode == SocketProtocolError.ConnectionClosed)
+        await RetirePeerAsync(peer).ConfigureAwait(false);
       throw Transport(result.ErrorCode, result.ErrorMessage, cancellationToken);
+    }
     return result;
+  }
+
+  // A close frame cancels requests before the reader publishes Closed. Retire this peer
+  // before the caller can borrow another session on it. A SQL error can end just one session.
+  static ValueTask RetirePeerAsync(SocketPeer peer)
+  {
+    return peer.State == SocketPeerState.Closed ? ValueTask.CompletedTask : peer.CloseGracefullyAsync();
   }
 
   internal static ZoneTreeSqlException Lost(string message, Exception inner = null) =>
