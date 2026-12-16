@@ -70,7 +70,8 @@ jobs:
           dotnet pack tools/ZoneTree.Sql.Server.Daemon -c Release -o "$feed"
           config="$RUNNER_TEMP/daemon.config"
           echo "<configuration><packageSources><clear/><add key='local' value='$feed'/></packageSources></configuration>" > "$config"
-          dotnet tool install --tool-path "$tool" --configfile "$config" ZoneTree.Sql.Server.Daemon
+          # Without a framework, the SDK treats tools/any as pre-.NET 6 and requests an x64 apphost on Apple Silicon.
+          dotnet tool install --framework net11.0 --tool-path "$tool" --configfile "$config" ZoneTree.Sql.Server.Daemon
           "$tool/ztsqld" --version
           if [[ "$RUNNER_OS" == "Linux" ]]; then
             echo "ZTSQLD_TEST_LINUX_SERVICE=$tool/ztsqld" >> "$GITHUB_ENV"
