@@ -30,6 +30,8 @@ sealed class LoginBackoff
 
   readonly ConcurrentDictionary<string, Failures> names = new(StringComparer.Ordinal);
 
+  internal int TrackedNameCount => names.Count;
+
   /// <summary>
   /// Waits for the name's turn: at once without failures. False when the turn is too far off, and the attempt
   /// fails without being checked.
@@ -68,7 +70,7 @@ sealed class LoginBackoff
     var now = Stopwatch.GetTimestamp();
     if (!names.TryGetValue(name, out var failures))
     {
-      if (names.Count >= MaxNames && !Sweep(now))
+      if (TrackedNameCount >= MaxNames && !Sweep(now))
         return;
       failures = names.GetOrAdd(name, static _ => new Failures());
     }
@@ -96,7 +98,7 @@ sealed class LoginBackoff
       if (Stopwatch.GetElapsedTime(Volatile.Read(ref failures.Last), now) >= Forget)
         names.TryRemove(KeyValuePair.Create(name, failures));
     }
-    return names.Count < MaxNames;
+    return TrackedNameCount < MaxNames;
   }
 
   internal static TimeSpan Delay(int failures)

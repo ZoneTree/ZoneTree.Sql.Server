@@ -64,9 +64,12 @@ public sealed class LoginBackoffTests
     var backoff = new LoginBackoff();
     for (var i = 0; i < LoginBackoff.MaxNames; ++i)
       backoff.Failed("flood-" + i);
-    // Full of fresh failures: a new name is not kept, and its attempts do not wait; those kept still do.
+    // Filling the table can take longer than the first delay. Check which names were kept directly.
     backoff.Failed("late");
-    Assert.That(backoff.WaitTurnAsync("late", default).IsCompletedSuccessfully, Is.True);
-    Assert.That(backoff.WaitTurnAsync("flood-1", default).IsCompletedSuccessfully, Is.False);
+    Assert.That(backoff.TrackedNameCount, Is.EqualTo(LoginBackoff.MaxNames));
+    backoff.Succeeded("late");
+    Assert.That(backoff.TrackedNameCount, Is.EqualTo(LoginBackoff.MaxNames));
+    backoff.Succeeded("flood-1");
+    Assert.That(backoff.TrackedNameCount, Is.EqualTo(LoginBackoff.MaxNames - 1));
   }
 }
