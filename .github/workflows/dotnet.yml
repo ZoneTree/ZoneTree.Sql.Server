@@ -20,7 +20,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest, macos-15-intel]
+        # Keep both macOS architectures on pull requests without repeating them on pushes to main.
+        os: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+              && '["ubuntu-latest", "windows-latest", "macos-latest", "macos-15-intel"]'
+              || '["ubuntu-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
