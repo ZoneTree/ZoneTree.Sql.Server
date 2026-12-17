@@ -363,6 +363,23 @@ public sealed class ServiceTests
   }
 
   [Test]
+  public void AnInstallWithoutRootOffersSudoBeforeAskingAnything()
+  {
+    host.Root = false;
+    string[] ran = null;
+    var tty = Script("");
+    tty.Sudo = args =>
+    {
+      ran = args;
+      return 0;
+    };
+    Assert.That(Run("install", [], tty), Is.Zero, output.ToString());
+    Assert.That(ran, Is.EqualTo(new[] { "install" }), "The elevated install asks for the name itself.");
+    Assert.That(output.ToString(), Does.Contain("requires administrator privileges").And.Not.Contain("Service name"));
+    Assert.That(File.Exists(host.UnitPath) || Directory.Exists(unit.Data), Is.False);
+  }
+
+  [Test]
   public void WithoutRootPreviewsRunAndChangesAreRefused()
   {
     host.Root = false;

@@ -42,6 +42,15 @@ static class ServiceCommand
       if (command == "install")
       {
         terminal.Header(options.DryRun ? "Installation preview" : "Service installation");
+        // Ask nothing an installation cannot use: it needs the native executable and root, whatever the name.
+        // Run through sudo, the elevated command asks for the name itself.
+        if (!options.DryRun && (host ?? HostFor(instance)) is var probe)
+        {
+          if (probe.Source == null)
+            return terminal.NeedsNativeBuild(command, instance);
+          if (!probe.IsAdministrator)
+            return terminal.NeedsAdministrator(command, args, false);
+        }
         if (terminal.Interactive && !options.Batch && options.Get("name") == null)
         {
           instance = terminal.Ask("Service name", ServiceInstance.Default.Name, name => new ServiceInstance(name));
@@ -49,10 +58,7 @@ static class ServiceCommand
         }
       }
 
-      host ??= OperatingSystem.IsLinux() ? new LinuxHost(instance) :
-          OperatingSystem.IsWindows() ? new WindowsHost(instance) :
-          OperatingSystem.IsMacOS() ? new MacOSHost(instance) :
-          throw new IOException("Service management requires Linux with systemd, macOS or Windows. Use ztsqld init and run on this platform.");
+      host ??= HostFor(instance);
       if (command == "instances")
         return InstanceCatalog.List(host, terminal);
       if (host.Instance != instance)
@@ -99,6 +105,12 @@ static class ServiceCommand
       return terminal.Failure(command, e.Message, e is ArgumentException or DaemonConfigException ? 2 : 1);
     }
   }
+
+  static IServiceHost HostFor(ServiceInstance instance) =>
+      OperatingSystem.IsLinux() ? new LinuxHost(instance) :
+      OperatingSystem.IsWindows() ? new WindowsHost(instance) :
+      OperatingSystem.IsMacOS() ? new MacOSHost(instance) :
+      throw new IOException("Service management requires Linux with systemd, macOS or Windows. Use ztsqld init and run on this platform.");
 
   /// <summary>
   /// enable, disable and autostart: the boot setting and whether the server may start at all. Each repeats safely and
