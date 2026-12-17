@@ -48,18 +48,26 @@ def positive(value):
 
 
 class Run:
-    """A refresh-perf.py run or a complete bench-server.py results directory.
+    """A refresh-perf.py run, a complete bench-server.py results directory, or the native API harness's output.
 
-    Both hold check.csv, warm.csv, readers.csv and imports.csv, each with an engine column.
+    The engine comparison is check.csv, warm.csv, readers.csv and imports.csv, each with an engine column.
+    The native API benchmark is tcp.json and unix.json with the harness's reports, in native/ for a refresh run.
     """
     def __init__(self, path):
         self.path = path
-        self.tables = {name: csv_rows(path / f"{name}.csv") for name in ("check", "warm", "readers", "imports")}
-        self.engines = [e for e in ENGINES if any(r["engine"] == e for r in self.tables["warm"])]
-        require(self.engines, f"No measurements in {path}")
+        self.suites, self.tables, self.engines = [], {}, []
+        if (path / "warm.csv").exists():
+            self.tables = {name: csv_rows(path / f"{name}.csv") for name in ("check", "warm", "readers", "imports")}
+            self.engines = [e for e in ENGINES if any(r["engine"] == e for r in self.tables["warm"])]
+            require(self.engines, f"No engine measurements in {path}")
+            self.suites.append("comparison")
+        self.native = path / "native" if (path / "native").is_dir() else path
+        if (self.native / "tcp.json").exists():
+            self.suites.append("native")
+        require(self.suites, f"No measurements in {path}")
         stamp = path / "date"
-        day = (date.fromisoformat(stamp.read_text().strip()) if stamp.exists()
-               else date.fromtimestamp((path / "warm.csv").stat().st_mtime))
+        first = path / "warm.csv" if self.engines else self.native / "tcp.json"
+        day = date.fromisoformat(stamp.read_text().strip()) if stamp.exists() else date.fromtimestamp(first.stat().st_mtime)
         self.date = day.isoformat()
 
     def fingerprints(self, engine):

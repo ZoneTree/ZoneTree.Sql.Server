@@ -5,6 +5,7 @@ import math
 import re
 import subprocess
 
+import native_report
 import readme_charts
 import server_charts
 from server_charts import LABELS, READERS
@@ -29,8 +30,11 @@ class Document:
         self.text, count = re.subn(pattern, lambda _: template.format(*values), self.text)
         require(count == 1, f"Expected one match for {template!r}, found {count}")
 
-    def table(self, anchor, rows):
-        """Replace the trailing cells of each row in the first table after anchor."""
+    def table(self, anchor, rows, lead=None):
+        """Replace the trailing cells of each row in the first table after anchor.
+
+        With lead, each row's leading cells must match, so a value can never land in another case's row.
+        """
         require(self.text.count(anchor) == 1, f"Expected one {anchor!r}")
         separator = self.text.index("\n| ---", self.text.index(anchor)) + 1
         start = self.text.index("\n", separator) + 1
@@ -40,6 +44,7 @@ class Document:
         for i, (line, values) in enumerate(zip(lines, rows)):
             cells = line[2:-2].split(" | ")
             require(0 < len(values) < len(cells), f"Invalid row for {anchor!r}")
+            require(lead is None or cells[:len(lead[i])] == lead[i], f"Unexpected row {line!r} after {anchor!r}")
             cells[-len(values):] = values
             lines[i] = "| " + " | ".join(cells) + " |"
         self.text = self.text[:start] + "\n".join(lines) + self.text[end:]
@@ -154,25 +159,35 @@ def import_report(import_rows, engine_rows, doc, readme):
                   number(float(data["employees", "zonetree"]["rows_per_second"]), 0))
 
 
-def report_files(run, engines):
-    tables = published(run, engines)
-    imports = tables["imports"]
-    doc = Document("docs/perf-query.md")
-    loads = Document("docs/perf-imports.md")
-    readme = Document("README.md")
-    query_report(tables["warm"], tables["readers"], imports, len(tables["check"]), doc, readme)
-    import_report(imports, tables["engines"], loads, readme)
-    files = {"README.md": readme.text, "docs/perf-query.md": doc.text, "docs/perf-imports.md": loads.text}
-    for name, rows in tables.items():
-        files[f"benchmarks/reference/servers/{name}.csv"] = csv_text(rows, COLUMNS[name])
-    charts = server_charts.render(tables["warm"], tables["readers"], imports)
-    charts |= readme_charts.render(tables["warm"], tables["readers"], imports)
-    for name, svg in charts.items():
-        files[f"docs/images/{name}.svg"] = svg
+def report_files(run, engines, suites):
+    """Every published file of the selected suites, as the run would leave it."""
+    docs, files, tables = {}, {}, {}
+
+    def doc(path):
+        return docs.setdefault(path, Document(path))
+
+    if "comparison" in suites:
+        tables = published(run, engines)
+        imports = tables["imports"]
+        query_report(tables["warm"], tables["readers"], imports, len(tables["check"]), doc("docs/perf-query.md"),
+                     doc("README.md"))
+        import_report(imports, tables["engines"], doc("docs/perf-imports.md"), doc("README.md"))
+        for name, rows in tables.items():
+            files[f"benchmarks/reference/servers/{name}.csv"] = csv_text(rows, COLUMNS[name])
+        charts = server_charts.render(tables["warm"], tables["readers"], imports)
+        charts |= readme_charts.render(tables["warm"], tables["readers"], imports)
+        for name, svg in charts.items():
+            files[f"docs/images/{name}.svg"] = svg
+    if "native" in suites:
+        tables["native"] = native_report.load(run.native)
+        native_report.native_report(tables["native"], doc("docs/perf.md"), doc("README.md"))
+        files["benchmarks/reference/servers/native.csv"] = csv_text(tables["native"], native_report.COLUMNS)
+    files |= {path: d.text for path, d in docs.items()}
     return files, tables
 
 
 def committed(name):
+    """A reference CSV as of HEAD, or None."""
     try:
         text = subprocess.run(["git", "show", f"HEAD:benchmarks/reference/servers/{name}.csv"], cwd=ROOT,
                               capture_output=True, text=True, check=True).stdout
@@ -181,8 +196,18 @@ def committed(name):
     return list(csv.DictReader(io.StringIO(text)))
 
 
-def comparison(engines, tables):
-    """Markdown comparing the refreshed engines and ZoneTree.Sql.Server's leads with HEAD."""
+def comparison(engines, suites, tables):
+    """Markdown comparing each refreshed suite with HEAD."""
+    parts = []
+    if "comparison" in suites:
+        parts.append(engine_comparison(engines, tables))
+    if "native" in suites:
+        parts.append(native_report.comparison(committed("native"), tables["native"]))
+    return "\n".join(parts)
+
+
+def engine_comparison(engines, tables):
+    """The refreshed engines and ZoneTree.Sql.Server's leads against HEAD."""
     head = {name: committed(name) for name in ("warm", "readers", "imports")}
     if None in head.values():
         return "HEAD has no published query results to compare with.\n"
@@ -275,16 +300,17 @@ def compare(engines, tables, head):
     return "\n".join(out) + "\n"
 
 
-def render(run, engines, check):
+def render(run, engines, suites, check):
     """Return the comparison with HEAD after writing, or verifying with check, every published file."""
-    files, tables = report_files(run, engines)
+    files, tables = report_files(run, engines, suites)
     changed = [name for name, text in files.items()
                if not (ROOT / name).exists() or (ROOT / name).read_text() != text]
     if check:
         require(not changed, "Outdated files: " + ", ".join(changed))
-        print(f"Verified all {len(files)} files for {', '.join(NAMES[e] for e in engines)}.")
+        measured = [NAMES[e] for e in engines] + (["the native API benchmark"] if "native" in suites else [])
+        print(f"Verified all {len(files)} files for {', '.join(measured)}.")
         return None
-    text = comparison(engines, tables)
+    text = comparison(engines, suites, tables)
     for name in changed:
         (ROOT / name).write_text(files[name])
     print(text)

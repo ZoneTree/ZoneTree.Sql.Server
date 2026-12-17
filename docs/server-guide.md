@@ -379,7 +379,6 @@ CPU idle states can affect tail latency, as can the .NET option
 `DOTNET_SYSTEM_NET_SOCKETS_INLINE_COMPLETIONS=1`. Inline completions put socket
 work, including TLS decryption, on a small set of .NET threads. Measure with
 your workload before changing host power settings or enabling inline completions.
-The [native API report](perf.md) includes the host tuning experiments.
 
 ## Observability
 

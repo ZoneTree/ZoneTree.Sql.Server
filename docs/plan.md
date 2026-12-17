@@ -18,7 +18,7 @@ As of 2026-12-12.
   the session pool with reset (Z2), ADO.NET complete, the remote SLT runner (the whole corpus, 5.9M records, gives
   embedded's results), ztsql on a server (in ZoneTree.Sql), and batches encoded from the engine's chunks (Z8).
   ZoneTree.Sql's chunk reading is public (`ZoneTreeSqlStatement.GetChunkColumn`), measured first: a scan streams 2.3
-  times the rows per second (perf.md).
+  times the rows per second.
 - **Phase 3** is done: SCRAM with the server's proof (G1), failed logins backing off per user, peer logins on
   Unix sockets, TLS, mutual TLS with certificate-only users, roles (Z4), parallelism caps (Z7); ztsqld with
   databases, `_system`, administration, configuration, systemd, Docker, native AOT, a drain that stops accepting
@@ -31,7 +31,8 @@ As of 2026-12-12.
   minutes), and ztsqld killed with SIGKILL in the middle of commits, twelve rounds: no commit lost, none applied
   twice or in part. A test of cancellation under load led to a PureGate.Socket fix: a Cancel frame for a request
   still queued for a handler was lost.
-- **Performance:** the first quiet baseline is in perf.md. Pinned to the performance cores, a point query over
+- **Performance:** perf.md has the current native API results, and `scripts/refresh-perf.py --suite native`
+  refreshes them. Pinned to the performance cores, a point query over
   TCP runs at 87% of the floor with inline socket completions; range queries keep a tail that needs a profiler.
   With Z8, a scan's server time is the engine's scan and the stream's pacing, not the encoding.
 - **SQL administration** landed: every administration function is SQL for any client (`CREATE DATABASE`, `CREATE
@@ -102,8 +103,8 @@ That serves:
   may add on top. Phase 0 measures both.
 - **Against embedded:** every remote benchmark reports the embedded time of the same workload, so the cost of
   the connection stays visible.
-- **Against ourselves:** every reference run is compared with the previous one. A slower result needs a written
-  reason in perf.md.
+- **Against ourselves:** every refresh prints each change from the committed results. A slower result needs a
+  reason in the commit that publishes it. The reports describe the current results only.
 - **Allocations:** the harness reports bytes allocated per operation on each side. The allocation tests
   ([correctness](#correctness-strategy)) hold the server's and the client's own paths at 0 bytes in steady state,
   excluding strings the application asks for. ADO.NET allocates what its API forces: the parameter objects the

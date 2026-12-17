@@ -245,17 +245,19 @@ The script builds the server, CLI and comparison client in .NET 11 Release Nativ
 and times fresh imports of the three samples. It checks every query result against the
 [reference hashes](../benchmarks/reference/servers/check.csv), then times the queries
 and readers. It updates this report, the [import report](perf-imports.md), the README
-highlights, the import, latency and reader CSVs and five charts. It also prints the
+highlights, the import, latency and reader CSVs and five charts. Finally, it prints the
 change from the committed results for each import and query.
 
 To measure another engine, append `--engine postgres` or `--engine mysql`. To measure
 all three in turn, append `--engine all`. Only one server runs at a time. The
 [engine CSV](../benchmarks/reference/servers/engines.csv) records the version and
-measurement date of each engine's results.
+measurement date of each engine's results. The [native API benchmark](perf.md#run-the-benchmark)
+runs only with `--suite native` or `--suite all`.
 
 The script changes no file if any query result, row count, input count or trial count
-differs from the published workload, or if an import lacks CPU or memory measurements. If the queries or inputs change, delete the reference hashes
-and run `--engine all`. The matching results of the three engines become the new reference.
+differs from the published workload, or if an import lacks CPU or memory measurements.
+If the queries or inputs change, delete the reference hashes and run `--engine all`.
+The matching results of the three engines become the new reference.
 
 The first run prepares the sample dumps in `.tmp/perf-refresh/dumps`. To reuse verified
 dumps, append `--dumps ../ZoneTree.Sql/.tmp/import-bench/dumps`.

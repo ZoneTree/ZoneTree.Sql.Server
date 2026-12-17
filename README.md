@@ -236,9 +236,9 @@ MySQL `LOAD DATA` and multi-row inserts are outside this comparison.
 ### Concurrent writes
 
 In a [separate native API benchmark](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/perf.md),
-16 client threads completed **178_801 transfers per second** against an in-memory
+16 client threads completed **190_477 transfers per second** against an in-memory
 database over loopback TCP. Each transfer sent two updates as one atomic batch.
-The same setup handled **214_124 individually committed inserts per second**.
+The same setup handled **212_449 individually committed inserts per second**.
 
 ## SQL and transactions
 
