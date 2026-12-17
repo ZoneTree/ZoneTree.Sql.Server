@@ -23,6 +23,23 @@ def postgres_bin():
     return max(installed, key=lambda p: int(p.parent.parent.name)).parent
 
 
+def prepare_mysql(work):
+    # On Ubuntu the service binary's AppArmor profile only permits the system data path.
+    # Use an unpacked, version-matched user installation for test clusters.
+    if os.getenv("MYSQLD"):
+        return
+    if Path("/etc/apparmor.d/usr.sbin.mysqld").exists() and shutil.which("apt-get"):
+        version = sp.check_output(["dpkg-query", "-W", "-f=${Version}", "mysql-server-core"], text=True)
+        packages = work / "packages" / version
+        packages.mkdir(parents=True, exist_ok=True)
+        dest = packages / "mysql"
+        if not (dest / "usr/sbin/mysqld").exists():
+            sp.run(["apt-get", "download", "mysql-server-core=" + version], cwd=packages, check=True)
+            package, = packages.glob("mysql-server-core_*.deb")
+            sp.run(["dpkg-deb", "-x", package, dest], check=True)
+        os.environ["MYSQLD"] = str(dest / "usr/sbin/mysqld")
+
+
 def environment():
     # Ignore ambient database settings and credentials even for the import clients.
     return {k: v for k, v in os.environ.items() if not k.startswith(("ZTSQL", "MYSQL", "PG"))}

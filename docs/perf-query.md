@@ -15,21 +15,21 @@ also had the lowest 95th percentile latency in **52 of 52 cases**.
 
 ![Median latency for nine prepared lookups, joins and reports across the three databases.](images/server-queries.svg)
 
-- **Sakila** — Looking up a film title by ID took ZoneTree.Sql.Server **6.89 µs**,
-  PostgreSQL 16.25 µs and MySQL 20.11 µs. For the three-table rental count (S7),
-  ZoneTree.Sql.Server took 53.87 µs, PostgreSQL 309.07 µs and MySQL 559.58 µs.
-- **Northwind** — The four-table order lookup took **22.35 µs** in ZoneTree.Sql.Server,
-  60.93 µs in PostgreSQL and 59.45 µs in MySQL.
+- **Sakila** — Looking up a film title by ID took ZoneTree.Sql.Server **7.54 µs**,
+  PostgreSQL 13.95 µs and MySQL 19.78 µs. For the three-table rental count (S7),
+  ZoneTree.Sql.Server took 52.42 µs, PostgreSQL 238.97 µs and MySQL 555.95 µs.
+- **Northwind** — The four-table order lookup took **21.23 µs** in ZoneTree.Sql.Server,
+  63.48 µs in PostgreSQL and 59.62 µs in MySQL.
 - **Employees** — ZoneTree.Sql.Server found the highest salary for each of
-  300_024 employees and returned every row to the client in **21.25 ms**.
-  PostgreSQL took 213.50 ms and MySQL took 203.09 ms. ZoneTree.Sql.Server also
-  returned all 17_497 current salaries above 100_000 in 10.51 ms, compared with
-  25.21 ms for PostgreSQL and 175.42 ms for MySQL.
+  300_024 employees and returned every row to the client in **21.22 ms**.
+  PostgreSQL took 202.67 ms and MySQL took 202.94 ms. ZoneTree.Sql.Server also
+  returned all 17_497 current salaries above 100_000 in 10.92 ms, compared with
+  24.36 ms for PostgreSQL and 175.05 ms for MySQL.
 
 ## Concurrent readers
 
-With **20 readers**, ZoneTree.Sql.Server completed **1_377_316 employee lookups**,
-959_791 film range queries and 554_846 four-table order lookups per second.
+With **20 readers**, ZoneTree.Sql.Server completed **1_357_316 employee lookups**,
+1_103_005 film range queries and 562_803 four-table order lookups per second.
 
 ![Queries per second for 50 film IDs, a four-table order lookup and an employee lookup, with one to 20 TCP connections.](images/server-readers.svg)
 
@@ -46,12 +46,12 @@ order details and E1 reads an employee name. Bold marks the highest rate per gro
 
 | Readers | S3 ZT | S3 PG | S3 MySQL | N4 ZT | N4 PG | N4 MySQL | E1 ZT | E1 PG | E1 MySQL |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | **110_154** | 45_526 | 36_238 | **42_761** | 15_154 | 14_827 | **150_316** | 63_500 | 81_121 |
-| 2 | **180_457** | 77_488 | 50_678 | **73_182** | 21_529 | 21_276 | **294_645** | 106_770 | 151_293 |
-| 4 | **335_835** | 153_711 | 71_974 | **142_571** | 41_651 | 28_882 | **497_618** | 200_982 | 177_920 |
-| 8 | **473_954** | 311_558 | 55_817 | **196_010** | 112_732 | 43_709 | **707_786** | 408_968 | 389_879 |
-| 16 | **843_246** | 462_508 | 53_342 | **389_715** | 183_111 | 48_327 | **1_172_908** | 586_180 | 550_200 |
-| 20 | **959_791** | 478_581 | 52_852 | **554_846** | 209_009 | 49_278 | **1_377_316** | 616_635 | 536_133 |
+| 1 | **107_164** | 46_530 | 39_445 | **40_632** | 15_940 | 16_799 | **153_018** | 67_744 | 84_297 |
+| 2 | **202_394** | 90_043 | 47_840 | **67_838** | 22_162 | 20_163 | **321_522** | 101_240 | 153_538 |
+| 4 | **373_504** | 156_441 | 67_345 | **140_948** | 38_001 | 27_448 | **528_273** | 202_704 | 177_025 |
+| 8 | **489_610** | 317_552 | 53_440 | **193_388** | 112_386 | 42_593 | **721_429** | 415_704 | 333_664 |
+| 16 | **916_075** | 471_301 | 49_774 | **386_640** | 187_705 | 46_953 | **1_247_080** | 602_061 | 569_273 |
+| 20 | **1_103_005** | 487_032 | 50_733 | **562_803** | 210_793 | 46_644 | **1_357_316** | 629_844 | 557_595 |
 
 The [reader CSV](../benchmarks/reference/servers/readers.csv) includes latency percentiles.
 
@@ -78,32 +78,32 @@ ZT means ZoneTree.Sql.Server and PG means PostgreSQL.
 
 | ID | Query | Prepared ZT | Prepared PG | Prepared MySQL | Ad hoc ZT | Ad hoc PG | Ad hoc MySQL |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| S1 | Film title by ID | **6.89** | 16.25 | 20.11 | **6.89** | 30.89 | 13.50 |
-| S1w | Film, all columns | **5.77** | 16.24 | 14.89 | **5.76** | 34.85 | 16.89 |
-| S2 | Missing film | **4.62** | 13.69 | 10.73 | **4.64** | 27.39 | 12.34 |
-| S3 | 50 film IDs | **7.16** | 20.07 | 24.89 | **7.17** | 38.37 | 26.89 |
-| S3w | 50 films, all columns | **27.03** | 54.42 | 56.28 | **26.64** | 75.89 | 59.36 |
-| S4 | Customer by last name | **5.19** | 17.54 | 14.94 | **5.26** | 33.30 | 17.23 |
-| S5 | Rentals by customer | **8.49** | 26.21 | 32.41 | **8.48** | 44.61 | 35.33 |
-| S6 | Latest 20 rentals | **6.55** | 22.23 | 16.13 | **6.84** | 41.08 | 16.29 |
-| S7 | Rentals by film range | **53.87** | 309.07 | 559.58 | **52.74** | 483.57 | 554.93 |
-| S8 | Payments by customer | **876.16** | 1_797.65 | 8_840.65 | **848.63** | 1_908.67 | 8_816.16 |
-| N1 | Customer by text ID | **6.78** | 16.36 | 21.27 | **4.90** | 30.38 | 26.11 |
-| N2 | Line by composite key | **4.71** | 14.89 | 12.41 | **4.74** | 31.36 | 14.24 |
-| N3 | Lines for one order | **9.61** | 24.34 | 25.63 | **9.77** | 38.55 | 27.73 |
-| N4 | Four-table order details | **22.35** | 60.93 | 59.45 | **22.17** | 123.22 | 65.62 |
-| N5 | Orders in 2016 | **223.62** | 476.23 | 3_396.05 | **205.73** | 737.47 | 3_392.21 |
-| N6 | Units by product | **4_687.41** | 15_314.53 | 83_303.65 | **5_229.98** | 15_359.02 | 83_379.65 |
-| N7 | Gross amount by order | **7_703.57** | 33_942.29 | 63_551.36 | **7_645.31** | 34_049.77 | 63_635.44 |
-| N8 | Top 10 customers | **11_686.28** | 47_989.53 | 184_598.52 | **11_796.31** | 48_918.46 | 184_204.14 |
-| E1 | Employee by ID | **6.92** | 15.16 | 20.87 | **7.06** | 28.53 | 25.29 |
-| E2 | Salary history | **6.65** | 17.37 | 18.41 | **6.77** | 31.53 | 20.98 |
-| E3 | Latest salary | **5.33** | 15.09 | 15.51 | **5.29** | 32.92 | 18.15 |
-| E4 | Average salary | **8_581.20** | 24_638.23 | 152_417.40 | **8_626.92** | 25_506.78 | 151_878.74 |
-| E5 | Current pay over 100_000 | **10_511.28** | 25_208.88 | 175_420.50 | **10_469.10** | 25_327.94 | 175_595.36 |
-| E6 | Peak pay per employee | **21_249.37** | 213_498.68 | 203_093.87 | **21_891.85** | 203_281.27 | 202_833.97 |
-| E7 | Top 100 salaries | **9_045.19** | 46_754.54 | 231_761.78 | **9_158.73** | 49_492.57 | 232_568.08 |
-| E8 | Mean pay by department | **24_472.81** | 57_095.16 | 609_630.96 | **24_326.92** | 55_763.17 | 610_656.62 |
+| S1 | Film title by ID | **7.54** | 13.95 | 19.78 | **7.57** | 27.68 | 12.85 |
+| S1w | Film, all columns | **6.00** | 15.52 | 14.42 | **5.98** | 33.68 | 16.38 |
+| S2 | Missing film | **4.59** | 13.16 | 10.46 | **4.66** | 26.26 | 12.08 |
+| S3 | 50 film IDs | **7.08** | 19.47 | 24.32 | **7.11** | 37.28 | 26.14 |
+| S3w | 50 films, all columns | **27.05** | 53.58 | 56.04 | **26.50** | 75.62 | 58.99 |
+| S4 | Customer by last name | **4.71** | 14.17 | 14.64 | **4.75** | 29.76 | 16.82 |
+| S5 | Rentals by customer | **5.87** | 23.08 | 32.25 | **5.84** | 41.45 | 35.61 |
+| S6 | Latest 20 rentals | **5.12** | 19.01 | 15.86 | **5.24** | 37.87 | 15.88 |
+| S7 | Rentals by film range | **52.42** | 238.97 | 555.95 | **53.29** | 366.16 | 540.93 |
+| S8 | Payments by customer | **795.58** | 1_609.74 | 8_763.36 | **776.93** | 1_650.91 | 8_803.08 |
+| N1 | Customer by text ID | **7.82** | 16.63 | 21.20 | **6.66** | 30.63 | 14.45 |
+| N2 | Line by composite key | **5.07** | 15.30 | 11.98 | **5.03** | 31.89 | 14.29 |
+| N3 | Lines for one order | **9.26** | 24.71 | 25.47 | **9.21** | 39.28 | 27.60 |
+| N4 | Four-table order details | **21.23** | 63.48 | 59.62 | **22.16** | 122.93 | 66.25 |
+| N5 | Orders in 2016 | **207.04** | 486.68 | 3_387.96 | **202.56** | 574.58 | 3_390.20 |
+| N6 | Units by product | **5_044.97** | 15_492.64 | 82_714.20 | **4_979.46** | 15_168.64 | 82_789.44 |
+| N7 | Gross amount by order | **8_002.56** | 33_133.34 | 62_868.61 | **7_969.41** | 33_193.64 | 62_852.08 |
+| N8 | Top 10 customers | **11_647.15** | 48_480.29 | 183_025.92 | **11_608.63** | 48_667.82 | 183_120.43 |
+| E1 | Employee by ID | **5.04** | 14.62 | 21.17 | **5.11** | 28.18 | 25.48 |
+| E2 | Salary history | **6.59** | 17.27 | 17.73 | **6.75** | 31.37 | 20.25 |
+| E3 | Latest salary | **4.82** | 14.91 | 15.09 | **4.77** | 33.07 | 17.40 |
+| E4 | Average salary | **8_474.64** | 23_880.28 | 151_920.07 | **8_549.01** | 24_785.50 | 151_651.82 |
+| E5 | Current pay over 100_000 | **10_923.73** | 24_363.28 | 175_045.87 | **10_814.15** | 24_481.30 | 175_105.21 |
+| E6 | Peak pay per employee | **21_220.86** | 202_667.99 | 202_943.57 | **21_961.83** | 200_926.10 | 202_930.18 |
+| E7 | Top 100 salaries | **9_182.37** | 45_943.37 | 232_287.93 | **9_076.06** | 47_640.82 | 232_518.82 |
+| E8 | Mean pay by department | **24_470.06** | 54_019.17 | 607_221.72 | **24_477.76** | 53_831.31 | 606_996.01 |
 
 </details>
 
@@ -112,32 +112,32 @@ ZT means ZoneTree.Sql.Server and PG means PostgreSQL.
 
 | ID | Query | Prepared ZT | Prepared PG | Prepared MySQL | Ad hoc ZT | Ad hoc PG | Ad hoc MySQL |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| S1 | Film title by ID | **9.20** | 17.21 | 20.74 | **7.56** | 32.42 | 14.81 |
-| S1w | Film, all columns | **6.24** | 18.99 | 15.74 | **6.17** | 35.85 | 17.82 |
-| S2 | Missing film | **4.93** | 14.05 | 11.30 | **4.97** | 28.05 | 12.91 |
-| S3 | 50 film IDs | **7.77** | 20.79 | 26.15 | **7.80** | 45.96 | 28.21 |
-| S3w | 50 films, all columns | **33.03** | 57.62 | 59.84 | **41.38** | 87.27 | 270.34 |
-| S4 | Customer by last name | **5.53** | 18.02 | 15.77 | **5.63** | 34.09 | 18.24 |
-| S5 | Rentals by customer | **9.85** | 29.29 | 39.82 | **9.70** | 47.69 | 42.84 |
-| S6 | Latest 20 rentals | **7.15** | 22.96 | 17.08 | **7.42** | 42.25 | 17.10 |
-| S7 | Rentals by film range | **57.03** | 413.25 | 782.34 | **60.00** | 683.78 | 758.16 |
-| S8 | Payments by customer | **1_106.46** | 1_933.55 | 8_935.66 | **1_092.28** | 2_006.58 | 8_928.15 |
-| N1 | Customer by text ID | **8.33** | 17.03 | 23.82 | **5.37** | 31.66 | 27.98 |
-| N2 | Line by composite key | **5.17** | 15.31 | 13.03 | **5.18** | 32.61 | 15.06 |
-| N3 | Lines for one order | **11.35** | 28.18 | 30.33 | **11.36** | 42.38 | 32.38 |
-| N4 | Four-table order details | **27.95** | 73.33 | 74.18 | **28.53** | 404.29 | 80.28 |
-| N5 | Orders in 2016 | **593.72** | 790.81 | 3_482.05 | **632.25** | 929.29 | 3_464.28 |
-| N6 | Units by product | **5_198.15** | 15_793.50 | 83_729.21 | **12_435.81** | 15_836.59 | 83_682.19 |
-| N7 | Gross amount by order | **10_232.29** | 34_450.71 | 63_798.32 | **8_595.63** | 34_346.76 | 63_992.46 |
-| N8 | Top 10 customers | **12_173.29** | 48_806.78 | 185_033.33 | **12_256.47** | 49_258.60 | 184_594.64 |
-| E1 | Employee by ID | **9.31** | 16.02 | 23.05 | **7.67** | 30.52 | 27.69 |
-| E2 | Salary history | **7.51** | 18.43 | 19.74 | **7.90** | 32.74 | 22.41 |
-| E3 | Latest salary | **5.68** | 15.46 | 16.30 | **5.65** | 33.96 | 18.97 |
-| E4 | Average salary | **8_968.16** | 25_164.29 | 264_815.23 | **8_744.88** | 26_108.82 | 152_439.07 |
-| E5 | Current pay over 100_000 | **11_370.11** | 26_193.24 | 175_984.48 | **10_861.91** | 26_529.30 | 176_194.90 |
-| E6 | Peak pay per employee | **21_895.32** | 222_812.38 | 203_897.40 | **34_255.91** | 204_775.72 | 203_802.22 |
-| E7 | Top 100 salaries | **9_417.86** | 47_496.97 | 232_949.19 | **9_310.26** | 51_013.53 | 232_925.65 |
-| E8 | Mean pay by department | **25_101.24** | 60_398.89 | 613_201.60 | **24_466.51** | 57_367.62 | 612_160.77 |
+| S1 | Film title by ID | **8.65** | 14.33 | 20.42 | **8.27** | 28.50 | 13.86 |
+| S1w | Film, all columns | **8.17** | 16.13 | 15.19 | **6.34** | 34.63 | 17.11 |
+| S2 | Missing film | **4.88** | 13.40 | 10.99 | **4.95** | 26.79 | 12.57 |
+| S3 | 50 film IDs | **7.68** | 20.24 | 25.33 | **7.71** | 44.97 | 27.18 |
+| S3w | 50 films, all columns | **41.66** | 55.62 | 58.55 | **37.02** | 83.45 | 61.29 |
+| S4 | Customer by last name | **4.96** | 14.50 | 15.39 | **4.99** | 30.40 | 17.64 |
+| S5 | Rentals by customer | **6.57** | 26.05 | 39.31 | **6.50** | 44.39 | 42.83 |
+| S6 | Latest 20 rentals | **6.01** | 19.60 | 16.76 | **5.55** | 39.00 | 16.68 |
+| S7 | Rentals by film range | **57.61** | 374.51 | 744.66 | **101.84** | 407.07 | 734.49 |
+| S8 | Payments by customer | **1_077.37** | 1_819.59 | 8_863.36 | **967.14** | 1_871.02 | 8_856.42 |
+| N1 | Customer by text ID | **9.13** | 17.21 | 23.26 | **7.22** | 31.47 | 26.69 |
+| N2 | Line by composite key | **6.63** | 15.63 | 12.73 | **5.38** | 32.62 | 15.07 |
+| N3 | Lines for one order | **10.91** | 28.51 | 30.21 | **10.77** | 43.15 | 32.24 |
+| N4 | Four-table order details | **26.84** | 73.05 | 74.85 | **27.95** | 165.06 | 81.00 |
+| N5 | Orders in 2016 | **617.67** | 745.09 | 3_467.92 | **528.73** | 792.23 | 3_474.78 |
+| N6 | Units by product | **5_891.47** | 15_793.16 | 83_011.30 | **5_487.78** | 15_558.59 | 83_173.41 |
+| N7 | Gross amount by order | **9_480.79** | 33_452.02 | 63_003.44 | **8_713.80** | 33_334.47 | 63_031.12 |
+| N8 | Top 10 customers | **11_890.85** | 49_118.94 | 183_711.61 | **11_972.79** | 49_182.64 | 183_427.02 |
+| E1 | Employee by ID | **7.61** | 15.04 | 23.29 | **5.45** | 28.97 | 27.42 |
+| E2 | Salary history | **7.37** | 18.28 | 19.16 | **7.38** | 32.50 | 21.53 |
+| E3 | Latest salary | **5.10** | 15.19 | 15.68 | **5.09** | 33.87 | 18.60 |
+| E4 | Average salary | **8_707.92** | 24_345.73 | 272_138.21 | **9_176.36** | 25_091.70 | 151_950.01 |
+| E5 | Current pay over 100_000 | **11_695.55** | 24_599.45 | 175_485.16 | **11_333.07** | 25_271.28 | 175_509.54 |
+| E6 | Peak pay per employee | **30_403.68** | 203_813.58 | 203_330.10 | **23_086.90** | 202_848.14 | 203_536.41 |
+| E7 | Top 100 salaries | **9_923.89** | 46_280.86 | 233_217.37 | **9_387.46** | 48_272.33 | 233_105.55 |
+| E8 | Mean pay by department | **24_766.36** | 54_522.16 | 609_159.93 | **24_701.72** | 55_006.13 | 608_831.78 |
 
 </details>
 
@@ -233,26 +233,58 @@ specific to this experiment.
 
 ## Run the benchmarks
 
-From the repository root with the [import prerequisites](perf-imports.md#run-the-benchmarks)
-installed, run
+Use an idle 20-core Linux x64 host with the [import prerequisites](perf-imports.md#run-the-benchmarks)
+installed. From the repository root, run
 
 ```bash
-python3 scripts/bench-server.py --phase queries
+python3 scripts/refresh-perf.py
 ```
 
-The runner builds the local server, CLI and comparison client in .NET 11 Release
-Native AOT. It imports any missing databases, then prepares and verifies them before timing.
-Results go to `.tmp/server-bench/results`. To run only validation or regenerate the charts
-from existing measurements, use the corresponding command.
+This measures ZoneTree.Sql.Server and keeps the published PostgreSQL and MySQL results.
+The script builds the server, CLI and comparison client in .NET 11 Release Native AOT
+and times fresh imports of the three samples. It checks every query result against the
+[reference hashes](../benchmarks/reference/servers/check.csv), then times the queries
+and readers. It updates this report, the [import report](perf-imports.md), the README
+highlights, the import, latency and reader CSVs and five charts. It also prints the
+change from the committed results for each import and query.
+
+To measure another engine, append `--engine postgres` or `--engine mysql`. To measure
+all three in turn, append `--engine all`. Only one server runs at a time. The
+[engine CSV](../benchmarks/reference/servers/engines.csv) records the version and
+measurement date of each engine's results.
+
+The script changes no file if any query result, row count, input count or trial count
+differs from the published workload, or if an import lacks CPU or memory measurements. If the queries or inputs change, delete the reference hashes
+and run `--engine all`. The matching results of the three engines become the new reference.
+
+The first run prepares the sample dumps in `.tmp/perf-refresh/dumps`. To reuse verified
+dumps, append `--dumps ../ZoneTree.Sql/.tmp/import-bench/dumps`.
+
+### Replay a run
+
+Each run gets a new directory under `.tmp/perf-refresh/` with its CSVs, logs and
+comparison. The script removes the build and database files after a successful run.
+Set `run` to the printed directory. The first command checks the published files
+without writing. The second regenerates them. Neither starts a server.
 
 ```bash
+python3 scripts/refresh-perf.py --from-run "$run" --check
+python3 scripts/refresh-perf.py --from-run "$run"
+```
+
+`--from-run` also accepts the results directory of a complete `bench-server.py` run.
+
+### Focused runs
+
+To time part of the suite without changing published files, use the runner directly.
+
+```bash
+python3 scripts/bench-server.py --phase queries --engine zonetree --sample northwind
 python3 scripts/bench-server.py --phase check
-python3 scripts/bench-server.py --phase charts
 ```
 
-For one database, append `--sample northwind`. To focus on one provider, append
-`--engine zonetree`, `--engine postgres` or `--engine mysql`. Focused query results go to
-`.tmp/server-bench/focused`. A single-engine run checks prepared against ad hoc results.
+Focused results go to `.tmp/server-bench/focused`, and complete runs to
+`.tmp/server-bench/results`. A single-engine run checks prepared against ad hoc results.
 Cross-engine validation needs all three providers.
 
 Rebuild the comparison, README and CPU charts from the checked-in CSVs without running the servers.

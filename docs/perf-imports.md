@@ -1,10 +1,10 @@
 # SQL dump imports over TCP
 
-**ZoneTree.Sql.Server loaded 3_919_015 Employees rows in 3.11 seconds** with `ztsql`.
-The same records took 47.21 seconds with PostgreSQL and `psql`, and 53.09 seconds with
+**ZoneTree.Sql.Server loaded 3_919_015 Employees rows in 2.72 seconds** with `ztsql`.
+The same records took 49.55 seconds with PostgreSQL and `psql`, and 52.21 seconds with
 MySQL and `mysql`.
 
-![Elapsed time by database. ZoneTree.Sql.Server loaded Sakila in 0.251 seconds, Northwind in 0.570 seconds and Employees in 3.108 seconds.](images/server-imports.svg)
+![Elapsed time by database. ZoneTree.Sql.Server loaded Sakila in 0.229 seconds, Northwind in 0.419 seconds and Employees in 2.718 seconds.](images/server-imports.svg)
 
 **The shape of the dump matters.** Each row has its own `INSERT`. Inside the transaction,
 `ztsql` streams consecutive single-line inserts to the server for execution in order.
@@ -22,15 +22,15 @@ and secondary indexes. We start the servers beforehand and check table counts af
 
 | Database | Server | Seconds | Rows/s | CPU seconds | Peak MiB | Disk growth MiB |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Sakila | ZoneTree.Sql.Server | 0.251 | 184_722 | 0.20 | 95.41 | 14.62 |
-| Sakila | PostgreSQL | 0.724 | 63_953 | 0.67 | 72.89 | 23.54 |
-| Sakila | MySQL | 2.085 | 22_191 | 0.88 | 534.51 | 29.04 |
-| Northwind | ZoneTree.Sql.Server | 0.570 | 1_098_712 | 1.32 | 373.74 | 66.13 |
-| Northwind | PostgreSQL | 8.383 | 74_660 | 8.23 | 314.92 | 174.02 |
-| Northwind | MySQL | 9.314 | 67_198 | 8.69 | 986.74 | 193.14 |
-| Employees | ZoneTree.Sql.Server | 3.108 | 1_260_793 | 11.35 | 1_574.84 | 105.29 |
-| Employees | PostgreSQL | 47.209 | 83_014 | 46.62 | 1_368.18 | 1_075.13 |
-| Employees | MySQL | 53.092 | 73_816 | 53.09 | 2_355.50 | 740.01 |
+| Sakila | ZoneTree.Sql.Server | 0.229 | 202_393 | 0.18 | 87.83 | 14.52 |
+| Sakila | PostgreSQL | 0.834 | 55_456 | 0.81 | 72.21 | 23.54 |
+| Sakila | MySQL | 2.369 | 19_533 | 1.16 | 534.39 | 29.04 |
+| Northwind | ZoneTree.Sql.Server | 0.419 | 1_495_250 | 1.84 | 334.29 | 66.14 |
+| Northwind | PostgreSQL | 8.876 | 70_519 | 8.86 | 315.07 | 174.02 |
+| Northwind | MySQL | 9.488 | 65_967 | 8.85 | 986.90 | 193.14 |
+| Employees | ZoneTree.Sql.Server | 2.718 | 1_441_626 | 11.62 | 1_383.39 | 105.29 |
+| Employees | PostgreSQL | 49.551 | 79_091 | 49.63 | 1_368.58 | 1_075.14 |
+| Employees | MySQL | 52.211 | 75_061 | 52.35 | 2_353.40 | 740.01 |
 
 - **CPU seconds** sum work across cores for the server and client during the timed import.
   Parallel work can use more CPU seconds than elapsed seconds.
@@ -75,6 +75,17 @@ and MySQL servers and clients. The pinned dump generator uses SQLite 3.53.4 for 
 the CLI and Python module. No Docker or Python packages are needed.
 
 ```bash
+python3 scripts/refresh-perf.py
+```
+
+This measures ZoneTree.Sql.Server and updates the published import and [query](perf-query.md)
+results. To measure another engine, append `--engine postgres` or `--engine mysql`, or
+`--engine all` for all three. The query report explains [its checks, saved runs and
+replays](perf-query.md#run-the-benchmarks).
+
+To run all nine imports and the queries without changing published files, run
+
+```bash
 python3 scripts/bench-server.py
 ```
 
@@ -99,7 +110,7 @@ The [query benchmarks](perf-query.md) used the same host and server settings.
 
 | Server | Commit settings |
 | --- | --- |
-| ZoneTree.Sql.Server 1.0.6 | `synchronous=FULL` |
+| ZoneTree.Sql.Server 1.0.8 | `synchronous=FULL` |
 | PostgreSQL 18.7 | `fsync=on` and `synchronous_commit=on` |
 | MySQL 9.7.4 | `innodb_flush_log_at_trx_commit=1` and `sync_binlog=1` |
 

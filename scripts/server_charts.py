@@ -6,8 +6,9 @@ import xml.etree.ElementTree as ET
 
 from server_samples import ENGINES, SAMPLES
 
-# Reuse the embedded reports' SVG palette, typography and drawing primitives.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ZoneTree.Sql/scripts"))
+# Reuse the embedded reports' SVG palette, typography and drawing primitives. Append the sibling's
+# scripts so that modules with the same name, such as readme_charts, still resolve to this repository.
+sys.path.append(str(Path(__file__).resolve().parents[2] / "ZoneTree.Sql/scripts"))
 from bench_charts import Chart, GOLD, GRID, MINT, MUTED, WHITE, scale
 
 
@@ -113,13 +114,18 @@ def write_import_chart(results, output):
     (output / "server-imports.svg").write_text(load_times(imports), encoding="utf-8")
 
 
+def render(warm_rows, reader_rows, import_rows):
+    imports = {(r["sample"], r["engine"]): r for r in import_rows}
+    warm = {(r["query"], r["mode"], r["engine"]): r for r in warm_rows}
+    rates = {(r["query"], int(r["readers"]), r["engine"]): float(r["queries_per_second"]) for r in reader_rows}
+    return {"server-imports": load_times(imports), "server-queries": latency(warm), "server-readers": readers(rates)}
+
+
 def write_charts(results, output):
-    write_import_chart(results, output)
-    warm = {(r["query"], r["mode"], r["engine"]): r for r in rows(results / "warm.csv")}
-    rates = {(r["query"], int(r["readers"]), r["engine"]): float(r["queries_per_second"])
-             for r in rows(results / "readers.csv")}
-    for label, svg in [("queries", latency(warm)), ("readers", readers(rates))]:
-        (output / f"server-{label}.svg").write_text(svg, encoding="utf-8")
+    output.mkdir(parents=True, exist_ok=True)
+    charts = render(*(rows(results / f"{name}.csv") for name in ("warm", "readers", "imports")))
+    for name, svg in charts.items():
+        (output / f"{name}.svg").write_text(svg, encoding="utf-8")
 
 
 if __name__ == "__main__":

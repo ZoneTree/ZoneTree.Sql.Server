@@ -104,17 +104,23 @@ def transport():
     return chart.render()
 
 
-def main():
-    timings = {(r["query"], r["mode"], r["engine"]): float(r["median_us"]) for r in rows(DATA / "warm.csv")}
+def render(warm_rows, reader_rows, import_rows):
+    """The two README figures that depend on the query comparison."""
+    timings = {(r["query"], r["mode"], r["engine"]): float(r["median_us"]) for r in warm_rows}
     warm = {(q, m): [timings[q, m, e] for e in ENGINES] for q in LABELS for m in ("prepared", "adhoc")}
-    rates = {(r["query"], int(r["readers"]), r["engine"]): float(r["queries_per_second"]) for r in rows(DATA / "readers.csv")}
+    rates = {(r["query"], int(r["readers"]), r["engine"]): float(r["queries_per_second"]) for r in reader_rows}
     readers = {(q, n): [rates[q, n, e] for e in ENGINES] for q in ("S3", "N4", "E1") for n in READERS}
-    times = {(r["sample"], r["engine"]): float(r["seconds"]) for r in rows(DATA / "imports.csv")}
+    times = {(r["sample"], r["engine"]): float(r["seconds"]) for r in import_rows}
     imports = {s: [times[s, e] for e in ENGINES] for s in SAMPLES}
+    return {"readme-overview": overview(warm, readers, imports), "readme-queries": prepared(warm)}
+
+
+def main():
+    charts = render(rows(DATA / "warm.csv"), rows(DATA / "readers.csv"), rows(DATA / "imports.csv"))
+    charts["server-cpu"] = transport()
     IMAGES.mkdir(parents=True, exist_ok=True)
-    (IMAGES / "readme-overview.svg").write_text(overview(warm, readers, imports), encoding="utf-8")
-    (IMAGES / "readme-queries.svg").write_text(prepared(warm), encoding="utf-8")
-    (IMAGES / "server-cpu.svg").write_text(transport(), encoding="utf-8")
+    for name, svg in charts.items():
+        (IMAGES / f"{name}.svg").write_text(svg, encoding="utf-8")
 
 
 if __name__ == "__main__":

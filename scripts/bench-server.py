@@ -11,7 +11,7 @@ import subprocess as sp
 import sys
 import tempfile
 
-from server_instances import Instance
+from server_instances import Instance, prepare_mysql
 from server_samples import ENGINES, SAMPLES, convert
 
 HERE = Path(__file__).resolve().parent
@@ -37,23 +37,6 @@ def save(path, records):
 
 def size(path):
     return sum(f.stat().st_blocks * 512 for f in path.rglob("*") if f.is_file() and not f.is_symlink())
-
-
-def prepare_mysql(work):
-    # On Ubuntu the service binary's AppArmor profile only permits the system data path.
-    # Use an unpacked, version-matched user installation for test clusters.
-    if os.getenv("MYSQLD"):
-        return
-    if Path("/etc/apparmor.d/usr.sbin.mysqld").exists() and shutil.which("apt-get"):
-        version = sp.check_output(["dpkg-query", "-W", "-f=${Version}", "mysql-server-core"], text=True)
-        packages = work / "packages" / version
-        packages.mkdir(parents=True, exist_ok=True)
-        dest = packages / "mysql"
-        if not (dest / "usr/sbin/mysqld").exists():
-            sp.run(["apt-get", "download", "mysql-server-core=" + version], cwd=packages, check=True)
-            package, = packages.glob("mysql-server-core_*.deb")
-            sp.run(["dpkg-deb", "-x", package, dest], check=True)
-        os.environ["MYSQLD"] = str(dest / "usr/sbin/mysqld")
 
 
 def load(work, dumps, sample, engine, scope):

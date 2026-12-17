@@ -20,45 +20,45 @@
   <text x="36" y="152" fill="#f4f8ff" font-size="25" font-weight="700" text-anchor="start">Sakila</text>
   <text x="36" y="181" fill="#adc1d9" font-size="18" font-weight="400" text-anchor="start">46_273 rows</text>
   <text x="36" y="220" fill="#f4f8ff" font-size="18" font-weight="400" text-anchor="start">ZoneTree.Sql.Server</text>
-  <text x="336" y="220" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">0.251 s</text>
+  <text x="336" y="220" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">0.229 s</text>
   <rect x="36" y="231" width="300.00" height="11" rx="4" fill="#2a4059" />
-  <rect x="36" y="231" width="36.04" height="11" rx="4" fill="#53e5c1" />
+  <rect x="36" y="231" width="28.95" height="11" rx="4" fill="#53e5c1" />
   <text x="36" y="279" fill="#f4f8ff" font-size="18" font-weight="400" text-anchor="start">PostgreSQL</text>
-  <text x="336" y="279" fill="#85b8ff" font-size="20" font-weight="700" text-anchor="end">0.724 s</text>
+  <text x="336" y="279" fill="#85b8ff" font-size="20" font-weight="700" text-anchor="end">0.834 s</text>
   <rect x="36" y="290" width="300.00" height="11" rx="4" fill="#2a4059" />
-  <rect x="36" y="290" width="104.10" height="11" rx="4" fill="#85b8ff" />
+  <rect x="36" y="290" width="105.67" height="11" rx="4" fill="#85b8ff" />
   <text x="36" y="338" fill="#f4f8ff" font-size="18" font-weight="400" text-anchor="start">MySQL</text>
-  <text x="336" y="338" fill="#ffba76" font-size="20" font-weight="700" text-anchor="end">2.085 s</text>
+  <text x="336" y="338" fill="#ffba76" font-size="20" font-weight="700" text-anchor="end">2.369 s</text>
   <rect x="36" y="349" width="300.00" height="11" rx="4" fill="#2a4059" />
   <rect x="36" y="349" width="300.00" height="11" rx="4" fill="#ffba76" />
   <line x1="358" x2="358" y1="126" y2="364" stroke="#2a4059" />
   <text x="380" y="152" fill="#f4f8ff" font-size="25" font-weight="700" text-anchor="start">Northwind</text>
   <text x="380" y="181" fill="#adc1d9" font-size="18" font-weight="400" text-anchor="start">625_890 rows</text>
   <text x="380" y="220" fill="#f4f8ff" font-size="18" font-weight="400" text-anchor="start">ZoneTree.Sql.Server</text>
-  <text x="680" y="220" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">0.570 s</text>
+  <text x="680" y="220" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">0.419 s</text>
   <rect x="380" y="231" width="300.00" height="11" rx="4" fill="#2a4059" />
-  <rect x="380" y="231" width="18.35" height="11" rx="4" fill="#53e5c1" />
+  <rect x="380" y="231" width="13.24" height="11" rx="4" fill="#53e5c1" />
   <text x="380" y="279" fill="#f4f8ff" font-size="18" font-weight="400" text-anchor="start">PostgreSQL</text>
-  <text x="680" y="279" fill="#85b8ff" font-size="20" font-weight="700" text-anchor="end">8.383 s</text>
+  <text x="680" y="279" fill="#85b8ff" font-size="20" font-weight="700" text-anchor="end">8.876 s</text>
   <rect x="380" y="290" width="300.00" height="11" rx="4" fill="#2a4059" />
-  <rect x="380" y="290" width="270.02" height="11" rx="4" fill="#85b8ff" />
+  <rect x="380" y="290" width="280.64" height="11" rx="4" fill="#85b8ff" />
   <text x="380" y="338" fill="#f4f8ff" font-size="18" font-weight="400" text-anchor="start">MySQL</text>
-  <text x="680" y="338" fill="#ffba76" font-size="20" font-weight="700" text-anchor="end">9.314 s</text>
+  <text x="680" y="338" fill="#ffba76" font-size="20" font-weight="700" text-anchor="end">9.488 s</text>
   <rect x="380" y="349" width="300.00" height="11" rx="4" fill="#2a4059" />
   <rect x="380" y="349" width="300.00" height="11" rx="4" fill="#ffba76" />
   <line x1="702" x2="702" y1="126" y2="364" stroke="#2a4059" />
   <text x="724" y="152" fill="#f4f8ff" font-size="25" font-weight="700" text-anchor="start">Employees</text>
   <text x="724" y="181" fill="#adc1d9" font-size="18" font-weight="400" text-anchor="start">3_919_015 rows</text>
   <text x="724" y="220" fill="#f4f8ff" font-size="18" font-weight="400" text-anchor="start">ZoneTree.Sql.Server</text>
-  <text x="1024" y="220" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">3.108 s</text>
+  <text x="1024" y="220" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">2.718 s</text>
   <rect x="724" y="231" width="300.00" height="11" rx="4" fill="#2a4059" />
-  <rect x="724" y="231" width="17.56" height="11" rx="4" fill="#53e5c1" />
+  <rect x="724" y="231" width="15.62" height="11" rx="4" fill="#53e5c1" />
   <text x="724" y="279" fill="#f4f8ff" font-size="18" font-weight="400" text-anchor="start">PostgreSQL</text>
-  <text x="1024" y="279" fill="#85b8ff" font-size="20" font-weight="700" text-anchor="end">47.209 s</text>
+  <text x="1024" y="279" fill="#85b8ff" font-size="20" font-weight="700" text-anchor="end">49.551 s</text>
   <rect x="724" y="290" width="300.00" height="11" rx="4" fill="#2a4059" />
-  <rect x="724" y="290" width="266.76" height="11" rx="4" fill="#85b8ff" />
+  <rect x="724" y="290" width="284.72" height="11" rx="4" fill="#85b8ff" />
   <text x="724" y="338" fill="#f4f8ff" font-size="18" font-weight="400" text-anchor="start">MySQL</text>
-  <text x="1024" y="338" fill="#ffba76" font-size="20" font-weight="700" text-anchor="end">53.092 s</text>
+  <text x="1024" y="338" fill="#ffba76" font-size="20" font-weight="700" text-anchor="end">52.211 s</text>
   <rect x="724" y="349" width="300.00" height="11" rx="4" fill="#2a4059" />
   <rect x="724" y="349" width="300.00" height="11" rx="4" fill="#ffba76" />
 </svg>
