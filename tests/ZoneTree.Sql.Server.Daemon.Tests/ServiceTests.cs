@@ -67,7 +67,7 @@ public sealed class ServiceTests
         "one", "two", Secret, Secret, "n");
     Assert.That(Run("install", [], tty, password: null), Is.EqualTo(1));
     Assert.That(output.ToString(), Does.Contain("\x1b[").And.Contain("Service name").And.Contain("[default]")
-        .And.Contain("Passwords differ").And.Contain("Cancelled").And.Contain("Skip enable").And.Not.Contain(Secret));
+        .And.Contain("Passwords differ").And.Contain("Cancelled").And.Contain("Start on demand only").And.Not.Contain(Secret));
     Assert.That(host.Commands.Any(c => c.StartsWith("useradd", StringComparison.Ordinal)), Is.False);
     Assert.That(Directory.Exists(unit.Data), Is.False);
     Assert.That(File.Exists(unit.Executable), Is.False);
@@ -78,7 +78,7 @@ public sealed class ServiceTests
   {
     var selected = unit with { Instance = new ServiceInstance("reports") };
     var reports = new TestHost(directory.FullName, selected);
-    var result = ServiceCommand.Run("install", [.. Options, "--admin", "admin", "--no-start", "--no-enable"],
+    var result = ServiceCommand.Run("install", [.. Options, "--admin", "admin", "--no-start", "--no-autostart"],
         key => key == "ZTSQLD_ADMIN_PASSWORD" ? Secret : null, reports, Script("../bad", "Reports", "", "y"));
     Assert.That(result, Is.Zero, output.ToString());
     Assert.That(output.ToString(), Does.Contain("Service name").And.Contain("for --name").And.Contain(selected.Instance.UnitName));
@@ -86,7 +86,7 @@ public sealed class ServiceTests
     Assert.That(File.Exists(host.UnitPath), Is.False);
 
     output.GetStringBuilder().Clear();
-    result = ServiceCommand.Run("install", ["--dry-run", "--no-start", "--no-enable"], _ => null, reports, Script("reports"));
+    result = ServiceCommand.Run("install", ["--dry-run", "--no-start", "--no-autostart"], _ => null, reports, Script("reports"));
     Assert.That(result, Is.Zero, output.ToString());
     Assert.That(output.ToString(), Does.Contain("Existing data").And.Contain(selected.Data));
   }
@@ -94,7 +94,7 @@ public sealed class ServiceTests
   [Test]
   public void FlagsSkipPromptsAndTheWizardUsesTheSameInitAndReadinessChecks()
   {
-    Assert.That(Run("install", [.. Options, "--name", "default", "--admin", "dbadmin", "--listen=127.0.0.1:9001", "--no-enable"],
+    Assert.That(Run("install", [.. Options, "--name", "default", "--admin", "dbadmin", "--listen=127.0.0.1:9001", "--no-autostart"],
         Script("", Secret, Secret, ""), password: null), Is.Zero, output.ToString());
     Assert.That(output.ToString(), Does.Not.Contain("Service name"));
     Assert.That(output.ToString(), Does.Contain("zt://dbadmin@localhost:9001/main").And.Contain("reported ready").And.Not.Contain(Secret));
@@ -248,9 +248,89 @@ public sealed class ServiceTests
   public void ReinstallingLeavesARunningEnabledServiceAsItIs()
   {
     Assert.That(Install(), Is.Zero, output.ToString());
-    Assert.That(Run("install", ["--non-interactive", .. Options, "--no-start", "--no-enable"], password: null), Is.Zero, output.ToString());
+    Assert.That(Run("install", ["--non-interactive", .. Options, "--no-start", "--no-autostart"], password: null), Is.Zero, output.ToString());
     Assert.That(output.ToString(), Does.Contain("Leave running or stopped").And.Contain("Leave boot setting"));
     Assert.That(host.Started && host.Enabled, Is.True);
+  }
+
+  [Test]
+  public void DisableBlocksEveryStartUntilEnableRestoresTheBootSetting()
+  {
+    Assert.That(Install(), Is.Zero, output.ToString());
+    Assert.That(host.Started && host.Enabled, Is.True);
+    var before = host.Commands.Count;
+    Assert.That(Run("disable", []), Is.Zero, output.ToString());
+    Assert.That(host.Started, Is.False);
+    Assert.That(File.ReadAllText(host.DisabledPath), Does.Contain($"ConditionPathExists=!{host.DisabledPath}"));
+    Assert.That(host.Enabled, Is.True, "systemd keeps the boot setting while the drop-in blocks starts");
+    var issued = host.Commands.Skip(before).ToList();
+    Assert.That(issued.IndexOf("systemctl daemon-reload"), Is.GreaterThanOrEqualTo(0).And.LessThan(issued.IndexOf("systemctl stop ztsqld-default.service")),
+        "Blocked before it stops");
+    Assert.That(Run("disable", []), Is.Zero);
+    Assert.That(output.ToString(), Does.Contain("Already disabled"));
+
+    output.GetStringBuilder().Clear();
+    Assert.That(Run("start", []), Is.EqualTo(1));
+    Assert.That(Run("restart", []), Is.EqualTo(1));
+    Assert.That(output.ToString(), Does.Contain("is disabled").And.Contain("enable"));
+    Assert.That(Run("status", []), Is.EqualTo(1));
+    Assert.That(output.ToString(), Does.Contain("Disabled"));
+    Assert.That(Run("install", ["--non-interactive", .. Options], password: null), Is.Zero, output.ToString());
+    Assert.That(output.ToString(), Does.Contain("is disabled and stays stopped"));
+    Assert.That(host.Started, Is.False);
+
+    // The boot setting changes while disabled and applies once enabled; enable starts nothing.
+    Assert.That(Run("autostart", ["off"]), Is.Zero, output.ToString());
+    Assert.That(host.Enabled, Is.False);
+    Assert.That(Run("enable", []), Is.Zero, output.ToString());
+    Assert.That(Directory.Exists(Path.GetDirectoryName(host.DisabledPath)), Is.False);
+    Assert.That(host.Started, Is.False);
+    Assert.That(output.ToString(), Does.Contain("Startup is manual"));
+    Assert.That(Run("enable", []), Is.Zero);
+    Assert.That(output.ToString(), Does.Contain("Already enabled"));
+    Assert.That(Run("autostart", ["--name", "default", "on"]), Is.Zero, output.ToString());
+    Assert.That(host.Enabled && !host.Started, Is.True, "autostart starts nothing");
+    Assert.That(Run("start", []), Is.Zero);
+    Assert.That(host.Started, Is.True);
+    output.GetStringBuilder().Clear();
+    Assert.That(Run("instances", []), Is.Zero);
+    Assert.That(output.ToString(), Does.Contain("STARTUP").And.Match(@"default\s+Running\s+Automatic"));
+  }
+
+  [Test]
+  public void UninstallLiftsADisableSoAReinstallStarts()
+  {
+    Assert.That(Install(), Is.Zero, output.ToString());
+    Directory.CreateDirectory(Path.GetDirectoryName(host.DisabledPath));
+    var other = Path.Combine(Path.GetDirectoryName(host.DisabledPath), "limits.conf");
+    File.WriteAllText(other, "[Service]\n");
+    Assert.That(Run("disable", []), Is.Zero, output.ToString());
+    Assert.That(Run("uninstall", ["--non-interactive"]), Is.Zero, output.ToString());
+    Assert.That(File.Exists(host.DisabledPath), Is.False);
+    Assert.That(File.Exists(other), Is.True, "Only its own drop-in is removed.");
+    File.Delete(other);
+    Assert.That(Install(), Is.Zero, output.ToString());
+    Assert.That(host.Started, Is.True);
+  }
+
+  [Test]
+  public void StartupCommandsNeedAnInstallationRootAndOnOrOff()
+  {
+    Assert.That(Run("disable", []), Is.EqualTo(1));
+    Assert.That(output.ToString(), Does.Contain("not installed"));
+    Assert.That(Install("--no-start", "--no-autostart"), Is.Zero, output.ToString());
+    Assert.That(host.Enabled, Is.False);
+    Assert.That(Run("autostart", []), Is.EqualTo(2));
+    Assert.That(Run("autostart", ["maybe"]), Is.EqualTo(2));
+    Assert.That(Run("autostart", ["on", "--unknown"]), Is.EqualTo(2));
+    Assert.That(host.Enabled, Is.False);
+    host.Root = false;
+    output.GetStringBuilder().Clear();
+    Assert.That(Run("disable", []), Is.EqualTo(1));
+    Assert.That(output.ToString(), Does.Contain("Disabling the service requires administrator privileges"));
+    Assert.That(Run("autostart", ["on"]), Is.EqualTo(1));
+    Assert.That(output.ToString(), Does.Contain("autostart on"));
+    Assert.That(File.Exists(host.DisabledPath) || host.Enabled, Is.False);
   }
 
   [Test]
@@ -326,7 +406,7 @@ public sealed class ServiceTests
     var busy = (IPEndPoint)listener.LocalEndpoint;
     var suggested = InstanceCatalog.Suggest(host);
     var tty = Script("", "y", "99999", busy.Port.ToString(), "", "y");
-    Assert.That(Run("install", [.. Options, "--admin", "dbadmin", "--listen", busy.ToString(), "--no-enable"], tty),
+    Assert.That(Run("install", [.. Options, "--admin", "dbadmin", "--listen", busy.ToString(), "--no-autostart"], tty),
         Is.Zero, output.ToString());
     Assert.That(output.ToString(), Does.Contain("in use").And.Contain("New port").And.Contain("65535").And.Contain(suggested));
     var config = DaemonConfig.Load(new Dictionary<string, List<string>> { ["data"] = [unit.Data] }, _ => null);
@@ -349,7 +429,7 @@ public sealed class ServiceTests
       Assert.That(prompt, Is.LessThanOrEqualTo(3));
       return "y";
     }, null, true, false);
-    Assert.That(Run("install", ["--name=default", "--no-enable"], tty), Is.Zero, output.ToString());
+    Assert.That(Run("install", ["--name=default", "--no-autostart"], tty), Is.Zero, output.ToString());
     Assert.That(output.ToString(), Does.Contain("Check again"));
     Assert.That(File.ReadAllText(unit.Root.ConfigFile), Is.EqualTo(edited));
     Assert.That(host.Started, Is.True);
@@ -528,7 +608,11 @@ public sealed class ServiceTests
             case "show":
               if (args[1] != Instance.UnitName || !File.Exists(UnitPath))
                 return (4, "LoadState=not-found", "");
-              return (0, $"LoadState=loaded\nFragmentPath={UnitPath}\nActiveState={(Started ? "active" : "inactive")}", "");
+              return (0, $"LoadState=loaded\nFragmentPath={UnitPath}\nActiveState={(Started ? "active" : "inactive")}\n" +
+                  $"UnitFileState={(Enabled ? "enabled" : "disabled")}", "");
+            // As systemd does, a start whose condition fails is skipped: it succeeds and nothing runs.
+            case "start" or "restart" when File.Exists(DisabledPath):
+              break;
             case "start" or "restart":
               if (FailStart)
               {
@@ -539,7 +623,10 @@ public sealed class ServiceTests
               break;
             case "stop": Started = false; break;
             case "enable": Enabled = true; break;
-            case "disable": Enabled = Started = false; break;
+            case "disable":
+              Enabled = false;
+              Started &= !args.Contains("--now");
+              break;
             case "daemon-reload": break;
             default: throw new AssertionException(Commands.Last());
           }

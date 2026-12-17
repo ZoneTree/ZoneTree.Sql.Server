@@ -7,7 +7,7 @@ using System.Security.Cryptography.X509Certificates;
 namespace ZoneTree.Sql.Server.Daemon;
 
 /// <summary>A reviewed install. A null configuration means keep the whole existing root, including its users.</summary>
-sealed record InstallPlan(ServiceUnit Unit, ConfigFileModel Configuration, string Admin, bool Start, bool Enable,
+sealed record InstallPlan(ServiceUnit Unit, ConfigFileModel Configuration, string Admin, bool Start, bool Autostart,
     DataAccessChange Access, SystemAccessChange SystemAccess)
 {
   [SupportedOSPlatform("linux")]
@@ -109,14 +109,18 @@ sealed record InstallPlan(ServiceUnit Unit, ConfigFileModel Configuration, strin
       }
       config = DaemonConfig.SampleModel(data, listen, certificate == null ? null : PemFile(certificate), key == null ? null : PemFile(key));
     }
-    if (ui.Interactive && (!options.Switch("no-start") || !options.Switch("no-enable")))
+    if (ui.Interactive && (!options.Switch("no-start") || !options.Switch("no-autostart")))
       ui.Section("Startup");
-    // An installed service keeps its state when the answer is no: nothing here stops or disables it.
-    var start = !options.Switch("no-start") && ui.Confirm(!installed ? "Start now?" : "Start it now if it is stopped?");
+    // An installed service keeps its state when the answer is no: nothing here stops it or turns autostart off.
+    // A disabled one stays stopped until ztsqld enable.
+    var disabled = installed && host.Startup == ServiceStartup.Disabled;
+    if (disabled)
+      ui.Note($"Instance {unit.Instance.Name} is disabled and stays stopped. Run enable, then start.");
+    var start = !disabled && !options.Switch("no-start") && ui.Confirm(!installed ? "Start now?" : "Start it now if it is stopped?");
     if (!installed || start && !options.DryRun && !host.Active)
       InstanceCatalog.CheckListeners(host, unit, config, ui, start);
-    var enable = !options.Switch("no-enable") &&
-        ui.Confirm(!installed ? "Start automatically at boot?" : "Enable it at boot if it is not already?");
+    var autostart = !options.Switch("no-autostart") &&
+        ui.Confirm(!installed ? "Start automatically at boot?" : "Start it automatically at boot?");
     if (config != null)
     {
       if (ui.Interactive && (options.Get("admin") == null ||
@@ -124,7 +128,7 @@ sealed record InstallPlan(ServiceUnit Unit, ConfigFileModel Configuration, strin
         ui.Section("First administrator");
       admin = options.Get("admin") is { } name ? ValidateAdmin(name) : ui.Ask("Database user", "admin", ValidateAdmin);
     }
-    return new InstallPlan(unit, config, admin, start, enable, access, systemAccess);
+    return new InstallPlan(unit, config, admin, start, autostart, access, systemAccess);
   }
 
   static string PemFile(string value)
@@ -188,8 +192,8 @@ sealed record InstallPlan(ServiceUnit Unit, ConfigFileModel Configuration, strin
     }
     ui.Row("Service", Unit.Instance.ServiceName);
     ui.Row("Startup", installed
-        ? (Start ? "Start if stopped" : "Leave running or stopped") + (Enable ? "  ·  Enable at boot" : "  ·  Leave boot setting")
-        : (Start ? "Start now" : "Skip start") + (Enable ? "  ·  Enable at boot" : "  ·  Skip enable"));
+        ? (Start ? "Start if stopped" : "Leave running or stopped") + (Autostart ? "  ·  Start at boot" : "  ·  Leave boot setting")
+        : (Start ? "Start now" : "Skip start") + (Autostart ? "  ·  Start at boot" : "  ·  Start on demand only"));
     if (SystemAccess != null)
     {
       ui.Section("System database access");

@@ -38,7 +38,7 @@ public sealed class InstanceTests
     Assert.That(job.Label, Is.EqualTo("dev.zonetree.ztsqld.sales-2"));
     var other = new LaunchDaemon(ServiceInstance.Default);
     static string[] Paths(LaunchDaemon service) =>
-        [service.Home, service.Automatic, service.Manual, service.LogFile, service.Running, service.Ready, service.DefaultBin, service.DefaultData];
+        [service.Home, service.Automatic, service.Manual, service.LogFile, service.Running, service.Ready, service.Disabled, service.DefaultBin, service.DefaultData];
     Assert.That(Paths(job).Intersect(Paths(other), StringComparer.OrdinalIgnoreCase), Is.Empty);
   }
 

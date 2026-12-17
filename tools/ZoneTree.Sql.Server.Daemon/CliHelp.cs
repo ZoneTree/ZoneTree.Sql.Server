@@ -128,6 +128,8 @@ sealed partial class CliTerminal
         Item("status", windows || mac ? "Show service state, startup and data paths." : "Show the service state and listening addresses.");
         Item("logs [--follow]", "Read recent log entries or follow them live.");
         Item("start, stop, restart", "Control the service.");
+        Item("autostart on|off", "Start the service at boot, or only on start.");
+        Item("disable, enable", "Block every start of the service, or allow it again.");
         Item("upgrade", "Install a new release and restart a running server.");
         Item("uninstall", "Remove the service and keep the data.");
         Detail("Use --name <name> on service commands to select an instance. The default name is default.");
@@ -203,7 +205,7 @@ sealed partial class CliTerminal
           Item("--take-system-ownership", "Transfer an existing _system directory and its contents to the service account and make _system private (0700). Application databases are checked separately and left unchanged.", 27);
         }
         Item("--no-start", "Skip starting the service now.", 27);
-        Item("--no-enable", "Skip automatic startup at boot.", 27);
+        Item("--no-autostart", "Start only on demand, not at boot.", 27);
         Section("New data directory");
         Item("--admin <name>", "First database administrator [admin]", 27);
         Item("--admin-password-file <file>", "One line in a protected file. Takes precedence over ZTSQLD_ADMIN_PASSWORD.", 27);
@@ -278,6 +280,25 @@ sealed partial class CliTerminal
         }
         break;
 
+      case "autostart":
+        Title(ServicePlatform);
+        Section("Usage");
+        Example($"{Cli.Elevate}{exe} autostart on");
+        Example($"{Cli.Elevate}{exe} autostart off");
+        Blank();
+        Detail("Start the server at boot, or only on start. A running server keeps running. For a disabled service, the setting applies once it is enabled.");
+        break;
+
+      case "disable" or "enable":
+        Title(ServicePlatform);
+        Section("Usage");
+        Example($"{Cli.Elevate}{exe} {topic}");
+        Blank();
+        Detail(topic == "disable"
+            ? "Block every start until enable: at boot, by start or restart, and after a crash. A running server drains and stops as with stop. Data and settings stay."
+            : "Allow the service to start again, with the autostart setting it had. Enable starts nothing; run start next.");
+        break;
+
       case "version" or "--version":
         Title("Version information");
         Blank();
@@ -288,11 +309,12 @@ sealed partial class CliTerminal
       default:
         return Failure(null, $"Unknown command '{topic}'.", 2);
     }
-    if (topic is "install" or "upgrade" or "uninstall" or "status" or "logs" or "start" or "stop" or "restart")
+    if (topic is "install" or "upgrade" or "uninstall" or "status" or "logs" or "start" or "stop" or "restart"
+        or "autostart" or "disable" or "enable")
     {
       Section("Instance");
       Item("--name <name>", "Select a service [default]. Names are case-insensitive. Use letters A-Z, digits, dots, underscores or hyphens. Start with a letter or digit.");
-      Example($"{(topic == "status" || topic == "logs" && !mac ? "" : Cli.Elevate)}{exe} {topic} --name analytics");
+      Example($"{(topic == "status" || topic == "logs" && !mac ? "" : Cli.Elevate)}{exe} {topic}{(topic == "autostart" ? " on" : "")} --name analytics");
     }
     if (topic is "install" or "upgrade" or "uninstall")
     {

@@ -68,6 +68,8 @@ sealed class LinuxInstaller(LinuxHost host, CliTerminal ui)
         {
           File.Delete(temp);
         }
+        // A disable of a unit removed by hand would otherwise block the new one.
+        host.RemoveBlock();
         host.Systemctl("daemon-reload");
         ui.Done($"Registered {unit.Instance.UnitName}");
       }
@@ -75,10 +77,10 @@ sealed class LinuxInstaller(LinuxHost host, CliTerminal ui)
         InstanceCatalog.WriteInfo(unit);
       if (plan.Start)
         ui.Step("Waiting for the server to report ready…", host.Start, "Server reported ready");
-      if (plan.Enable)
+      if (plan.Autostart)
       {
-        host.Systemctl("enable", unit.Instance.UnitName);
-        ui.Done("Enabled automatic startup");
+        host.SetAutostart(true);
+        ui.Done("Turned on automatic startup");
       }
     }
     catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
@@ -148,6 +150,7 @@ sealed class LinuxInstaller(LinuxHost host, CliTerminal ui)
       ui.Done($"Erased {unit.Data}");
     }
     File.Delete(host.UnitPath);
+    host.RemoveBlock();
     host.Systemctl("daemon-reload");
     File.Delete(unit.InfoPath);
     File.Delete(unit.Executable);

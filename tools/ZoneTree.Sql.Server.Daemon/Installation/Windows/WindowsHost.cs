@@ -131,7 +131,57 @@ partial class WindowsHost(ServiceInstance instance) : IServiceHost
   }
 
   public virtual void Remove() => Configure("delete", Name);
-  public virtual void Enable() => Configure("config", Name, "start=", "auto");
+
+  // SCM keeps one start type, so Disabled would forget whether the service started at boot. Keep that beside it.
+  const string AutostartValue = "ZtsqldAutostart";
+
+  public ServiceStartup Startup
+  {
+    get
+    {
+      using var service = new ServiceController(Name);
+      return service.StartType switch
+      {
+        ServiceStartMode.Automatic => ServiceStartup.Automatic,
+        ServiceStartMode.Disabled => ServiceStartup.Disabled,
+        _ => ServiceStartup.Manual
+      };
+    }
+  }
+
+  public void SetAutostart(bool on)
+  {
+    if (Startup == ServiceStartup.Disabled)
+      RememberAutostart(on);
+    else
+      Configure("config", Name, "start=", on ? "auto" : "demand");
+  }
+
+  public void Disable()
+  {
+    var startup = Startup;
+    if (startup != ServiceStartup.Disabled)
+    {
+      RememberAutostart(startup == ServiceStartup.Automatic);
+      // Disabled before it stops, so neither a recovery action nor a start runs it in between.
+      Configure("config", Name, "start=", "disabled");
+    }
+    Stop();
+  }
+
+  public void Enable()
+  {
+    using var key = Registry.LocalMachine.OpenSubKey(Key, writable: true) ?? throw new IOException("Missing service registration.");
+    // A service disabled outside ztsqld has no remembered setting and starts on demand.
+    Configure("config", Name, "start=", key.GetValue(AutostartValue) is 1 ? "auto" : "demand");
+    key.DeleteValue(AutostartValue, throwOnMissingValue: false);
+  }
+
+  void RememberAutostart(bool on)
+  {
+    using var key = Registry.LocalMachine.OpenSubKey(Key, writable: true) ?? throw new IOException("Missing service registration.");
+    key.SetValue(AutostartValue, on ? 1 : 0, RegistryValueKind.DWord);
+  }
 
   public virtual void CheckPaths(ServiceUnit unit) => WindowsPaths.Check(unit);
 
@@ -250,7 +300,7 @@ partial class WindowsHost(ServiceInstance instance) : IServiceHost
         ServiceControllerStatus.Stopped => "inactive",
         _ => state.ToString()
       });
-      ui.Row("Startup", service.StartType.ToString());
+      ui.Row("Startup", Startup.ToString());
       if (state == ServiceControllerStatus.Running && IsAdministrator)
       {
         using var process = ServiceProcess(service);

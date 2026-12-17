@@ -10,6 +10,29 @@ static class ServiceCommand
   {
     try
     {
+      // autostart takes on or off, before or after its flags; --name is the one flag with a separate value.
+      bool? autostart = null;
+      if (command == "autostart")
+      {
+        var at = -1;
+        for (var i = 0; i < args.Length && at < 0; ++i)
+        {
+          if (args[i] == "--name")
+            ++i;
+          else if (!args[i].StartsWith('-'))
+            at = i;
+        }
+        if (at >= 0)
+        {
+          autostart = args[at] switch
+          {
+            "on" => true,
+            "off" => false,
+            var other => throw new ArgumentException($"'{other}' is not on or off.")
+          };
+          args = [.. args[..at], .. args[(at + 1)..]];
+        }
+      }
       var options = new ServiceOptions(command, args);
       terminal ??= CliTerminal.ConsoleTerminal(options.Batch, noColor || options.Switch("no-color"), environment);
       if (options.Switch("help"))
@@ -34,8 +57,15 @@ static class ServiceCommand
         return InstanceCatalog.List(host, terminal);
       if (host.Instance != instance)
         throw new ArgumentException("The selected service does not match --name.");
+      if (command is "start" or "restart" && host.Read(preview: true) != null && host.Startup == ServiceStartup.Disabled)
+        return terminal.Failure(command, $"Instance {instance.Name} is disabled. Enable it, then start it.",
+            example: $"{Cli.Elevate}{Cli.Executable} enable {instance.Argument}");
       if (command is "start" or "stop" or "restart" or "logs" or "status")
         return host.Manage(command, options.Switch("follow"), terminal);
+      if (command == "autostart" && autostart == null)
+        throw new ArgumentException($"Supply on or off: {Cli.Executable} autostart on {instance.Argument}");
+      if (command is "enable" or "disable" or "autostart")
+        return ChangeStartup(command, autostart ?? false, host, terminal, autostart == null ? args : [autostart.Value ? "on" : "off", .. args]);
 
       if (command is "install" or "upgrade" && !options.DryRun && host.Source == null)
         return terminal.NeedsNativeBuild(command, instance);
@@ -69,6 +99,52 @@ static class ServiceCommand
       return terminal.Failure(command, e.Message, e is ArgumentException or DaemonConfigException ? 2 : 1);
     }
   }
+
+  /// <summary>
+  /// enable, disable and autostart: the boot setting and whether the server may start at all. Each repeats safely and
+  /// prompts for nothing; disable drains a running server as stop does.
+  /// </summary>
+  static int ChangeStartup(string command, bool on, IServiceHost host, CliTerminal ui, string[] args)
+  {
+    var instance = host.Instance;
+    if (!host.IsAdministrator)
+      return ui.NeedsAdministrator(command, args, false);
+    using var change = host.BeginChange();
+    if (host.Read(preview: false) == null)
+      return ui.Failure(command, $"Instance {instance.Name} is not installed.",
+          example: $"{Cli.Elevate}{Cli.Executable} install {instance.Argument}");
+    var before = host.Startup;
+    ui.Title($"{instance.Name}");
+    switch (command)
+    {
+      case "disable" when before == ServiceStartup.Disabled:
+        ui.Finish("Already disabled.");
+        return 0;
+      case "disable":
+        ui.Step(host.Active ? "Draining active sessions…" : "Disabling the service…", host.Disable,
+            "Disabled the service. Nothing starts it until enable");
+        ui.Finish("Service disabled.");
+        ui.Command("Enable", $"{Cli.Elevate}{Cli.Executable} enable {instance.Argument}");
+        return 0;
+      case "enable" when before != ServiceStartup.Disabled:
+        ui.Finish($"Already enabled. Startup is {before.ToString().ToLowerInvariant()}.");
+        return 0;
+      case "enable":
+        host.Enable();
+        ui.Done($"Enabled the service. Startup is {host.Startup.ToString().ToLowerInvariant()}");
+        ui.Finish("Service enabled.");
+        if (!host.Active)
+          ui.Command("Start", $"{Cli.Elevate}{Cli.Executable} start {instance.Argument}");
+        return 0;
+      default:
+        host.SetAutostart(on);
+        ui.Done(before == ServiceStartup.Disabled
+            ? $"The service will {(on ? "start at boot" : "start only on demand")} once enabled"
+            : on ? "The service starts at boot" : "The service starts only on demand");
+        ui.Finish($"Autostart {(on ? "on" : "off")}.");
+        return 0;
+    }
+  }
 }
 
 sealed class ServiceOptions
@@ -85,7 +161,7 @@ sealed class ServiceOptions
     if (command == "install")
       known.AddRange([("bin-dir", false, false), ("data", false, false), ("grant-data-access", true, false),
           ("admin", false, false), ("admin-password-file", false, false), ("listen", false, true),
-          ("tls-certificate", false, false), ("tls-key", false, false), ("no-start", true, false), ("no-enable", true, false)]);
+          ("tls-certificate", false, false), ("tls-key", false, false), ("no-start", true, false), ("no-autostart", true, false)]);
     if (command == "install" && !OperatingSystem.IsWindows())
       known.Add(("take-system-ownership", true, false));
     if (command == "install")

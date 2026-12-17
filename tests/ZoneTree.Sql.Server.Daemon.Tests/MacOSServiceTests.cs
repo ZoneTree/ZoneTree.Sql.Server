@@ -182,7 +182,7 @@ public sealed class MacOSServiceTests
         Mode = FileMode.CreateNew, Access = FileAccess.Write, UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
       }))
         await file.WriteAsync(System.Text.Encoding.UTF8.GetBytes(password));
-      await Run([.. install, "--listen", $"127.0.0.1:{port}", "--admin-password-file", secret, "--no-start", "--no-enable"]);
+      await Run([.. install, "--listen", $"127.0.0.1:{port}", "--admin-password-file", secret, "--no-start", "--no-autostart"]);
       Assert.That(host.Read(preview: true), Is.EqualTo(unit));
       Assert.That(host.Automatic || host.Active, Is.False);
       Assert.That(await Sudo([executable, "instances"]), Does.Contain(Instance.Name).And.Contain(unit.Data));

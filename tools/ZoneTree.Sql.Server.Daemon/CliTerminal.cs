@@ -100,7 +100,8 @@ sealed partial class CliTerminal(TextWriter output, TextWriter errors, Func<stri
     var action = command switch
     {
       "install" => "Installing", "uninstall" => "Removing", "upgrade" => "Upgrading",
-      "start" => "Starting", "stop" => "Stopping", "logs" => "Reading logs for", _ => "Restarting"
+      "start" => "Starting", "stop" => "Stopping", "logs" => "Reading logs for", "enable" => "Enabling",
+      "disable" => "Disabling", "autostart" => "Changing the boot setting of", _ => "Restarting"
     };
     var invocation = $"{Cli.Executable} {command}" + string.Concat(args.Select(arg => " " + Cli.Quote(arg)));
     if (interactive && !Console.IsErrorRedirected)
@@ -171,8 +172,8 @@ sealed partial class CliTerminal(TextWriter output, TextWriter errors, Func<stri
     Done(completed);
   }
 
-  public void InstanceRow(string name, string state, string pid, string version, string listen, string data) =>
-      output.WriteLine($"{name,-20}  {state,-10}  {pid,7}  {version,-12}  {listen}  {data}");
+  public void InstanceRow(string name, string state, string startup, string pid, string version, string listen, string data) =>
+      output.WriteLine($"{name,-20}  {state,-10}  {startup,-9}  {pid,7}  {version,-12}  {listen}  {data}");
 
   public void State(string state)
   {

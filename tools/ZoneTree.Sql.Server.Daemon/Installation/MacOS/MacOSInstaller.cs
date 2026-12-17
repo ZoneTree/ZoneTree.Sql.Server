@@ -105,11 +105,14 @@ sealed class MacOSInstaller(MacOSHost host, CliTerminal ui)
       }
       if (installed == null)
       {
-        host.Register(unit, plan.Enable);
+        // A disable left by a registration removed by hand would otherwise block the new job.
+        if (File.Exists(host.Job.Disabled))
+          host.Enable();
+        host.Register(unit, plan.Autostart);
         registered = true;
         ui.Done($"Registered {host.Job.Label}");
       }
-      else if (plan.Enable && !host.Automatic)
+      else if (plan.Autostart && !host.Automatic)
       {
         File.Move(host.Job.Manual, host.Job.Automatic);
         enabled = true;
@@ -177,6 +180,9 @@ sealed class MacOSInstaller(MacOSHost host, CliTerminal ui)
       throw new IOException("The service registration changed during removal.");
     host.CheckPaths(unit);
     ui.Step("Draining active sessions…", host.Stop, "Stopped the service");
+    // Lift a disable, so a later installation under this name is not blocked by launchd.
+    if (File.Exists(host.Job.Disabled))
+      host.Enable();
     if (purge)
     {
       MacOSData.CheckPurge(unit);

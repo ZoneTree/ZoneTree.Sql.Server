@@ -30,7 +30,8 @@ public sealed class NativeInstanceTests
       ports[1] = ((IPEndPoint)second.LocalEndpoint).Port;
     }
     var installed = new Stack<int>();
-    async Task<string> Run(int index, string command, params string[] args)
+    Task<string> Run(int index, string command, params string[] args) => RunExpecting(0, index, command, args);
+    async Task<string> RunExpecting(int exitCode, int index, string command, params string[] args)
     {
       var windows = OperatingSystem.IsWindows();
       var start = new ProcessStartInfo(windows ? executable : "/usr/bin/sudo")
@@ -58,9 +59,11 @@ public sealed class NativeInstanceTests
       var text = await stdout + await stderr;
       foreach (var password in passwords)
         Assert.That(text, Does.Not.Contain(password));
-      Assert.That(process.ExitCode, Is.Zero, text);
+      Assert.That(process.ExitCode, Is.EqualTo(exitCode), text);
       return text;
     }
+    async Task<string> Row(int index) =>
+        (await Run(0, "instances")).Split('\n').Single(line => line.StartsWith(names[index].Name + " ", StringComparison.Ordinal));
 
     ValueTask<ZoneTreeSqlClient> Connect(int index, int credential) => ZoneTreeSqlClient.ConnectAsync(new ZoneTreeSqlClientOptions
     {
@@ -81,7 +84,7 @@ public sealed class NativeInstanceTests
             options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
           await using (var file = new FileStream(secret, options))
             await file.WriteAsync(System.Text.Encoding.UTF8.GetBytes(passwords[i]));
-          await Run(i, "install", "--non-interactive", "--no-enable", "--service-user", serviceUser, "--admin-password-file", secret,
+          await Run(i, "install", "--non-interactive", "--no-autostart", "--service-user", serviceUser, "--admin-password-file", secret,
               "--listen", $"127.0.0.1:{ports[i]}");
           installed.Push(i);
         }
@@ -98,7 +101,8 @@ public sealed class NativeInstanceTests
         var row = rows.Single(line => line.StartsWith(names[i].Name + " ", StringComparison.Ordinal));
         var fields = row.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         Assert.That(fields[1], Is.EqualTo("Running"));
-        Assert.That(int.TryParse(fields[2], out var pid) && pid > 0 && pids.Add(pid), Is.True, row);
+        Assert.That(fields[2], Is.EqualTo("Manual"));
+        Assert.That(int.TryParse(fields[3], out var pid) && pid > 0 && pids.Add(pid), Is.True, row);
         Assert.That(row, Does.Contain($"127.0.0.1:{ports[i]}"));
         Assert.That(await Run(i, "status"), Does.Contain(serviceUser).IgnoreCase);
         await using var client = await Connect(i, i);
@@ -117,6 +121,22 @@ public sealed class NativeInstanceTests
       await using (var secondClient = await Connect(1, 1))
       await using (var secondSession = await secondClient.OpenSessionAsync())
         Assert.That(await secondSession.ExecuteScalarAsync("SELECT n FROM t"), Is.EqualTo(2L));
+
+      // Disable drains and blocks every start until enable, which restores the boot setting and starts nothing.
+      await Run(1, "disable");
+      Assert.That(await RunExpecting(1, 1, "start"), Does.Contain("is disabled"));
+      Assert.That(await Row(1), Does.Match(@"\sStopped\s+Disabled\s"));
+      await Run(1, "autostart", "on");
+      Assert.That(await Row(1), Does.Match(@"\sStopped\s+Disabled\s"));
+      await Run(1, "enable");
+      Assert.That(await Row(1), Does.Match(@"\sStopped\s+Automatic\s"));
+      await Run(1, "start");
+      await Run(1, "autostart", "off");
+      Assert.That(await Row(1), Does.Match(@"\sRunning\s+Manual\s"));
+      await using (var secondClient = await Connect(1, 1))
+      await using (var secondSession = await secondClient.OpenSessionAsync())
+        Assert.That(await secondSession.ExecuteScalarAsync("SELECT n FROM t"), Is.EqualTo(2L));
+      Assert.That(await firstSession.ExecuteScalarAsync("SELECT n FROM t"), Is.EqualTo(1L), "The other instance is untouched.");
       await Run(1, "uninstall", "--non-interactive");
       installed.Pop();
       Assert.That(await firstSession.ExecuteScalarAsync("SELECT n FROM t"), Is.EqualTo(1L));

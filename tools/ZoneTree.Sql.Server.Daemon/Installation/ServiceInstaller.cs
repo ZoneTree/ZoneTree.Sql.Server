@@ -1,8 +1,19 @@
 namespace ZoneTree.Sql.Server.Daemon;
 
+/// <summary>How a service starts: at boot, only on <c>ztsqld start</c>, or not at all until <c>ztsqld enable</c>.</summary>
+enum ServiceStartup { Automatic, Manual, Disabled }
+
 /// <summary>Service management stays outside the server and its request path.</summary>
 interface IServiceHost
 {
+  /// <summary>Disabled whenever every start is blocked; otherwise the boot setting.</summary>
+  ServiceStartup Startup { get; }
+  /// <summary>Start at boot or only on start. Starts and stops nothing; while disabled, applies once enabled.</summary>
+  void SetAutostart(bool on);
+  /// <summary>Blocks every start (boot, start, restart after a crash), then stops a running server gracefully.</summary>
+  void Disable();
+  /// <summary>Lifts the block and restores the boot setting it kept. Starts nothing.</summary>
+  void Enable();
   ServiceInstance Instance { get; }
   IEnumerable<IServiceHost> Discover();
   (string State, string Pid) Describe();

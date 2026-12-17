@@ -76,10 +76,10 @@ sealed class WindowsInstaller(WindowsHost host, CliTerminal ui)
         InstanceCatalog.WriteInfo(unit);
       if (plan.Start)
         ui.Step("Waiting for the server to report ready…", host.Start, "Server reported ready");
-      if (plan.Enable)
+      if (plan.Autostart)
       {
-        host.Enable();
-        ui.Done("Enabled automatic startup");
+        host.SetAutostart(true);
+        ui.Done("Turned on automatic startup");
       }
     }
     catch

@@ -287,11 +287,12 @@ static class InstanceCatalog
         if (service.Read(preview: true, discovery: true) is not { } unit)
           continue;
         var (state, pid) = service.Describe();
+        var startup = service.Startup.ToString();
         var version = Info(unit).FirstOrDefault() ?? "-";
         var listen = string.Join(", ", Listeners(unit, allowSnapshot: true).Select(DaemonConfig.Describe));
         if (count++ == 0)
-          ui.InstanceRow("INSTANCE", "STATUS", "PID", "VERSION", "LISTEN", "DATA");
-        ui.InstanceRow(unit.Instance.Name, state, pid, version, listen, unit.Data);
+          ui.InstanceRow("INSTANCE", "STATUS", "STARTUP", "PID", "VERSION", "LISTEN", "DATA");
+        ui.InstanceRow(unit.Instance.Name, state, startup, pid, version, listen, unit.Data);
       }
       catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
       {

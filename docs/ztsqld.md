@@ -148,15 +148,15 @@ ztsql zt://admin@127.0.0.1:9664/main "SELECT 2"
 ```
 
 `instances` lists installed services, including stopped ones. It shows the
-name, state, PID when available, installed version, configured listeners and
-data directory. Foreground processes are outside this list. Run with administrator
+name, state, [startup setting](#control-startup), PID when available, installed
+version, configured listeners and data directory. Foreground processes are outside this list. Run with administrator
 privileges to read private configurations and see Windows PIDs. When a config
 is private, the listener list can reflect the last installation or upgrade.
 
 ### Manage one instance
 
-Use the same name with `status`, `logs`, `start`, `stop`, `restart`, `upgrade`
-and `uninstall`. For example, in elevated PowerShell run
+Use the same name with `status`, `logs`, `start`, `stop`, `restart`,
+`autostart`, `disable`, `enable`, `upgrade` and `uninstall`. For example, in elevated PowerShell run
 `ztsqld restart --name analytics`. On Linux and macOS use
 `sudo "$HOME/.dotnet/tools/ztsqld" restart --name analytics`. Use
 `logs --name analytics --follow` to watch only its log.
@@ -215,7 +215,7 @@ only the socket endpoint and restart it. For example, on Linux use
 The wizard previews the executable, account, data directory, listeners and
 startup settings. It asks for confirmation before applying the plan.
 `install --dry-run` skips passwords and changes. The default installation
-initializes fresh data, starts immediately and enables automatic startup.
+initializes fresh data, starts the server and sets it to start at boot.
 Replace `<name>` below with the instance name, including `default`.
 
 | Setting | Windows | Linux | macOS |
@@ -346,13 +346,13 @@ ztsqld status
 | --- | --- | --- |
 | `install` | Yes | Yes |
 | `install --no-start` | No | Yes |
-| `install --no-enable` | Yes | No |
-| `install --no-start --no-enable` | No | No |
+| `install --no-autostart` | Yes | No |
+| `install --no-start --no-autostart` | No | No |
 
 Automatic registration uses `/Library/LaunchDaemons/dev.zonetree.ztsqld.default.plist`.
 Manual registration keeps the same file under `/Library/Application Support/ZoneTree`.
-Run `install` again to enable automatic startup. Use `stop` to stop the server
-for this boot. The installer refuses to overwrite an edited registration.
+`autostart on` and `autostart off` move it between the two. Use `stop` to stop the
+server for this boot. The installer refuses to overwrite an edited registration.
 
 `start` waits for SQL readiness. After a crash, launchd restarts the server.
 An administrator's `SHUTDOWN` leaves it stopped. The launchd stop timeout is
@@ -361,6 +361,45 @@ An administrator's `SHUTDOWN` leaves it stopped. The launchd stop timeout is
 The service keeps one rotated log, `ztsqld.log.1`, alongside the current log.
 It rotates at 16 MiB. Use `sudo` for `logs` and service changes. You can run
 `status` from your own account.
+
+### Control startup
+
+Each instance has one of three startup settings. `status` and `instances` show it.
+
+| Startup | Starts at boot | Starts with `start` |
+| --- | --- | --- |
+| Automatic | Yes | Yes |
+| Manual | No | Yes |
+| Disabled | No | No |
+
+Run these commands in an elevated PowerShell, or with `sudo` and the full tool
+path on Linux and macOS. Add `--name <name>` to select an instance.
+
+```sh
+ztsqld autostart off
+ztsqld autostart on
+ztsqld disable
+ztsqld enable
+```
+
+`autostart` changes only the boot setting. A running server keeps running.
+
+`disable` blocks every start: at boot, by `start` or `restart`, and after a crash.
+A running server drains and stops as with `stop`. Use it to keep an instance
+down during maintenance. `enable` allows starts again with the boot
+setting from before. It starts nothing, so run `start` next. While an instance
+is disabled, `autostart` changes the setting that `enable` restores, and running
+`install` again leaves the instance stopped.
+
+Each platform keeps the setting in its own service manager:
+
+| | Boot setting | Disabled |
+| --- | --- | --- |
+| Windows | Startup type Automatic or Manual | Startup type Disabled. The previous type is kept in the service's registry key. |
+| Linux | The unit is enabled or not | The drop-in `/etc/systemd/system/ztsqld-<name>.service.d/ztsqld-disabled.conf` makes systemd skip every start |
+| macOS | The property list location | `launchctl disable`, and a `disabled` file in the instance directory |
+
+`uninstall` removes the block, so a later installation under the same name starts normally.
 
 ### Unattended installation
 
@@ -406,7 +445,7 @@ to `install`.
 | `--listen <endpoint>` | Repeat for multiple listeners. A service socket path must be absolute and under the data directory. |
 | `--tls-certificate <pem>`, `--tls-key <pem>` | Supply absolute paths to existing PEM files readable by the service. |
 | `--no-start` | Skip starting now. An already running service keeps running. |
-| `--no-enable` | Skip enabling automatic startup. An existing boot setting stays unchanged. |
+| `--no-autostart` | Start only on demand, not at boot. An existing boot setting stays unchanged. |
 | `--service-user <user>` | Choose the [OS account](#choose-the-service-account) that runs this instance. Multiple instances can share it. |
 | `--service-password-file <file>` | Windows only. Supply the OS account password for a new registration. Takes precedence over `ZTSQLD_SERVICE_PASSWORD`. |
 | `--grant-data-access` | On Linux, allow the reviewed directory group and access changes. On Windows, allow replacing the data and `_system` directory ACLs. On macOS, allow transferring existing data outside `_system` to the selected service account with private permissions. Review existing access before using it. |
@@ -451,13 +490,16 @@ Add `--name <name>` to any single-service command from `install` through
 | --- | --- |
 | `ztsqld init --data <dir> --admin <name>` | Initialize an offline data root once. |
 | `ztsqld run --data <dir>` | Serve the data in the foreground. |
-| `ztsqld instances` | List installed instances with state, PID, version, listeners and data path. |
+| `ztsqld instances` | List installed instances with state, startup setting, PID, version, listeners and data path. |
 | `ztsqld install` | Review and register the service. |
 | `ztsqld status` | Show state, boot setting and paths. Returns zero when running. |
 | `ztsqld logs` | Show the last 50 service entries. Add `--follow` for live output and press Ctrl+C to leave. |
 | `ztsqld start` | Start the service and wait for readiness. |
 | `ztsqld stop` | Drain sessions, checkpoint and stop the service. |
 | `ztsqld restart` | Stop gracefully and start with the current configuration. |
+| `ztsqld autostart on\|off` | Start the service at boot, or only on `start`. |
+| `ztsqld disable` | Block every start until `enable`, and drain and stop a running server. |
+| `ztsqld enable` | Allow starts again with the previous boot setting. Starts nothing. |
 | `ztsqld upgrade` | Replace the installed executable from the new version. |
 | `ztsqld uninstall` | Remove the registered service and its executable. Keep the data. |
 | `ztsqld --version` | Show the daemon, server and engine versions of the invoked executable. |

@@ -22,6 +22,8 @@ sealed class LaunchDaemon(ServiceInstance instance)
   public string Manual => Root + "/" + Label + ".plist";
   public string Running => Home + "/running.lock";
   public string Ready => Home + "/ready.lock";
+  /// <summary>Marks a job ztsqld disable blocked with launchctl disable, whose state is not read from launchctl's text.</summary>
+  public string Disabled => Home + "/disabled";
   public const int ExitTimeout = 120;
 
   public static string DirectoryPath(string value)

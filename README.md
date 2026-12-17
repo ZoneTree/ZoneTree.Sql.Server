@@ -354,6 +354,8 @@ sudo "$HOME/.dotnet/tools/ztsqld" install
 Check readiness with `ztsqld status`. Follow the log with `ztsqld logs --follow`
 on Windows and Linux or `sudo "$HOME/.dotnet/tools/ztsqld" logs --follow` on macOS.
 Use `start`, `stop` and `restart` with the same privileges as `install`.
+`autostart off` stops the server from starting at boot, and `disable` keeps it stopped
+until `enable` ([startup settings](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/ztsqld.md#control-startup)).
 
 To run a second server in its own process, give it a name and a free port.
 On Windows, run `ztsqld install --name analytics --listen 127.0.0.1:9664`

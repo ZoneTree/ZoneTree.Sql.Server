@@ -38,6 +38,49 @@ sealed class MacOSHost(ServiceInstance instance) : IServiceHost
   public bool Active => MacOSService.Held(Job.Running);
   bool Ready => MacOSService.Held(Job.Ready);
   public bool Automatic => File.Exists(Job.Automatic);
+
+  public ServiceStartup Startup
+  {
+    get
+    {
+      MacOSFiles.Secure(Job.Disabled, file: true);
+      return File.Exists(Job.Disabled) ? ServiceStartup.Disabled : Automatic ? ServiceStartup.Automatic : ServiceStartup.Manual;
+    }
+  }
+
+  /// <summary>Moves the registration in or out of /Library/LaunchDaemons, which launchd loads at boot.</summary>
+  public void SetAutostart(bool on)
+  {
+    if (on == Automatic)
+      return;
+    var (from, to) = on ? (Job.Manual, Job.Automatic) : (Job.Automatic, Job.Manual);
+    MacOSFiles.Secure(from, file: true);
+    MacOSFiles.Secure(Path.GetDirectoryName(to), create: true);
+    MacOSFiles.Secure(to, file: true);
+    File.Move(from, to);
+  }
+
+  public void Disable()
+  {
+    // Disabled before it stops, so launchd neither restarts it nor loads it at boot. launchctl first: if it fails,
+    // nothing changed.
+    Run(Launchctl, "disable", Target);
+    if (!File.Exists(Job.Disabled))
+    {
+      MacOSFiles.Secure(Job.Home, create: true);
+      using var file = new FileStream(Job.Disabled, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+      file.Write("Written by ztsqld disable. ztsqld enable removes it.\n"u8);
+      File.SetUnixFileMode(file.SafeFileHandle, (UnixFileMode)0x1a4); // 0644
+    }
+    Stop();
+  }
+
+  public void Enable()
+  {
+    Run(Launchctl, "enable", Target);
+    MacOSFiles.Secure(Job.Disabled, file: true);
+    File.Delete(Job.Disabled);
+  }
   public string Registration => Automatic ? Job.Automatic : Job.Manual;
 
   // Share one lock across invocations, including a CLI from a different tool version.
@@ -181,7 +224,7 @@ sealed class MacOSHost(ServiceInstance instance) : IServiceHost
       ui.Title(Job.Label);
       ui.Row("Instance", Instance.Name);
       ui.State(ready ? "active" : Active ? "Starting or stopping" : "inactive");
-      ui.Row("Startup", Automatic ? "Automatic" : "Manual");
+      ui.Row("Startup", Startup.ToString());
       ui.Row("Registration", Registration);
       ui.Row("Executable", unit.Executable);
       ui.Row("Account", unit.User);

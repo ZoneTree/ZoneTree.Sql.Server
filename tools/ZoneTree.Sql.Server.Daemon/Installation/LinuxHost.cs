@@ -33,6 +33,13 @@ class LinuxHost(ServiceInstance instance) : IServiceHost
   }
 
   public virtual string UnitPath => "/etc/systemd/system/" + Instance.UnitName;
+
+  /// <summary>
+  /// The drop-in of ztsqld disable. systemctl mask cannot hide a unit file in /etc/systemd/system, so its condition
+  /// makes systemd skip every start while the file exists. The unit stays enabled or not, which keeps the boot
+  /// setting for enable.
+  /// </summary>
+  public string DisabledPath => UnitPath + ".d/ztsqld-disabled.conf";
   public virtual string Source => Cli.IsNative ? "/proc/self/exe" : null;
   public virtual string ProcessPath => Environment.ProcessPath;
 
@@ -424,6 +431,53 @@ class LinuxHost(ServiceInstance instance) : IServiceHost
 
   public bool Active => Properties().GetValueOrDefault("ActiveState") == "active";
 
+  public ServiceStartup Startup => File.Exists(DisabledPath) ? ServiceStartup.Disabled :
+      Properties().GetValueOrDefault("UnitFileState") is "enabled" or "enabled-runtime" ? ServiceStartup.Automatic : ServiceStartup.Manual;
+
+  public void SetAutostart(bool on) => Systemctl(on ? "enable" : "disable", Instance.UnitName);
+
+  public void Disable()
+  {
+    var directory = Path.GetDirectoryName(DisabledPath);
+    CheckProtectedPath(Path.GetDirectoryName(directory));
+    Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+        UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+    CheckProtectedPath(directory);
+    var temp = ServiceInstaller.Temporary(DisabledPath);
+    try
+    {
+      File.WriteAllText(temp, $"# Written by ztsqld disable: no start until ztsqld enable removes this file.\n[Unit]\nConditionPathExists=!{DisabledPath}\n");
+      File.SetUnixFileMode(temp, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+      File.Move(temp, DisabledPath, overwrite: true);
+    }
+    finally
+    {
+      File.Delete(temp);
+    }
+    // Blocked before it stops, so nothing restarts it in between.
+    Systemctl("daemon-reload");
+    if (Active)
+      Stop();
+  }
+
+  public void Enable()
+  {
+    RemoveBlock();
+    Systemctl("daemon-reload");
+  }
+
+  /// <summary>Deletes the drop-in of ztsqld disable, and its directory when nothing else is in it. The caller reloads systemd.</summary>
+  public void RemoveBlock()
+  {
+    var directory = Path.GetDirectoryName(DisabledPath);
+    if (!Directory.Exists(directory))
+      return;
+    CheckProtectedPath(directory);
+    File.Delete(DisabledPath);
+    if (!Directory.EnumerateFileSystemEntries(directory).Any())
+      Directory.Delete(directory);
+  }
+
   public void Stop() => Systemctl("stop", Instance.UnitName);
 
   public void Start()
@@ -468,7 +522,7 @@ class LinuxHost(ServiceInstance instance) : IServiceHost
     ui.Row("Instance", Instance.Name);
     ui.Blank();
     ui.State(state);
-    ui.Row("Startup", values.GetValueOrDefault("UnitFileState", "unknown"));
+    ui.Row("Startup", Startup.ToString());
     if (state == "active")
     {
       ui.Row("PID", values.GetValueOrDefault("MainPID"));

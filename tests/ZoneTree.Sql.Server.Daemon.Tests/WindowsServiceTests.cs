@@ -120,7 +120,7 @@ public sealed class WindowsServiceTests
     try
     {
       string[] install = ["install", "--non-interactive", "--data", unit.Data, "--bin-dir", unit.BinDir,
-          "--listen", $"127.0.0.1:{port}", "--no-start", "--no-enable"];
+          "--listen", $"127.0.0.1:{port}", "--no-start", "--no-autostart"];
       await Run([.. install, "--dry-run"]);
       Assert.That(Directory.Exists(unit.Data), Is.False);
       await Run(install);
