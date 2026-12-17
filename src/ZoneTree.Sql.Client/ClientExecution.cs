@@ -238,6 +238,9 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
       if ((flags & ResultFlags.Error) != 0)
       {
         var error = WireError.Read(ref reader);
+        // What the failure left in the session: a failed write reports the rows a FAIL conflict kept, or none.
+        session.Changes = (long)reader.ReadVarint();
+        session.LastInsertRowid = reader.ReadZigzag();
         resultsLeft = 0;
         stopped = false;
         Active = false;
@@ -386,6 +389,9 @@ sealed class ClientExecution(ZoneTreeSqlClientSession session)
             {
               var reader = new WireReader(body);
               var error = WireError.Read(ref reader);
+              session.Changes = (long)reader.ReadVarint();
+              session.LastInsertRowid = reader.ReadZigzag();
+              session.InTransaction = (reader.ReadByte() & (byte)SessionState.InTransaction) != 0;
               await ReleaseCursorAsync().ConfigureAwait(false);
               hasRows = false;
               stopped = false;

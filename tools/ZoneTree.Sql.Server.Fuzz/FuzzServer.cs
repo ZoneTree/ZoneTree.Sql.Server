@@ -188,7 +188,7 @@ sealed class FuzzServer
     var peer = await new SocketConnector(ClientFabric("writer")).ConnectAsync(unix ? Unix : Tcp, handler: null, cancellationToken);
     try
     {
-      var result = await peer.RequestAsync(WireProtocol.Service, WireProtocol.Hello, [1, 0], Timeout.InfiniteTimeSpan, null, cancellationToken);
+      var result = await peer.RequestAsync(WireProtocol.Service, WireProtocol.Hello, [WireProtocol.Version, 0], Timeout.InfiniteTimeSpan, null, cancellationToken);
       if (!result.Succeeded || result.Payload.Length == 0 || result.Payload.Span[0] != 0)
         throw new Violation($"a new connection's hello failed: {result.ErrorCode} {result.ErrorMessage}");
     }

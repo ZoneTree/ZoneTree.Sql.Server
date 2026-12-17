@@ -2,7 +2,8 @@ namespace ZoneTree.Sql.Server.Tests;
 
 /// <summary>
 /// The same statements run embedded, on a database of their own, and through the server: the rows, their types,
-/// the changes and the errors must be the same.
+/// the errors and what each statement leaves in the session (changes, last rowid, transaction) must be the same,
+/// after a failed statement as after one that succeeded.
 /// </summary>
 public sealed class DifferentialTests : ServerTestBase
 {
@@ -34,6 +35,22 @@ public sealed class DifferentialTests : ServerTestBase
     "INSERT INTO orders (customer, total, placed, paid) VALUES (100000, 1, '2026-01-01 00:00:00', FALSE)",
     "SELECT 9223372036854775807 + 1",
     "SELECT count(*) FROM orders WHERE note IS NULL",
+    // FAIL keeps the rows before the conflict: changes() and the last rowid report them.
+    "INSERT OR FAIL INTO customers (id, name, joined) VALUES (1001, 'kept', '2026-01-01'), (1002, 'kept', '2026-01-02'), (1, 'duplicate', '2026-01-03'), (1003, 'lost', '2026-01-04')",
+    "SELECT count(*) FROM customers WHERE id > 1000",
+    // A runtime error in a write.
+    "UPDATE orders SET customer = customer + 9223372036854775807 WHERE id < 5",
+    // A write that returns many rows and fails on a late one.
+    "CREATE TABLE seq (id INTEGER PRIMARY KEY)",
+    "INSERT INTO seq VALUES (190000)",
+    "INSERT INTO seq SELECT value FROM generate_series(1, 200000) RETURNING id",
+    "BEGIN",
+    "DELETE FROM orders WHERE id < 20",
+    "INSERT INTO orders (customer, total, placed, paid) VALUES (100000, 1, '2026-01-01 00:00:00', FALSE)",
+    // A read that fails far into its rows, after the first batch: the error comes through the cursor stream.
+    "SELECT CASE WHEN value = 190000 THEN 9223372036854775807 + value ELSE value END FROM generate_series(1, 200000)",
+    "SELECT count(*) FROM orders",
+    "COMMIT",
   ];
 
   [Test]
@@ -48,12 +65,10 @@ public sealed class DifferentialTests : ServerTestBase
     {
       List<object[]> expected = null;
       string expectedError = null;
-      long expectedChanges = 0;
       try
       {
         using var statement = embedded.Prepare(sql);
         expected = Rows(statement);
-        expectedChanges = embedded.Changes;
       }
       catch (ZoneTreeSqlException e)
       {
@@ -72,11 +87,51 @@ public sealed class DifferentialTests : ServerTestBase
       }
 
       Assert.That(actualError, Is.EqualTo(expectedError), sql);
-      if (expected != null)
-      {
-        Assert.That(actual, Is.EqualTo(expected), sql);
-        Assert.That(Session.Changes, Is.EqualTo(expectedChanges), sql);
-      }
+      Assert.That(actual, Is.EqualTo(expected), sql);
+      AssertSameState(embedded, sql);
     }
   }
+
+  /// <summary>A failed statement run to its end, and a failed atomic batch, leave the session as embedded.</summary>
+  [Test]
+  public async Task FailedExecutionsLeaveTheSessionAsEmbedded()
+  {
+    using var embeddedDatabase = ZoneTreeSqlDatabase.OpenInMemory();
+    using var embedded = embeddedDatabase.OpenSession();
+    const string schema = "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER NOT NULL); INSERT INTO t (v) SELECT value FROM generate_series(1, 10)";
+    embedded.Execute(schema);
+    await Session.ExecuteAsync(schema);
+
+    // Without rows to read: the statement runs to its end (ADO.NET's ExecuteNonQuery, the native ExecuteAsync).
+    const string update = "UPDATE t SET v = v + 1 WHERE id < 6";
+    const string conflict = "INSERT INTO t VALUES (1, 0)";
+    embedded.Execute(update);
+    await Session.ExecuteAsync(update);
+    AssertSameState(embedded, update);
+    var expected = Assert.Throws<ZoneTreeSqlException>(() => embedded.Execute(conflict));
+    var actual = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await Session.ExecuteAsync(conflict));
+    Assert.That(actual.Code, Is.EqualTo(expected.Code));
+    AssertSameState(embedded, conflict);
+
+    // An atomic batch whose last statement fails: nothing stays.
+    embedded.Execute(update);
+    await Session.ExecuteAsync(update);
+    expected = Assert.Throws<ZoneTreeSqlException>(() => embedded.Execute(tx =>
+    {
+      tx.Execute("UPDATE t SET v = v + 1 WHERE id < 4");
+      tx.Execute("INSERT INTO t VALUES (2, 0)");
+    }));
+    var batch = Session.CreateBatch();
+    batch.Atomic = true;
+    batch.Add("UPDATE t SET v = v + 1 WHERE id < 4");
+    batch.Add("INSERT INTO t VALUES (2, 0)");
+    actual = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await batch.ExecuteAsync());
+    Assert.That(actual.Code, Is.EqualTo(expected.Code));
+    AssertSameState(embedded, "the atomic batch");
+    Assert.That(await Query("SELECT sum(v) FROM t"), Is.EqualTo(Rows(embedded.Prepare("SELECT sum(v) FROM t"))));
+  }
+
+  void AssertSameState(ZoneTreeSqlSession embedded, string sql) =>
+      Assert.That((Session.Changes, Session.LastInsertRowid, Session.InTransaction),
+          Is.EqualTo((embedded.Changes, embedded.LastInsertRowid, embedded.InTransaction)), sql);
 }

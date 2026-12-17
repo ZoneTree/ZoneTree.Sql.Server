@@ -1,7 +1,7 @@
 namespace ZoneTree.Sql.Protocol;
 
 /// <summary>
-/// The names and numbers of the ZoneTree.Sql wire protocol, version 1. docs/protocol.md describes the bytes.
+/// The names and numbers of the ZoneTree.Sql wire protocol, version 2. docs/protocol.md describes the bytes.
 /// </summary>
 static class WireProtocol
 {
@@ -9,10 +9,10 @@ static class WireProtocol
   /// The newest protocol version this build speaks. hello settles a connection on the lower of the client's and the
   /// server's newest, which both must speak (docs/protocol.md, Compatibility).
   /// </summary>
-  public const int Version = 1;
+  public const int Version = 2;
 
   /// <summary>The oldest protocol version this build speaks: a server answers every client from it to <see cref="Version"/>.</summary>
-  public const int MinVersion = 1;
+  public const int MinVersion = 2;
 
   /// <summary>The features this build understands, which hello offers: those both sides understand are used.</summary>
   public const WireFeatures Features = WireFeatures.None;
@@ -147,7 +147,10 @@ enum ResultFlags
   /// <summary>The statement is an INSERT, UPDATE or DELETE: its changes count.</summary>
   IsDml = 8,
 
-  /// <summary>The statement failed: an error follows, and the execution stopped at it.</summary>
+  /// <summary>
+  /// The statement failed: an error follows, then the session's changes and last rowid after the failure, and the
+  /// execution stopped at it.
+  /// </summary>
   Error = 16,
 
   /// <summary>The last statement of its item's text: the next result belongs to the next item.</summary>
@@ -162,7 +165,10 @@ enum SessionState : byte
   InTransaction = 1,
 }
 
-/// <summary>The kinds of message in a stream: a cursor stream's batches and end, a value stream's bytes, and errors.</summary>
+/// <summary>
+/// The kinds of message in a stream: a cursor stream's batches and end, a value stream's bytes, and errors. A cursor
+/// stream's error, as its end, carries the session's changes, last rowid and state after it.
+/// </summary>
 enum StreamMessage : byte
 {
   Batch = 1,
@@ -174,7 +180,7 @@ enum StreamMessage : byte
 /// <summary>
 /// What a connection may use past its protocol version, as hello settles it: each side offers the bits it
 /// understands and both use only those in common, so a release adds a capability with a bit and keeps working with
-/// peers that lack it. Version 1 defines none; a bit a peer does not know is never used with it.
+/// peers that lack it. Version 2 defines none; a bit a peer does not know is never used with it.
 /// </summary>
 [Flags]
 enum WireFeatures : ulong

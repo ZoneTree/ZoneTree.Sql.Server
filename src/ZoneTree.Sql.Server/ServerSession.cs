@@ -454,6 +454,7 @@ sealed partial class ServerSession
       response.Truncate(flagsAt + 1);
       response.Array[flagsAt] = (byte)(ResultFlags.Error | (flags & ResultFlags.LastOfItem));
       WireError.Write(response, e);
+      WriteFailureState(response);
       entry.Cursor = -1;
       ResetQuietly(statement);
       return false;
@@ -493,6 +494,7 @@ sealed partial class ServerSession
       response.Truncate(flagsAt + 1);
       response.Array[flagsAt] = (byte)(ResultFlags.Error | (flags & ResultFlags.LastOfItem));
       WireError.Write(response, e);
+      WriteFailureState(response);
       ResetQuietly(statement);
       return false;
     }
@@ -771,6 +773,17 @@ sealed partial class ServerSession
     }
   }
 
+  /// <summary>
+  /// What a failed statement left in the session, written after its error as a result writes it after its rows:
+  /// changes() and the last rowid, as embedded ZoneTree.Sql reads them. A failed write reports the rows that a FAIL
+  /// conflict kept, or none.
+  /// </summary>
+  void WriteFailureState(WireBuffer output)
+  {
+    output.WriteVarint((ulong)Sql.Changes);
+    output.WriteZigzag(Sql.LastInsertRowid);
+  }
+
   static bool IsDml(ZoneTreeSqlStatement statement) =>
       statement.Kind is ZoneTreeSqlStatementKind.Insert or ZoneTreeSqlStatementKind.Update or ZoneTreeSqlStatementKind.Delete;
 
@@ -811,6 +824,7 @@ sealed partial class ServerSession
       response.Truncate(atomicResultsStart);
       response.WriteByte((byte)ResultFlags.Error);
       WireError.Write(response, e);
+      WriteFailureState(response);
       return 1;
     }
     finally
@@ -910,6 +924,8 @@ sealed partial class ServerSession
       {
         var at = BeginMessage(output, StreamMessage.Error);
         WireError.Write(output, closed ? Ended() : new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Misuse, "The cursor was closed."));
+        WriteFailureState(output);
+        output.WriteByte((byte)(Sql.InTransaction ? SessionState.InTransaction : SessionState.None));
         EndMessage(output, at);
         return false;
       }
@@ -960,6 +976,8 @@ sealed partial class ServerSession
         output.Clear();
         var at = BeginMessage(output, StreamMessage.Error);
         WireError.Write(output, closed ? Ended() : e);
+        WriteFailureState(output);
+        output.WriteByte((byte)(Sql.InTransaction ? SessionState.InTransaction : SessionState.None));
         EndMessage(output, at);
         entry.Cursor = -1;
         ResetQuietly(statement);

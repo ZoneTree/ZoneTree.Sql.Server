@@ -193,6 +193,9 @@ static class Checks
           throw new Violation($"an error result with flags {(int)flags}");
         var error = new Outcome();
         ReadError(ref reader, error);
+        // The session's changes and last rowid after the failure.
+        reader.ReadVarint();
+        reader.ReadZigzag();
         info.Error = error.Error;
         outcome.Error ??= error.Error;
         outcome.ErrorMessage ??= error.ErrorMessage;
@@ -326,6 +329,12 @@ static class Checks
             {
               var reader = new WireReader(array.AsSpan(body, length));
               ReadError(ref reader, outcome);
+              reader.ReadVarint();
+              reader.ReadZigzag();
+              var state = reader.ReadByte();
+              if (state > 1)
+                throw new Violation($"session state {state}");
+              outcome.InTransaction = state == 1;
               End(ref reader);
               last = true;
               break;

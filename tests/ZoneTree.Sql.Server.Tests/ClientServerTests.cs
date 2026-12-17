@@ -67,7 +67,7 @@ public sealed class ClientServerTests : ServerTestBase
   [Test]
   public async Task HelloReportsVersions()
   {
-    Assert.That(Client.ProtocolVersion, Is.EqualTo(1));
+    Assert.That(Client.ProtocolVersion, Is.EqualTo(2));
     Assert.That(Client.ServerVersion, Is.Not.Empty);
     Assert.That(Client.EngineVersion, Is.Not.Empty);
     await Task.CompletedTask;

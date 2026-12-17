@@ -1,4 +1,4 @@
-# ZoneTree.Sql wire protocol, version 1
+# ZoneTree.Sql wire protocol, version 2
 
 This is the protocol between ZoneTree.Sql.Server and its clients. It runs on
 [PureGate.Socket](https://github.com/PureGate/PureGate.Socket), which frames, multiplexes, flow-controls and
@@ -7,11 +7,13 @@ The code is in `src/Protocol/`, compiled into both the server and the client.
 
 ## Compatibility
 
-Protocol version 1 includes streaming imports and typed collection parameters. The client sends
-`insert.import` directly and reports any server error without retrying individual statements.
+Protocol version 2 includes streaming imports, typed collection parameters and the session's state after a
+failed statement. The client sends `insert.import` directly and reports any server error without retrying
+individual statements.
 
-The `hello` exchange selects a protocol version and any feature bits shared by both peers. An unknown
-operation fails with PureGate.Socket's `unsupported_operation`.
+The `hello` exchange selects a protocol version and any feature bits shared by both peers. Servers and clients
+speak version 2 only, so each refuses a peer of another version. An unknown operation fails with
+PureGate.Socket's `unsupported_operation`.
 
 ## Services
 
@@ -141,7 +143,7 @@ engineVersion:string maxActiveSessions:varint features:varint`.
   connection speaks, the lower of the client's and its own. A server refuses a client whose newest version is
   older than the oldest it speaks, with `Protocol`; a client refuses an answer it cannot speak.
 - `features`: the client sends the bits it understands; the server answers with those it understands too, and
-  the connection uses only those. Version 1 defines none, so both send `0`.
+  the connection uses only those. Version 2 defines none, so both send `0`.
 - A server reads a hello without its later fields (`applicationName`, `features`) as one that leaves them out,
   and skips any fields after those it knows; a client skips fields after `features`.
 - The application name is what the administrator's session list shows.
@@ -226,7 +228,7 @@ Response (after the status):
 ```text
 resultCount:int32 result* state:u8
 result = flags:u8 [columns] [batch] changes:varint lastInsertRowid:zigzag      (no Error flag)
-       = flags:u8 error                                                       (Error flag)
+       = flags:u8 error changes:varint lastInsertRowid:zigzag                 (Error flag)
 flags  = 1 columns | 2 rows | 4 more rows | 8 INSERT/UPDATE/DELETE | 16 error | 32 last statement of its item
 columns = count:varint (name:string type:u8 declaredType:string)*
 state  = 1 in an explicit transaction
@@ -237,7 +239,10 @@ state  = 1 in an explicit transaction
   stopped after it: the client reads the rest through `cursor.stream`, then sends the remaining items (with
   `start` for the rest of a script). Its `changes` then come with the stream's end. When the batch's last row
   holds references to large values, the statement stays on that row instead ([large values](#large-values)).
-- **An error** stops the execution; in an atomic execution it is the only result, and nothing stays.
+- **An error** stops the execution; in an atomic execution it is the only result, and nothing stays. Its
+  `changes` and `lastInsertRowid` are the session's after the failure, as embedded ZoneTree.Sql reports them.
+  After a failed INSERT, UPDATE or DELETE, `changes` counts the rows that a FAIL conflict kept, or is 0. A
+  failed read leaves both as they were.
 
 ### Batches of rows
 
@@ -267,7 +272,7 @@ of messages, each `kind:u8 length:int32 body`:
 | --- | --- |
 | 1 batch | A batch |
 | 2 end | `flags:u8 changes:varint lastInsertRowid:zigzag state:u8` (flag 8 for INSERT/UPDATE/DELETE) |
-| 3 error | An error |
+| 3 error | An error, then `changes:varint lastInsertRowid:zigzag state:u8` after the failure, as an execute error result and an end carry them |
 
 The server produces a batch only when PureGate.Socket's flow control lets it send more, so the client's reading
 paces the statement. Disposing the stream stops the producer.

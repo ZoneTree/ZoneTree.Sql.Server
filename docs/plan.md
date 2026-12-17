@@ -40,8 +40,10 @@ As of 2026-12-12.
   the same methods as the protocol's operations. ZoneTree.Sql parses the statements and runs them through a host
   interface (`ZoneTreeSqlSession.Administration`), and gained table-valued functions a host registers
   (`CreateTableFunction`); the wire is unchanged.
-- **Left for 1.0:** the release. The protocol is frozen at version 1, with hello negotiating versions and feature
-  bits. The soak run is postponed past the release: it is not a release blocker.
+- **Left for 1.0:** the release. hello negotiates protocol versions and feature bits. Version 2 carries the
+  session's state after a failed statement, so `changes()` reads as embedded after a failed write; clients and
+  servers speak version 2 only, as the project accepts breaking protocol changes while it is new. The soak run
+  is postponed past the release: it is not a release blocker.
 - **Releases:** ZoneTree.Sql and ZoneTree.Sql.Server stay two products in two repositories, released together at one
   version by ZoneTree.Sql's publish workflow: ZoneTree.Sql, ztsql, ZoneTree.Sql.Server and ZoneTree.Sql.Client. It
   checks out this repository next to its own and refuses to run while their versions differ, and makes each
@@ -130,7 +132,7 @@ That serves:
 | Users and roles | A `_system` database in the daemon's data root; `ztsqld init` creates the first administrator | Users and roles change transactionally, without a restart. |
 | ztsql | ztsql connects to servers too; the change lives in ZoneTree.Sql's repository | One shell for files and servers. |
 | Frameworks | `net10.0` and `net11.0`, AOT-compatible and trimmable; `ztsqld` ships as a native executable | Both dependencies are AOT-compatible already. |
-| Compatibility | A protocol version and feature bits, exchanged in `hello`. A server accepts clients one protocol version older | Clients and servers upgrade independently; later features add bits. |
+| Compatibility | A protocol version and feature bits, exchanged in `hello`. While the project is new, a breaking change raises the version and peers of another version are refused | Clients and servers of one release upgrade together; later features may add bits. |
 
 **Naming:** server types take the prefix `ZoneTreeSqlServer` in `ZoneTree.Sql.Server`; client types take
 `ZoneTreeSqlClient` in `ZoneTree.Sql.Client`.
@@ -480,7 +482,7 @@ docs/                                    plan.md, design.md, protocol.md, securi
 - **Before each phase:** a plan check-in.
 - **Every pull request:** unit tests, the allocation tests and the remote SLT smoke subset. A change that may
   affect performance shows benchmark results before and after.
-- **The protocol:** version 1 is frozen with 1.0. hello negotiates the version and feature bits, and later changes
-  follow the rules of docs/protocol.md, Compatibility: a feature bit, or a new version the server speaks beside
-  the older ones.
+- **The protocol:** hello negotiates the version and feature bits. While the project is new, a breaking change
+  raises the version and both sides refuse peers of another version (docs/protocol.md, Compatibility); a
+  compatible addition may take a feature bit.
 - **Style:** ZoneTree's conventions: `.editorconfig`, analyzers, NUnit, central package versions.
