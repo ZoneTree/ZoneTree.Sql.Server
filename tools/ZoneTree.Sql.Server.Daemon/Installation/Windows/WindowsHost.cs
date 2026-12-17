@@ -313,6 +313,8 @@ partial class WindowsHost(ServiceInstance instance) : IServiceHost
       ui.Row("Account", unit.User);
       ui.Row("Data", unit.Data);
       ui.Row("Config", unit.Root.ConfigFile);
+      ui.Row("Version", InstanceCatalog.InstalledVersion(unit) ?? "unknown");
+      InstanceCatalog.NoteOlder(ui, unit);
       ui.Command("Logs", $"{Cli.Executable} logs {Instance.Argument} --follow");
       return state == ServiceControllerStatus.Running ? 0 : 1;
     }

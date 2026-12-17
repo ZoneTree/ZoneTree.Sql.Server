@@ -1,4 +1,9 @@
+using System.Net;
+using PureGate.Socket.Handling;
 using PureGate.Socket.Protocol;
+using PureGate.Socket.Security;
+using PureGate.Socket.Transport;
+using ZoneTree.Sql.Client;
 using ZoneTree.Sql.Protocol;
 
 namespace ZoneTree.Sql.Server.Tests;
@@ -116,6 +121,50 @@ public sealed class HelloTests
     Assert.That(reader.ReadByte(), Is.EqualTo((byte)WireStatus.Error));
     var error = WireError.Read(ref reader);
     Assert.That(error.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Protocol));
-    Assert.That(error.Message, Is.EqualTo($"The server speaks protocol versions {WireProtocol.MinVersion} to {WireProtocol.Version}; the client speaks {WireProtocol.MinVersion - 1} at most."));
+    Assert.That(error.Message, Is.EqualTo($"The server runs ZoneTree.Sql.Server {WireProtocol.Release(connection.Core.ServerVersion)}, which needs protocol " +
+        $"version {WireProtocol.MinVersion} or later; the client speaks version {WireProtocol.MinVersion - 1}. Upgrade the client to the server's release."));
+    Assert.That(error.Message, Does.Not.Contain("+"), "The release, without the build's commit.");
+  }
+
+  [Test]
+  public async Task AClientRefusesAnOlderServerAndNamesItsRelease()
+  {
+    // A server of an earlier release answers hello with the older version it speaks, as the protocol asks.
+    await using var listener = new SocketListener(new SocketFabricOptions
+    {
+      Codec = SqlWireCodec.Instance,
+      Authenticator = NoSocketAuthenticator.Shared,
+      StreamFilter = NoSocketStreamFilter.Shared,
+    });
+    await listener.StartAsync(new IPEndPoint(IPAddress.Loopback, 0), new OlderServer());
+    var port = ((IPEndPoint)listener.LocalEndPoint).Port;
+    var error = Assert.ThrowsAsync<ZoneTreeSqlException>(async () =>
+        await ZoneTreeSqlClient.ConnectAsync(new ZoneTreeSqlClientOptions { Host = "127.0.0.1", Port = port }));
+    Assert.That(error.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Protocol));
+    Assert.That(error.Message, Does.StartWith($"The server runs ZoneTree.Sql.Server 1.0.0.0, which speaks protocol version {WireProtocol.MinVersion - 1}; this client ("));
+    Assert.That(error.Message, Does.EndWith($") needs version {WireProtocol.MinVersion} or later. Upgrade the server to this client's release (ztsqld upgrade)."));
+  }
+
+  sealed class OlderServer : ISocketPeerHandler
+  {
+    public IReadOnlyList<(string Service, string Operation)> ScopedRequests => [];
+
+    public ValueTask OnConnectedAsync(SocketPeer peer, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+
+    public ValueTask<SocketResponse> HandleRequestAsync(SocketPeer peer, SocketRequest request, CancellationToken cancellationToken)
+    {
+      var output = new WireBuffer();
+      output.WriteByte((byte)WireStatus.Ok);
+      output.WriteVarint(WireProtocol.MinVersion - 1UL);
+      output.WriteString("1.0.0.0+0123abcd");
+      output.WriteString("1.0.0.0");
+      output.WriteVarint(1);
+      return ValueTask.FromResult(SocketResponse.Success(SqlWireCodec.Instance, output));
+    }
+
+    public ValueTask<SocketStreamResponse> HandleStreamAsync(SocketPeer peer, SocketStreamRequest request, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(SocketStreamResponse.Failed(SocketProtocolError.UnsupportedOperation, "Not served."));
+
+    public ValueTask OnDisconnectedAsync(SocketPeer peer, Exception exception) => ValueTask.CompletedTask;
   }
 }

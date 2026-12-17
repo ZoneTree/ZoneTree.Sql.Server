@@ -530,13 +530,17 @@ class LinuxHost(ServiceInstance instance) : IServiceHost
       if (values.GetValueOrDefault("StatusText") is { Length: > 0 } status)
         ui.Row("Status", status);
     }
-    if (values.GetValueOrDefault("FragmentPath") == UnitPath && ServiceUnit.Read(Instance, UnitPath, requireManaged: false) is { } unit)
+    var unit = values.GetValueOrDefault("FragmentPath") == UnitPath ? ServiceUnit.Read(Instance, UnitPath, requireManaged: false) : null;
+    if (unit != null)
     {
       ui.Row("Account", unit.User);
       ui.Row("Data", unit.Data);
       ui.Row("Config", unit.Root.ConfigFile);
+      ui.Row("Version", InstanceCatalog.InstalledVersion(unit) ?? "unknown");
     }
     ui.Blank();
+    if (unit != null && InstanceCatalog.NoteOlder(ui, unit))
+      ui.Blank();
     ui.Command("Logs", $"{Cli.Executable} logs {Instance.Argument} --follow");
     ui.Blank();
     return state == "active" ? 0 : 1;

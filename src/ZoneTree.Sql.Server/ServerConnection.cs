@@ -142,7 +142,8 @@ sealed class ServerConnection(ServerCore core, SocketPeer peer)
     {
       output.WriteByte((byte)WireStatus.Error);
       WireError.Write(output, new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Protocol,
-          $"The server speaks protocol versions {WireProtocol.MinVersion} to {WireProtocol.Version}; the client speaks {version} at most."));
+          $"The server runs ZoneTree.Sql.Server {WireProtocol.Release(Core.ServerVersion)}, which needs protocol version {WireProtocol.MinVersion} or later; " +
+          $"the client speaks version {version}. Upgrade the client to the server's release."));
       return SocketResponse.Success(SqlWireCodec.Instance, output);
     }
     ProtocolVersion = Math.Min(version, WireProtocol.Version);

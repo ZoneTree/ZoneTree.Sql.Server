@@ -88,6 +88,27 @@ static class InstanceCatalog
     return lines.Length > 0 && lines.All(line => !line.Any(char.IsControl)) ? lines : [];
   }
 
+  /// <summary>The release an instance's executable came from, as the file beside it records; null when unknown.</summary>
+  public static string InstalledVersion(ServiceUnit unit) => Info(unit).FirstOrDefault();
+
+  /// <summary>
+  /// Points out an instance installed from an older release than this tool. An installation copies the executable,
+  /// so updating the tool leaves the instance as it was until upgrade replaces it.
+  /// </summary>
+  public static bool NoteOlder(CliTerminal ui, ServiceUnit unit)
+  {
+    var installed = InstalledVersion(unit);
+    if (!Older(installed))
+      return false;
+    ui.Note($"Instance {unit.Instance.Name} runs {installed}, older than this tool's {Cli.Version}. " +
+        "Updating the tool does not upgrade an installed instance.");
+    ui.Command("Upgrade", $"{Cli.Elevated} upgrade {unit.Instance.Argument}");
+    return true;
+  }
+
+  static bool Older(string installed) =>
+      Version.TryParse(installed, out var version) && Version.TryParse(Cli.Version, out var tool) && version < tool;
+
   public static void WriteInfo(ServiceUnit unit)
   {
     var listeners = KnownListeners(unit);
@@ -280,6 +301,7 @@ static class InstanceCatalog
   {
     var count = 0;
     var failed = false;
+    var older = new List<ServiceUnit>();
     foreach (var service in host.Discover().OrderBy(h => h.Instance.Name, StringComparer.Ordinal))
     {
       try
@@ -288,11 +310,13 @@ static class InstanceCatalog
           continue;
         var (state, pid) = service.Describe();
         var startup = service.Startup.ToString();
-        var version = Info(unit).FirstOrDefault() ?? "-";
+        var version = InstalledVersion(unit) ?? "-";
         var listen = string.Join(", ", Listeners(unit, allowSnapshot: true).Select(DaemonConfig.Describe));
         if (count++ == 0)
           ui.InstanceRow("INSTANCE", "STATUS", "STARTUP", "PID", "VERSION", "LISTEN", "DATA");
         ui.InstanceRow(unit.Instance.Name, state, startup, pid, version, listen, unit.Data);
+        if (Older(version))
+          older.Add(unit);
       }
       catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
       {
@@ -302,6 +326,11 @@ static class InstanceCatalog
     }
     if (!failed && count == 0)
       ui.Note("No installed ztsqld instances.");
+    // After the table, so each row stays on one line.
+    if (older.Count > 0)
+      ui.Blank();
+    foreach (var unit in older)
+      NoteOlder(ui, unit);
     return failed ? 1 : 0;
   }
 }

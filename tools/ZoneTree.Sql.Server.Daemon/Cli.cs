@@ -152,6 +152,9 @@ static class Cli
         if (rest.Any(arg => arg is "-h" or "--help"))
           return ui.Help("version");
         ui.VersionInfo(VersionOf(typeof(ZoneTreeSqlServer).Assembly), VersionOf(typeof(ZoneTreeSqlDatabase).Assembly));
+        // Updating the tool leaves installed instances as they were: point out those it would upgrade.
+        if (ui.Interactive)
+          ServiceCommand.NoteOlderInstances(ui);
         return 0;
       case "--help":
       case "-h":

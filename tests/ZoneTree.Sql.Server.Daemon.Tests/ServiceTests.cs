@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Runtime.Versioning;
 using System.Security.Cryptography.X509Certificates;
+using System.Text.RegularExpressions;
 using ZoneTree.Sql.Server.Tests;
 
 namespace ZoneTree.Sql.Server.Daemon.Tests;
@@ -208,6 +209,51 @@ public sealed class ServiceTests
     Assert.That(host.Started, Is.False);
     Assert.That(File.ReadAllText(unit.Root.ConfigFile), Is.EqualTo(config));
     Assert.That(Directory.GetFiles(unit.BinDir), Is.EquivalentTo(new[] { unit.Executable, unit.InfoPath }));
+  }
+
+  [Test]
+  public void InstancesStatusAndVersionPointOutAnInstanceOlderThanTheTool()
+  {
+    const string Note = "runs 1.0.0.0, older than this tool's";
+    var terminal = new CliTerminal(output, output, null, null, false, false);
+    int Notes() => output.ToString().Split(Note).Length - 1;
+    Assert.That(Install("--no-start"), Is.Zero, output.ToString());
+    // The installation records this tool's release: nothing to point out.
+    output.GetStringBuilder().Clear();
+    Assert.That(Run("instances", []), Is.Zero);
+    Assert.That(Run("status", []), Is.EqualTo(1), "Stopped.");
+    ServiceCommand.NoteOlderInstances(terminal, host);
+    Assert.That(output.ToString(), Does.Match($@"Version\s+{Regex.Escape(Cli.Version)}\n").And.Not.Contain("older than"));
+
+    // The tool was updated after the installation, which kept its own copy of the executable.
+    var info = File.ReadAllLines(unit.InfoPath);
+    info[0] = "1.0.0.0";
+    File.WriteAllLines(unit.InfoPath, info);
+    output.GetStringBuilder().Clear();
+    Assert.That(Run("instances", []), Is.Zero);
+    Assert.That(Notes(), Is.EqualTo(1), output.ToString());
+    Assert.That(output.ToString(), Does.Match(@"default\s+Stopped\s+Automatic\s+-\s+1\.0\.0\.0\s"), "The table keeps a row a line.");
+    Assert.That(Run("status", []), Is.EqualTo(1));
+    Assert.That(Notes(), Is.EqualTo(2), output.ToString());
+    ServiceCommand.NoteOlderInstances(terminal, host);
+    Assert.That(Notes(), Is.EqualTo(3), output.ToString());
+    Assert.That(output.ToString(), Does.Contain($"{Cli.Elevated} upgrade --name default"));
+
+    Assert.That(Run("upgrade", ["--non-interactive"]), Is.Zero, output.ToString());
+    Assert.That(InstanceCatalog.InstalledVersion(unit), Is.EqualTo(Cli.Version));
+    output.GetStringBuilder().Clear();
+    Assert.That(Run("instances", []), Is.Zero);
+    ServiceCommand.NoteOlderInstances(terminal, host);
+    Assert.That(output.ToString(), Does.Not.Contain("older than"));
+
+    // A newer instance, or a release that is no version number, is for the user to judge.
+    info[0] = "99.0.0.0";
+    File.WriteAllLines(unit.InfoPath, info);
+    ServiceCommand.NoteOlderInstances(terminal, host);
+    info[0] = "1.0.0-preview";
+    File.WriteAllLines(unit.InfoPath, info);
+    ServiceCommand.NoteOlderInstances(terminal, host);
+    Assert.That(output.ToString(), Does.Not.Contain("older than"));
   }
 
   [Test]

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using System.Runtime.CompilerServices;
@@ -154,6 +155,11 @@ public sealed class ZoneTreeSqlClient : IAsyncDisposable
     return nameOk && custom.Build(server);
   }
 
+  /// <summary>This client's release, which a refusal of an older server names.</summary>
+  static string ClientRelease => WireProtocol.Release(
+      typeof(ZoneTreeSqlClient).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+      ?? typeof(ZoneTreeSqlClient).Assembly.GetName().Version?.ToString() ?? "unknown");
+
   async ValueTask HelloAsync(CancellationToken cancellationToken)
   {
     var peer = await PeerAsync(cancellationToken).ConfigureAwait(false);
@@ -164,10 +170,15 @@ public sealed class ZoneTreeSqlClient : IAsyncDisposable
     var result = await RequestAsync(peer, WireProtocol.Service, WireProtocol.Hello, request, cancellationToken).ConfigureAwait(false);
     var reader = OpenResponse(result.Payload.Span);
     var version = reader.ReadCount();
-    // A server speaks the client's version when the client's is the lower; any other answer is one this client cannot read.
-    if (version is < WireProtocol.MinVersion or > WireProtocol.Version)
+    // A server answers with the lower of its newest version and the client's. A lower answer than this client speaks
+    // comes from an older server; the server's release follows the version in every version's answer.
+    if (version < WireProtocol.MinVersion)
       throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Protocol,
-          $"The server answered with protocol version {version}; this client speaks versions {WireProtocol.MinVersion} to {WireProtocol.Version}.");
+          $"The server runs ZoneTree.Sql.Server {WireProtocol.Release(reader.ReadString())}, which speaks protocol version {version}; " +
+          $"this client ({ClientRelease}) needs version {WireProtocol.MinVersion} or later. Upgrade the server to this client's release (ztsqld upgrade).");
+    if (version > WireProtocol.Version)
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Protocol,
+          $"The server answered with protocol version {version}, newer than this client's {WireProtocol.Version}.");
     ProtocolVersion = version;
     ServerVersion = reader.ReadString();
     EngineVersion = reader.ReadString();

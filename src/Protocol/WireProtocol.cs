@@ -17,6 +17,13 @@ static class WireProtocol
   /// <summary>The features this build understands, which hello offers: those both sides understand are used.</summary>
   public const WireFeatures Features = WireFeatures.None;
 
+  /// <summary>A release as people read it: an informational version without the commit a build adds after '+'.</summary>
+  public static string Release(string version)
+  {
+    var plus = version.IndexOf('+');
+    return plus < 0 ? version : version[..plus];
+  }
+
   /// <summary>The default TCP port: "ZONE" on a phone keypad; unassigned in IANA's registry.</summary>
   public const int DefaultPort = 9663;
 

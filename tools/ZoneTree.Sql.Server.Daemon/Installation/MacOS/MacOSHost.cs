@@ -227,9 +227,11 @@ sealed class MacOSHost(ServiceInstance instance) : IServiceHost
       ui.Row("Startup", Startup.ToString());
       ui.Row("Registration", Registration);
       ui.Row("Executable", unit.Executable);
+      ui.Row("Version", InstanceCatalog.InstalledVersion(unit) ?? "unknown");
       ui.Row("Account", unit.User);
       ui.Row("Data", unit.Data);
       ui.Row("Log", Job.LogFile);
+      InstanceCatalog.NoteOlder(ui, unit);
       return ready ? 0 : 1;
     }
     using var change = BeginChange();

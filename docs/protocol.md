@@ -141,7 +141,8 @@ engineVersion:string maxActiveSessions:varint features:varint`.
 
 - `version`: the client sends the newest protocol version it speaks; the server answers with the one the
   connection speaks, the lower of the client's and its own. A server refuses a client whose newest version is
-  older than the oldest it speaks, with `Protocol`; a client refuses an answer it cannot speak.
+  older than the oldest it speaks, with `Protocol`; a client refuses an answer it cannot speak. A refusal of an
+  older peer names the server's release and the side to upgrade.
 - `features`: the client sends the bits it understands; the server answers with those it understands too, and
   the connection uses only those. Version 2 defines none, so both send `0`.
 - A server reads a hello without its later fields (`applicationName`, `features`) as one that leaves them out,

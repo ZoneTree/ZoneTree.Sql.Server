@@ -106,6 +106,40 @@ static class ServiceCommand
     }
   }
 
+  /// <summary>
+  /// version's note of each installed instance older than this tool. Discovery reads registrations without privileges;
+  /// an instance it cannot read is left for instances and status to explain.
+  /// </summary>
+  public static void NoteOlderInstances(CliTerminal ui, IServiceHost host = null)
+  {
+    List<IServiceHost> services;
+    try
+    {
+      services = [.. (host ?? HostFor(ServiceInstance.Default)).Discover().OrderBy(h => h.Instance.Name, StringComparer.Ordinal)];
+    }
+    catch (Exception e) when (Unreadable(e))
+    {
+      return;
+    }
+    var noted = false;
+    foreach (var service in services)
+    {
+      try
+      {
+        if (service.Read(preview: true, discovery: true) is { } unit && InstanceCatalog.NoteOlder(ui, unit))
+          noted = true;
+      }
+      catch (Exception e) when (Unreadable(e))
+      {
+      }
+    }
+    if (noted)
+      ui.Blank();
+  }
+
+  static bool Unreadable(Exception e) => e is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException
+      or Win32Exception or System.Security.SecurityException;
+
   static IServiceHost HostFor(ServiceInstance instance) =>
       OperatingSystem.IsLinux() ? new LinuxHost(instance) :
       OperatingSystem.IsWindows() ? new WindowsHost(instance) :

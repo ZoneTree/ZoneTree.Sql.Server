@@ -594,6 +594,9 @@ dotnet tool update --global ZoneTree.Sql.Server.Daemon
 
 For a foreground server, stop and start it with the updated tool.
 For a service, run `upgrade` from the updated tool to replace the service copy.
+Updating the tool does not change an installed service: until you upgrade it,
+`ztsqld version`, `instances` and `status` point out that it runs an older
+release, and a client of a release with a newer protocol refuses to connect to it.
 The examples update `default`. Add `--name analytics` to each `upgrade` and
 `status` command to update and check that instance instead. Repeat for each
 instance you want to update.
