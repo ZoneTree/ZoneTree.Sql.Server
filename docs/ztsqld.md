@@ -294,7 +294,10 @@ ready. Windows is configured to restart it after an unexpected process failure.
 
 ### Linux service
 
-For a global .NET tool, use the full tool path with `sudo`. This selects the intended version even when the administrator has a different PATH.
+For a global .NET tool, use the full tool path with `sudo`. `sudo` searches only
+system directories, so `sudo ztsqld` does not find a tool in `~/.dotnet/tools`.
+Run a command without `sudo` in a terminal and ztsqld offers to run it with
+`sudo` itself, using the same executable.
 
 ```bash
 ztsqld install --dry-run
@@ -505,9 +508,10 @@ Add `--name <name>` to any single-service command from `install` through
 | `ztsqld --version` | Show the daemon, server and engine versions of the invoked executable. |
 | `ztsqld <command> --help` | Show options, defaults and examples for a command. |
 
-Use an elevated PowerShell or `sudo` for service changes. `--no-color` and
-`NO_COLOR` disable terminal colors. Redirected foreground output contains
-timestamped log lines. The CLI normally returns `0` on success, `1` on
+Use an elevated PowerShell or `sudo` for service changes. On Linux and macOS, a
+service command run without root in a terminal offers to run itself with `sudo`.
+`--no-color` and `NO_COLOR` disable terminal colors. Redirected foreground output
+contains timestamped log lines. The CLI normally returns `0` on success, `1` on
 operational failure and `2` for invalid arguments or configuration.
 
 ## Configuration

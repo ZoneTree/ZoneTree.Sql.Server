@@ -516,7 +516,7 @@ class LinuxHost(ServiceInstance instance) : IServiceHost
     }
     var values = Properties();
     if (values["LoadState"] == "not-found")
-      return ui.Failure("status", $"Instance {Instance.Name} is not installed.", example: $"sudo {Cli.Executable} install {Instance.Argument}");
+      return ui.Failure("status", $"Instance {Instance.Name} is not installed.", example: $"{Cli.Elevated} install {Instance.Argument}");
     var state = values.GetValueOrDefault("ActiveState", "unknown");
     ui.Title($"Service status  ·  Linux / systemd  ·  {Instance.Name}");
     ui.Row("Instance", Instance.Name);

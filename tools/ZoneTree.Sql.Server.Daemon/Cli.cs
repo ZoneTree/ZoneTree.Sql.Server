@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace ZoneTree.Sql.Server.Daemon;
@@ -21,6 +23,52 @@ static class Cli
   public static string Executable { get; } = Invocation();
 
   public static string Elevate => OperatingSystem.IsWindows() ? "" : "sudo ";
+
+  // sudo replaces PATH with its secure_path, which holds system directories only. A name found through a per-user
+  // directory, such as ~/.dotnet/tools, needs its full path.
+  static readonly string[] SudoPath = ["/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin", "/snap/bin"];
+
+  /// <summary>
+  /// This executable for a command that needs administrator rights: on Linux and macOS, sudo and the executable as
+  /// sudo finds it.
+  /// </summary>
+  public static string Elevated { get; } = OperatingSystem.IsWindows() ? Executable : "sudo " +
+      SudoInvocation(Executable, Environment.ProcessPath, File.Exists);
+
+  public static string SudoInvocation(string executable, string processPath, Func<string, bool> exists)
+  {
+    if (executable != "ztsqld" || processPath == null)
+      return executable;
+    // A .NET tool runs from its store. Its command is the link beside the store, which tool updates keep.
+    var store = processPath.IndexOf("/.store/zonetree.sql.server.daemon/", StringComparison.OrdinalIgnoreCase);
+    var file = store > 0 && exists(processPath[..store] + "/ztsqld") ? processPath[..store] + "/ztsqld" : processPath;
+    if (Path.GetFileName(file) != "ztsqld")
+      return executable;
+    return SudoPath.Contains(Path.GetDirectoryName(file)) ? executable : Quote(file);
+  }
+
+  /// <summary>Whether a command that needs root can offer to run this executable again through sudo.</summary>
+  public static bool CanRunWithSudo => !OperatingSystem.IsWindows() && IsNative && Environment.ProcessPath != null &&
+      File.Exists("/usr/bin/sudo");
+
+  /// <summary>
+  /// Runs this executable again with the same arguments through sudo, on this terminal: sudo asks for the password,
+  /// then the command and its prompts continue as root. Returns its exit code.
+  /// </summary>
+  public static int RunWithSudo(string[] args)
+  {
+    var start = new ProcessStartInfo("/usr/bin/sudo") { UseShellExecute = false };
+    start.ArgumentList.Add("--");
+    start.ArgumentList.Add(Environment.ProcessPath);
+    foreach (var arg in args)
+      start.ArgumentList.Add(arg);
+    // Ctrl+C reaches both processes. The elevated one handles it; this one waits for it to end.
+    using var interrupt = PosixSignalRegistration.Create(PosixSignal.SIGINT, context => context.Cancel = true);
+    using var quit = PosixSignalRegistration.Create(PosixSignal.SIGQUIT, context => context.Cancel = true);
+    using var process = Process.Start(start);
+    process.WaitForExit();
+    return process.ExitCode;
+  }
 
   static string Invocation()
   {

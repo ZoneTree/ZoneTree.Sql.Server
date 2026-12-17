@@ -42,6 +42,21 @@ public sealed class InstanceTests
     Assert.That(Paths(job).Intersect(Paths(other), StringComparer.OrdinalIgnoreCase), Is.Empty);
   }
 
+  const string Store = "/.store/zonetree.sql.server.daemon/1.0.8/zonetree.sql.server.daemon.linux-x64/1.0.8/tools/any/linux-x64/ztsqld";
+
+  // sudo searches only its secure_path, never a per-user directory such as ~/.dotnet/tools.
+  [TestCase("ztsqld", "/home/u/.dotnet/tools" + Store, "/home/u/.dotnet/tools/ztsqld", ExpectedResult = "/home/u/.dotnet/tools/ztsqld")]
+  [TestCase("ztsqld", "/opt/my tools" + Store, "/opt/my tools/ztsqld", ExpectedResult = "'/opt/my tools/ztsqld'")]
+  [TestCase("ztsqld", "/home/u/.dotnet/tools" + Store, null, ExpectedResult = "/home/u/.dotnet/tools" + Store)]
+  [TestCase("ztsqld", "/home/u/bin/ztsqld", null, ExpectedResult = "/home/u/bin/ztsqld")]
+  [TestCase("ztsqld", "/usr/local/bin/ztsqld", null, ExpectedResult = "ztsqld")]
+  [TestCase("./ztsqld", "/srv/release/ztsqld", null, ExpectedResult = "./ztsqld")]
+  [TestCase("ztsqld", "/usr/lib/dotnet/dotnet", null, ExpectedResult = "ztsqld")]
+  [TestCase("ztsqld", null, null, ExpectedResult = "ztsqld")]
+  [Platform(Exclude = "Win")]
+  public string SudoRunsTheToolThroughAPathItFinds(string executable, string processPath, string link) =>
+      Cli.SudoInvocation(executable, processPath, path => path == link);
+
   [Test]
   public void InstallHelpShowsDefaultsForTheSelectedInstance()
   {

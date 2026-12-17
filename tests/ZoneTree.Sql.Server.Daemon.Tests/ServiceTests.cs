@@ -334,6 +334,35 @@ public sealed class ServiceTests
   }
 
   [Test]
+  public void WithoutRootATerminalOffersToRunTheSameCommandThroughSudo()
+  {
+    Assert.That(Install("--no-start"), Is.Zero, output.ToString());
+    host.Root = false;
+    string[] ran = null;
+    var tty = Script("", "n");
+    tty.Sudo = args =>
+    {
+      ran = args;
+      return 7;
+    };
+    Assert.That(Run("disable", ["--name", "default"], tty), Is.EqualTo(7), output.ToString());
+    Assert.That(ran, Is.EqualTo(new[] { "disable", "--name", "default" }));
+    Assert.That(output.ToString(), Does.Contain("Run it with sudo now?"));
+    ran = null;
+    Assert.That(Run("autostart", ["off"], tty), Is.EqualTo(1));
+    Assert.That(ran, Is.Null);
+    Assert.That(output.ToString(), Does.Contain($"{Cli.Elevated} autostart off"));
+    output.GetStringBuilder().Clear();
+    var batch = new CliTerminal(output, output, () => throw new AssertionException("unexpected input"), null, false, false)
+    {
+      Sudo = _ => throw new AssertionException("sudo without a terminal")
+    };
+    Assert.That(Run("enable", [], batch), Is.EqualTo(1));
+    Assert.That(output.ToString(), Does.Contain($"{Cli.Elevated} enable").And.Not.Contain("sudo now"));
+    Assert.That(File.Exists(host.DisabledPath), Is.False);
+  }
+
+  [Test]
   public void WithoutRootPreviewsRunAndChangesAreRefused()
   {
     host.Root = false;

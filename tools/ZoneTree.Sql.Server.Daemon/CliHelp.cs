@@ -65,7 +65,7 @@ sealed partial class CliTerminal
       Section(OperatingSystem.IsWindows() ? "Windows service" : "macOS service");
       Example($"{exe} install --dry-run");
       Example($"{exe} status");
-      Example($"{(OperatingSystem.IsMacOS() ? Cli.Elevate : "")}{exe} logs --follow");
+      Example($"{(OperatingSystem.IsMacOS() ? Cli.Elevated : exe)} logs --follow");
     }
     else if (OperatingSystem.IsLinux() && Cli.IsNative)
     {
@@ -73,12 +73,12 @@ sealed partial class CliTerminal
       {
         Section("Manage the service");
         Example($"{exe} status");
-        Example($"{(OperatingSystem.IsMacOS() ? Cli.Elevate : "")}{exe} logs --follow");
+        Example($"{(OperatingSystem.IsMacOS() ? Cli.Elevated : exe)} logs --follow");
       }
       else
       {
         Section("Install as a service");
-        Example($"{Cli.Elevate}{exe} install");
+        Example($"{Cli.Elevated} install");
       }
     }
     if (Cli.IsNative)
@@ -172,8 +172,8 @@ sealed partial class CliTerminal
         Section("Interactive setup");
         if (windows)
           Detail("Open PowerShell as Administrator.");
-        Example($"{Cli.Elevate}{exe} install");
-        Example($"{Cli.Elevate}{exe} install --name analytics --listen 127.0.0.1:9664");
+        Example($"{Cli.Elevated} install");
+        Example($"{Cli.Elevated} install --name analytics --listen 127.0.0.1:9664");
         Blank();
         Detail("At the service name prompt, press Enter for default or type a name. Pass --name to skip this prompt.");
         Detail("Omit --listen to select an available loopback port automatically.");
@@ -221,14 +221,14 @@ sealed partial class CliTerminal
           Detail("Use root-owned parent directories. The account needs read access to TLS files.");
           Detail("Omit administrator and listener options when reusing an existing data directory.");
           Section("Unattended setup");
-          Example($"{Cli.Elevate}{exe} install --non-interactive --admin-password-file /private/etc/ztsqld.password");
+          Example($"{Cli.Elevated} install --non-interactive --admin-password-file /private/etc/ztsqld.password");
         }
         else
         {
           Detail("A new data directory uses mode 0750. The account needs access through parent directories, read and write access to the data, and readable TLS files.");
           Detail("To reuse existing data, omit administrator and listener options. For socket activation, use the manual systemd units.");
           Section("Unattended setup");
-          Example($"{Cli.Elevate}{exe} install --non-interactive \\");
+          Example($"{Cli.Elevated} install --non-interactive \\");
           Example("  --admin-password-file /run/secrets/ztsqld");
         }
         break;
@@ -236,7 +236,7 @@ sealed partial class CliTerminal
       case "upgrade":
         Title($"Upgrade the {service}");
         Section("From the new release");
-        Example($"{Cli.Elevate}{exe} upgrade");
+        Example($"{Cli.Elevated} upgrade");
         Blank();
         Detail("Drain a running server, replace its executable and wait for it to report ready. A stopped service stays stopped.");
         Detail("Back up the data first. If startup fails, rollback restores the previous executable only.");
@@ -245,12 +245,12 @@ sealed partial class CliTerminal
       case "uninstall":
         Title($"Remove the {service}");
         Section("Keep your data");
-        Example($"{Cli.Elevate}{exe} uninstall");
+        Example($"{Cli.Elevated} uninstall");
         Blank();
         Detail(windows ? "Remove the service registration and executable. Keep databases, configuration and backups."
             : "Stop the service and remove the registration and executable. Keep the service account, databases, configuration and backups.");
         Section("Erase the data directory");
-        Example($"{Cli.Elevate}{exe} uninstall --purge");
+        Example($"{Cli.Elevated} uninstall --purge");
         Blank();
         Note("Permanently deletes all data, including backups.");
         Detail(windows ? "Type the exact directory path to confirm. Purge refuses links, junctions and mounted directories."
@@ -260,8 +260,7 @@ sealed partial class CliTerminal
       case "start" or "stop" or "restart" or "status" or "logs":
         Title(ServicePlatform);
         Section("Usage");
-        var sudo = topic == "status" || topic == "logs" && !mac ? "" : Cli.Elevate;
-        Example($"{sudo}{exe} {topic}");
+        Example($"{(topic == "status" || topic == "logs" && !mac ? exe : Cli.Elevated)} {topic}");
         Blank();
         Detail(topic switch
         {
@@ -275,7 +274,7 @@ sealed partial class CliTerminal
         if (topic == "logs")
         {
           Section("Follow live");
-          Example($"{(OperatingSystem.IsMacOS() ? Cli.Elevate : "")}{exe} logs --follow");
+          Example($"{(OperatingSystem.IsMacOS() ? Cli.Elevated : exe)} logs --follow");
           Detail("Press Ctrl+C to stop following.");
         }
         break;
@@ -283,8 +282,8 @@ sealed partial class CliTerminal
       case "autostart":
         Title(ServicePlatform);
         Section("Usage");
-        Example($"{Cli.Elevate}{exe} autostart on");
-        Example($"{Cli.Elevate}{exe} autostart off");
+        Example($"{Cli.Elevated} autostart on");
+        Example($"{Cli.Elevated} autostart off");
         Blank();
         Detail("Start the server at boot, or only on start. A running server keeps running. For a disabled service, the setting applies once it is enabled.");
         break;
@@ -292,7 +291,7 @@ sealed partial class CliTerminal
       case "disable" or "enable":
         Title(ServicePlatform);
         Section("Usage");
-        Example($"{Cli.Elevate}{exe} {topic}");
+        Example($"{Cli.Elevated} {topic}");
         Blank();
         Detail(topic == "disable"
             ? "Block every start until enable: at boot, by start or restart, and after a crash. A running server drains and stops as with stop. Data and settings stay."
@@ -314,7 +313,7 @@ sealed partial class CliTerminal
     {
       Section("Instance");
       Item("--name <name>", "Select a service [default]. Names are case-insensitive. Use letters A-Z, digits, dots, underscores or hyphens. Start with a letter or digit.");
-      Example($"{(topic == "status" || topic == "logs" && !mac ? "" : Cli.Elevate)}{exe} {topic}{(topic == "autostart" ? " on" : "")} --name analytics");
+      Example($"{(topic == "status" || topic == "logs" && !mac ? exe : Cli.Elevated)} {topic}{(topic == "autostart" ? " on" : "")} --name analytics");
     }
     if (topic is "install" or "upgrade" or "uninstall")
     {

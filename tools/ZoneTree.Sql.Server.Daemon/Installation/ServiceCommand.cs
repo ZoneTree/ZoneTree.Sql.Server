@@ -59,7 +59,7 @@ static class ServiceCommand
         throw new ArgumentException("The selected service does not match --name.");
       if (command is "start" or "restart" && host.Read(preview: true) != null && host.Startup == ServiceStartup.Disabled)
         return terminal.Failure(command, $"Instance {instance.Name} is disabled. Enable it, then start it.",
-            example: $"{Cli.Elevate}{Cli.Executable} enable {instance.Argument}");
+            example: $"{Cli.Elevated} enable {instance.Argument}");
       if (command is "start" or "stop" or "restart" or "logs" or "status")
         return host.Manage(command, options.Switch("follow"), terminal);
       if (command == "autostart" && autostart == null)
@@ -79,7 +79,7 @@ static class ServiceCommand
       if (command == "install")
         host.Install(options, installed, terminal, environment);
       else if (installed == null)
-        return terminal.Failure(command, $"Instance {host.Instance.Name} is not installed.", example: $"{Cli.Elevate}{Cli.Executable} install {host.Instance.Argument}");
+        return terminal.Failure(command, $"Instance {host.Instance.Name} is not installed.", example: $"{Cli.Elevated} install {host.Instance.Argument}");
       else if (command == "upgrade")
         ServiceInstaller.Upgrade(host, terminal, installed, options.DryRun);
       else
@@ -112,7 +112,7 @@ static class ServiceCommand
     using var change = host.BeginChange();
     if (host.Read(preview: false) == null)
       return ui.Failure(command, $"Instance {instance.Name} is not installed.",
-          example: $"{Cli.Elevate}{Cli.Executable} install {instance.Argument}");
+          example: $"{Cli.Elevated} install {instance.Argument}");
     var before = host.Startup;
     ui.Title($"{instance.Name}");
     switch (command)
@@ -124,7 +124,7 @@ static class ServiceCommand
         ui.Step(host.Active ? "Draining active sessions…" : "Disabling the service…", host.Disable,
             "Disabled the service. Nothing starts it until enable");
         ui.Finish("Service disabled.");
-        ui.Command("Enable", $"{Cli.Elevate}{Cli.Executable} enable {instance.Argument}");
+        ui.Command("Enable", $"{Cli.Elevated} enable {instance.Argument}");
         return 0;
       case "enable" when before != ServiceStartup.Disabled:
         ui.Finish($"Already enabled. Startup is {before.ToString().ToLowerInvariant()}.");
@@ -134,7 +134,7 @@ static class ServiceCommand
         ui.Done($"Enabled the service. Startup is {host.Startup.ToString().ToLowerInvariant()}");
         ui.Finish("Service enabled.");
         if (!host.Active)
-          ui.Command("Start", $"{Cli.Elevate}{Cli.Executable} start {instance.Argument}");
+          ui.Command("Start", $"{Cli.Elevated} start {instance.Argument}");
         return 0;
       default:
         host.SetAutostart(on);

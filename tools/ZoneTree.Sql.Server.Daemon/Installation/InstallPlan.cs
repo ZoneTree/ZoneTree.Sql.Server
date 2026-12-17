@@ -216,7 +216,7 @@ sealed record InstallPlan(ServiceUnit Unit, ConfigFileModel Configuration, strin
     var exe = Cli.Executable;
     var name = Unit.Instance.Argument;
     if (!Start)
-      ui.Command("Start", $"{Cli.Elevate}{exe} start {name}");
+      ui.Command("Start", $"{Cli.Elevated} start {name}");
     if (Configuration != null)
     {
       var user = Uri.EscapeDataString(Admin);
@@ -237,7 +237,7 @@ sealed record InstallPlan(ServiceUnit Unit, ConfigFileModel Configuration, strin
         ui.Command("Connect", $"ztsql 'zt+unix://{user}@{Uri.EscapeDataString(socket.ToString()).Replace("%2F", "/")}?database=main'");
     }
     ui.Command("Status", $"{exe} status {name}");
-    ui.Command("Logs", $"{(OperatingSystem.IsMacOS() ? Cli.Elevate : "")}{exe} logs {name} --follow");
+    ui.Command("Logs", $"{(OperatingSystem.IsMacOS() ? Cli.Elevated : exe)} logs {name} --follow");
     ui.Row("Config", Unit.Root.ConfigFile);
   }
 

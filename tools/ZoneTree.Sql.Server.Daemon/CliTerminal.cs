@@ -9,6 +9,9 @@ sealed partial class CliTerminal(TextWriter output, TextWriter errors, Func<stri
   public bool Interactive => interactive;
   bool titled;
 
+  /// <summary>Runs this executable again through sudo with the given arguments; null where that is not offered.</summary>
+  public Func<string[], int> Sudo { get; set; } = Cli.CanRunWithSudo ? Cli.RunWithSudo : null;
+
   public static CliTerminal ConsoleTerminal(bool batch, bool noColor, Func<string, string> env) =>
       new(Console.Out, Console.Error, Console.ReadLine, Cli.Prompt, !batch && !Console.IsInputRedirected && !Console.IsOutputRedirected,
           !noColor && !Console.IsOutputRedirected && env("NO_COLOR") == null && env("TERM") != "dumb");
@@ -103,7 +106,7 @@ sealed partial class CliTerminal(TextWriter output, TextWriter errors, Func<stri
       "start" => "Starting", "stop" => "Stopping", "logs" => "Reading logs for", "enable" => "Enabling",
       "disable" => "Disabling", "autostart" => "Changing the boot setting of", _ => "Restarting"
     };
-    var invocation = $"{Cli.Executable} {command}" + string.Concat(args.Select(arg => " " + Cli.Quote(arg)));
+    var arguments = $" {command}" + string.Concat(args.Select(arg => " " + Cli.Quote(arg)));
     if (interactive && !Console.IsErrorRedirected)
       ui.Title();
     ui.Blank();
@@ -115,12 +118,19 @@ sealed partial class CliTerminal(TextWriter output, TextWriter errors, Func<stri
       else
         ui.Detail("Your databases and configuration will be kept.");
     }
+    // In a terminal, run the same command as root now: sudo asks for the password, and the command goes on there.
+    if (interactive && Sudo != null && !OperatingSystem.IsWindows())
+    {
+      ui.Blank();
+      if (Confirm("Run it with sudo now?"))
+        return Sudo([command, .. args]);
+    }
     ui.Blank();
     if (command is "install" or "uninstall" or "upgrade")
-      ui.Command("Preview", $"{invocation} --dry-run");
+      ui.Command("Preview", $"{Cli.Executable}{arguments} --dry-run");
     if (OperatingSystem.IsWindows())
       ui.Detail("Open PowerShell as Administrator and run the command there.");
-    ui.Command(command == "uninstall" ? "Remove" : "Run", $"{Cli.Elevate}{invocation}");
+    ui.Command(command == "uninstall" ? "Remove" : "Run", $"{Cli.Elevated}{arguments}");
     ui.Blank();
     return 1;
   }
