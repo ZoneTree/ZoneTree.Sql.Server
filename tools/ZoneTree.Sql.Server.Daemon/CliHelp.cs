@@ -375,6 +375,14 @@ sealed partial class CliTerminal
     Section("Single-file storage");
     Example("ZTSQLD_STORAGE_SINGLE_FILE_JOURNAL_SIZE=4MiB");
     StorageOptions(typeof(SingleFileModel), "storage.singleFile");
+    Section("ZoneTree disk segments");
+    Detail("ZoneTree's DiskSegmentOptions, under ZoneTree's names: ZoneTree's documentation describes them. Times are hh:mm:ss.");
+    Example("ZTSQLD_STORAGE_DISK_SEGMENT_OPTIONS_KEY_CACHE_SIZE=4096");
+    StorageOptions(typeof(DiskSegmentOptionsModel), "storage.diskSegmentOptions");
+    Section("ZoneTree maintainer");
+    Detail("ZoneTree's maintainer settings, under ZoneTree's names: merges, cache cleanup and periodic compaction.");
+    Example("ZTSQLD_STORAGE_MAINTAINER_OPTIONS_PERIODIC_COMPACTION_INTERVAL=00:30:00");
+    StorageOptions(typeof(MaintainerOptionsModel), "storage.maintainerOptions");
     Section("Service and shutdown");
     if (OperatingSystem.IsWindows())
       Detail("A Windows service reports ready once listening. Stopping the service drains active sessions.");
@@ -400,21 +408,28 @@ sealed partial class CliTerminal
     var prefix = JsonNamingPolicy.KebabCaseLower.ConvertName(section.Replace('.', '-')) + "-";
     foreach (var property in ConfigJson.Default.GetTypeInfo(model).Properties)
     {
-      if (property.PropertyType == typeof(SingleFileModel))
+      // Nested settings have sections of their own.
+      if (property.PropertyType == typeof(SingleFileModel) || property.PropertyType == typeof(DiskSegmentOptionsModel)
+          || property.PropertyType == typeof(MaintainerOptionsModel))
         continue;
       var flag = prefix + JsonNamingPolicy.KebabCaseLower.ConvertName(property.Name);
-      var value = flag switch
-      {
-        "storage-synchronous" => "off|normal|full",
-        "storage-write-concurrency" => "optimistic|serialized",
-        "storage-compress-disk-segments" or "storage-ingest-large-transactions" => "true|false",
-        "storage-auto-sync-interval-ms" or "storage-busy-timeout-ms" => "ms",
-        "storage-checkpoint-interval-seconds" => "seconds",
-        "storage-mutable-segment-max-item-count" or "storage-sparse-array-step-size" or "storage-key-cache-size"
-            or "storage-value-cache-size" or "storage-row-cache-size" or "storage-parallel-scan-threshold" => "n",
-        _ => "size"
-      };
-      Item($"--{flag} <{value}>", section + "." + property.Name, 46);
+      Item($"--{flag} <{ValueOf(flag, property)}>", section + "." + property.Name, 46);
     }
   }
+
+  /// <summary>What a flag takes: its words, else what its type takes.</summary>
+  static string ValueOf(string flag, System.Text.Json.Serialization.Metadata.JsonPropertyInfo property) => flag switch
+  {
+    "storage-synchronous" => "off|normal|full",
+    "storage-write-concurrency" => "optimistic|serialized",
+    "storage-disk-segment-options-mode" => string.Join('|', Enum.GetNames<ZoneTree.Options.DiskSegmentMode>()),
+    "storage-disk-segment-options-compression-method" => string.Join('|', Enum.GetNames<ZoneTree.Options.CompressionMethod>()),
+    _ when property.CustomConverter is ByteSize => "size",
+    _ when property.PropertyType == typeof(bool?) => "true|false",
+    _ when property.PropertyType == typeof(TimeSpan?) => "hh:mm:ss",
+    _ when property.PropertyType == typeof(int?) || property.PropertyType == typeof(long?) => "n",
+    _ when property.Name.EndsWith("Ms", StringComparison.Ordinal) => "ms",
+    _ when property.Name.EndsWith("Seconds", StringComparison.Ordinal) => "seconds",
+    _ => "number",
+  };
 }

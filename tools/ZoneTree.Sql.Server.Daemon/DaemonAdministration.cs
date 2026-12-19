@@ -38,7 +38,7 @@ sealed class DaemonAdministration(DataRoot root, SystemDatabase system, StorageS
   {
     if (!opened.TryRemove(database, out var entry))
       throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, $"The daemon did not open the database '{name}'.");
-    database.CancelMerges();
+    database.Maintenance.TryCancelBackgroundThreads();
     database.Dispose();
     if (entry.SingleFile)
       File.Delete(entry.Path);

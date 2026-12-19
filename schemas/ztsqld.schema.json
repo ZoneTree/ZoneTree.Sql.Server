@@ -105,10 +105,6 @@
           "description": "Milliseconds between periodic log syncs. Zero leaves syncs to the synchronous setting.",
           "type": "number", "minimum": 0, "maximum": 2147483647, "default": 0
         },
-        "checkpointIntervalSeconds": {
-          "description": "Seconds between periodic checkpoints. Zero disables them.",
-          "type": "number", "minimum": 0, "maximum": 2147483.647, "default": 3600
-        },
         "writeConcurrency": {
           "description": "Allow concurrent optimistic writers or serialize writes.",
           "enum": ["optimistic", "serialized"], "default": "optimistic"
@@ -116,34 +112,6 @@
         "busyTimeoutMs": {
           "description": "Milliseconds a writer waits for another writer. Zero returns immediately.",
           "type": "number", "minimum": 0, "maximum": 2147483647, "default": 5000
-        },
-        "mutableSegmentMaxItemCount": {
-          "description": "Record limit of the active in-memory segment.",
-          "type": "integer", "minimum": 1, "maximum": 2147483647, "default": 1000000
-        },
-        "sparseArrayStepSize": {
-          "description": "Keep one in-memory search entry for every N disk records.",
-          "type": "integer", "minimum": 1, "maximum": 2147483647, "default": 64
-        },
-        "compressDiskSegments": {
-          "description": "Compress disk segments with Zstd.",
-          "type": "boolean", "default": true
-        },
-        "compressionBlockSize": {
-          "description": "Compressed block size from 1 MiB to 64 MiB.",
-          "oneOf": [
-            { "type": "integer", "minimum": 1048576, "maximum": 67108864 },
-            { "$ref": "#/definitions/sizeString" }
-          ],
-          "default": "4MiB"
-        },
-        "keyCacheSize": {
-          "description": "Key cache entries per disk segment part.",
-          "type": "integer", "minimum": 1, "maximum": 2147483647, "default": 1024
-        },
-        "valueCacheSize": {
-          "description": "Value cache entries per disk segment part.",
-          "type": "integer", "minimum": 1, "maximum": 2147483647, "default": 1024
         },
         "rowCacheSize": {
           "description": "Rows and index entries cached for key lookups. Zero disables the cache.",
@@ -173,6 +141,16 @@
           "description": "Memory a statement plan may retain between executions. Zero removes the limit.",
           "allOf": [{ "$ref": "#/definitions/bytes" }], "default": "16MiB"
         },
+        "mutableSegmentMaxItemCount": {
+          "description": "ZoneTree's MutableSegmentMaxItemCount: records in memory before the mutable segment moves forward.",
+          "type": "integer", "maximum": 2147483647, "default": 1000000
+        },
+        "diskSegmentMaxItemCount": {
+          "description": "ZoneTree's DiskSegmentMaxItemCount: a merge that makes the disk segment larger moves it into the bottom segments.",
+          "type": "integer", "maximum": 2147483647, "default": 20000000
+        },
+        "diskSegmentOptions": { "$ref": "#/definitions/diskSegmentOptions" },
+        "maintainerOptions": { "$ref": "#/definitions/maintainerOptions" },
         "singleFile": { "$ref": "#/definitions/singleFile" }
       }
     },
@@ -229,6 +207,112 @@
         "punchThreshold": {
           "description": "Minimum freed extent size for hole punching. Zero disables it.",
           "allOf": [{ "$ref": "#/definitions/bytes" }], "default": 0
+        }
+      }
+    },
+    "timeSpan": {
+      "description": "A time as hh:mm:ss, with optional days and fractions of a second, for example 00:00:10 or 1.00:00:00.",
+      "type": "string", "pattern": "^-?(?:[0-9]+\\.)?[0-9]{1,2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,7})?$"
+    },
+    "diskSegmentOptions": {
+      "description": "ZoneTree's DiskSegmentOptions under ZoneTree's names, as ZoneTree documents them. ZoneTree checks their ranges when a database opens.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "description": "One file per disk segment, or parts that a merge can reuse.",
+          "enum": ["MultiPartDiskSegment", "SingleDiskSegment"], "default": "MultiPartDiskSegment"
+        },
+        "compressionMethod": {
+          "description": "The compression of disk blocks.",
+          "enum": ["Zstd", "None"], "default": "Zstd"
+        },
+        "compressionLevel": {
+          "description": "The compression level.",
+          "type": "integer", "default": 1
+        },
+        "compressionBlockSize": {
+          "description": "The size of a compressed block.",
+          "allOf": [{ "$ref": "#/definitions/bytes" }], "default": "4MiB"
+        },
+        "maximumRecordCount": {
+          "description": "The upper target record count of a multi-part disk segment's parts.",
+          "type": "integer", "maximum": 2147483647, "default": 3000000
+        },
+        "minimumRecordCount": {
+          "description": "The lower target record count of a multi-part disk segment's parts.",
+          "type": "integer", "maximum": 2147483647, "default": 1500000
+        },
+        "keyCacheSize": {
+          "description": "Keys in the circular cache checked before the block cache.",
+          "type": "integer", "maximum": 2147483647, "default": 1024
+        },
+        "valueCacheSize": {
+          "description": "Values in the circular cache checked before the block cache.",
+          "type": "integer", "maximum": 2147483647, "default": 1024
+        },
+        "materializedEntryCacheSize": {
+          "description": "Materialized 16-entry chunks cached per decompressed disk block. Zero disables the cache.",
+          "type": "integer", "maximum": 2147483647, "default": 65536
+        },
+        "searchHintPrefetchSize": {
+          "description": "Adjacent entries read ahead once sequential lookups show. Zero disables search hints.",
+          "type": "integer", "maximum": 2147483647, "default": 16
+        },
+        "keyCacheRecordLifetime": {
+          "description": "How long a cached key stays.",
+          "allOf": [{ "$ref": "#/definitions/timeSpan" }], "default": "00:00:10"
+        },
+        "valueCacheRecordLifetime": {
+          "description": "How long a cached value stays.",
+          "allOf": [{ "$ref": "#/definitions/timeSpan" }], "default": "00:00:10"
+        },
+        "defaultSparseArrayStepSize": {
+          "description": "Keep every Nth disk record in memory to narrow searches; ZoneTree's own default is 1024. Zero keeps none.",
+          "type": "integer", "maximum": 2147483647, "default": 64
+        }
+      }
+    },
+    "maintainerOptions": {
+      "description": "ZoneTree's maintainer settings under ZoneTree's names: merges, cache cleanup and periodic compaction.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mergeThreshold": {
+          "description": "The record count in read-only segments that, once exceeded, starts a merge when the mutable segment moves forward.",
+          "type": "integer", "minimum": 0, "maximum": 2147483647, "default": 0
+        },
+        "maximumReadOnlySegmentCount": {
+          "description": "The read-only segment count that, once exceeded, starts a merge whatever mergeThreshold is.",
+          "type": "integer", "minimum": 0, "maximum": 2147483647, "default": 64
+        },
+        "minimumBottomSegmentsToMerge": {
+          "description": "The number of bottom segments that merge size-tiered. Below 2, they do not merge.",
+          "type": "integer", "minimum": 0, "maximum": 2147483647, "default": 4
+        },
+        "bottomSegmentsSizeRatio": {
+          "description": "An older bottom segment joins a merge while it holds at most this many times the records joined so far.",
+          "type": "number", "exclusiveMinimum": 0, "default": 2
+        },
+        "enableInactiveCacheCleanup": {
+          "description": "Release unread disk blocks and cached records past their lifetimes.",
+          "type": "boolean", "default": true
+        },
+        "blockCacheLifetime": {
+          "description": "How long an unread disk block stays cached.",
+          "allOf": [{ "$ref": "#/definitions/timeSpan" }], "default": "00:01:00"
+        },
+        "inactiveBlockCacheCleanupInterval": {
+          "description": "How often the inactive caches are cleaned.",
+          "allOf": [{ "$ref": "#/definitions/timeSpan" }], "default": "00:00:30"
+        },
+        "enablePeriodicCompaction": {
+          "description": "Move the records in memory to disk every periodicCompactionInterval, as a checkpoint does.",
+          "type": "boolean", "default": true
+        },
+        "periodicCompactionInterval": {
+          "description": "The time between periodic compactions.",
+          "allOf": [{ "$ref": "#/definitions/timeSpan" }], "default": "01:00:00"
         }
       }
     }

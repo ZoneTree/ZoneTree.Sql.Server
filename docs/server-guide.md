@@ -334,14 +334,8 @@ environment variable. For example, `rowCacheSize` maps to
 | --- | --- | --- |
 | `synchronous` | `normal` | With `off`, a crash may lose recent commits. With `normal`, commits survive a process crash. With `full`, commits wait for a disk sync. |
 | `autoSyncIntervalMs` | `0` | Interval between write-ahead log syncs under `normal`. Set to `0` to disable periodic syncs. |
-| `checkpointIntervalSeconds` | `3_600` | Seconds between checkpoints to limit log replay at startup. Set to `0` to disable periodic checkpoints. |
 | `writeConcurrency` | `optimistic` | With `optimistic`, writers run in parallel and conflicts can be retried. With `serialized`, writers take turns. |
 | `busyTimeoutMs` | `5_000` | How long a writer waits for another |
-| `mutableSegmentMaxItemCount` | `1_000_000` | Records held in the in-memory segment before it moves toward disk |
-| `sparseArrayStepSize` | `64` | Spacing between disk records sampled in memory. Smaller steps narrow searches and use more memory. |
-| `compressDiskSegments` | `true` | Zstd compression of disk segments. Disabling compression can speed reads and increases disk use. |
-| `compressionBlockSize` | `4MiB` | The size of a compressed block, 1 MiB to 64 MiB |
-| `keyCacheSize`, `valueCacheSize` | `1_024` | Cache slots per disk segment part |
 | `rowCacheSize` | `65_536` | Rows and index entries kept for reads by key. Set to `0` to disable. |
 | `scanCacheBudget` | No limit | Bytes a table scan reads through the block cache. Set to `0` to bypass it for scans. |
 | `ingestLargeTransactions` | `true` | Large inserts merge straight into disk segments at commit |
@@ -350,9 +344,65 @@ environment variable. For example, `rowCacheSize` maps to
 | `planBufferLimit` | `16MiB` | The most memory a statement's plan keeps in its batches between executions. A larger plan, such as a join of dozens of tables, is released after it runs and planned again next time. `0` keeps every plan. |
 
 New records accumulate in memory with a write-ahead log. A full mutable segment or
-a checkpoint moves records to disk. `PRAGMA wal_checkpoint` starts a checkpoint
-immediately. `PRAGMA wal_checkpoint(FULL)` waits for completion. On an authenticated
-server, the operation requires the Owner role or an administrator.
+a checkpoint moves records to disk. The periodic compaction, hourly by default,
+limits log replay at startup: see `maintainerOptions` below. `PRAGMA wal_checkpoint`
+starts a checkpoint immediately. `PRAGMA wal_checkpoint(FULL)` waits for completion.
+On an authenticated server, the operation requires the Owner role or an administrator.
+
+#### ZoneTree settings
+
+The storage engine's settings keep ZoneTree's names, so ZoneTree's documentation
+describes them: [disk segments](https://zonetree.dev/docs/tuning/disk-segments/),
+[read-path caching](https://zonetree.dev/docs/tuning/read-path-caching/) and
+[write amplification](https://zonetree.dev/docs/tuning/write-amplification/).
+Write times as `hh:mm:ss`, such as `"00:00:10"`. ZoneTree checks the ranges when
+the server starts, and an error names the setting.
+
+```json
+"storage": {
+  "diskSegmentMaxItemCount": 20000000,
+  "diskSegmentOptions": { "compressionMethod": "Zstd", "keyCacheSize": 4096 },
+  "maintainerOptions": { "periodicCompactionInterval": "00:30:00" }
+}
+```
+
+Nested settings take their path as a flag and an environment variable: for example,
+`--storage-disk-segment-options-key-cache-size` and
+`ZTSQLD_STORAGE_DISK_SEGMENT_OPTIONS_KEY_CACHE_SIZE`.
+
+| Setting | Default | What it controls |
+| --- | --- | --- |
+| `mutableSegmentMaxItemCount` | `1_000_000` | Records held in memory before the mutable segment moves forward and a merge takes it to disk |
+| `diskSegmentMaxItemCount` | `20_000_000` | A merge that makes the disk segment larger moves it into the bottom segments |
+
+`diskSegmentOptions`:
+
+| Setting | Default | What it controls |
+| --- | --- | --- |
+| `mode` | `MultiPartDiskSegment` | Parts that a merge can reuse, or one file per disk segment (`SingleDiskSegment`) |
+| `compressionMethod` | `Zstd` | Compression of disk blocks. `None` can speed reads and increases disk use. |
+| `compressionLevel` | `1` | The compression level |
+| `compressionBlockSize` | `4MiB` | The size of a compressed block |
+| `maximumRecordCount`, `minimumRecordCount` | `3_000_000`, `1_500_000` | Target record counts of a multi-part disk segment's parts |
+| `keyCacheSize`, `valueCacheSize` | `1_024` | Keys and values in the circular caches checked before the block cache |
+| `materializedEntryCacheSize` | `65_536` | Materialized 16-entry chunks cached per decompressed block. Set to `0` to disable. |
+| `searchHintPrefetchSize` | `16` | Adjacent entries read ahead once lookups run in order. Set to `0` to disable. |
+| `keyCacheRecordLifetime`, `valueCacheRecordLifetime` | `00:00:10` | How long a cached key or value stays |
+| `defaultSparseArrayStepSize` | `64` | Spacing between disk records sampled in memory. Smaller steps narrow searches and use more memory. ZoneTree's own default is `1_024`. |
+
+`maintainerOptions`, for the background merges and caches:
+
+| Setting | Default | What it controls |
+| --- | --- | --- |
+| `mergeThreshold` | `0` | The record count in read-only segments that, once exceeded, starts a merge |
+| `maximumReadOnlySegmentCount` | `64` | The read-only segment count that, once exceeded, starts a merge |
+| `minimumBottomSegmentsToMerge` | `4` | Bottom segments that merge size-tiered. Below `2`, they do not merge. |
+| `bottomSegmentsSizeRatio` | `2` | The size ratio of the bottom segments merge policy |
+| `enableInactiveCacheCleanup` | `true` | Releases unread disk blocks and cached records past their lifetimes |
+| `blockCacheLifetime` | `00:01:00` | How long an unread disk block stays cached |
+| `inactiveBlockCacheCleanupInterval` | `00:00:30` | How often the inactive caches are cleaned |
+| `enablePeriodicCompaction` | `true` | Moves the records in memory to disk on a timer, to limit log replay at startup |
+| `periodicCompactionInterval` | `01:00:00` | The time between periodic compactions |
 
 Single-file databases also accept container options under `storage.singleFile`.
 For example, set `"singleFile": { "journalSize": "4MiB" }` or use

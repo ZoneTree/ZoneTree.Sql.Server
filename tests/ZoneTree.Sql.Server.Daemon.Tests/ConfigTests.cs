@@ -46,43 +46,52 @@ public sealed class ConfigTests
             "synchronous": "full",
             "writeConcurrency": "serialized",
             "busyTimeoutMs": 250,
-            "mutableSegmentMaxItemCount": 50000,
-            "compressionBlockSize": "8MiB",
             "rowCacheSize": 0,
             "scanCacheBudget": "1GiB",
             "outOfRowThreshold": "16KiB",
             "planBufferLimit": "64MiB",
+            "mutableSegmentMaxItemCount": 50000,
+            "diskSegmentMaxItemCount": 40000,
+            "diskSegmentOptions": { "mode": "singleDiskSegment", "compressionMethod": "None", "compressionBlockSize": "8MiB", "keyCacheRecordLifetime": "00:00:20" },
+            "maintainerOptions": { "bottomSegmentsSizeRatio": 3.5, "blockCacheLifetime": "00:02:00" },
             "singleFile": { "journalSize": "4MiB", "wholeSyncThreshold": -1 }
           },
           "databases": {
-            "Billing": { "synchronous": "normal", "checkpointIntervalSeconds": 600, "planBufferLimit": 0, "singleFile": { "punchThreshold": "1MiB" } }
+            "Billing": { "synchronous": "normal", "planBufferLimit": 0, "maintainerOptions": { "periodicCompactionInterval": "00:10:00" }, "singleFile": { "punchThreshold": "1MiB" } }
           }
         }
         """);
-    var config = DaemonConfig.Load(Flags("--config", file, "--storage-key-cache-size", "4096"),
-        Environment(("ZTSQLD_STORAGE_SPARSE_ARRAY_STEP_SIZE", "32"), ("ZTSQLD_STORAGE_KEY_CACHE_SIZE", "2048"),
-            ("ZTSQLD_STORAGE_SINGLE_FILE_MAXIMUM_PREALLOCATION", "0"), ("ZTSQLD_STORAGE_CHECKPOINT_INTERVAL_SECONDS", "1800")));
+    var config = DaemonConfig.Load(Flags("--config", file, "--storage-disk-segment-options-key-cache-size", "4096"),
+        Environment(("ZTSQLD_STORAGE_DISK_SEGMENT_OPTIONS_DEFAULT_SPARSE_ARRAY_STEP_SIZE", "32"),
+            ("ZTSQLD_STORAGE_DISK_SEGMENT_OPTIONS_KEY_CACHE_SIZE", "2048"), ("ZTSQLD_STORAGE_SINGLE_FILE_MAXIMUM_PREALLOCATION", "0"),
+            ("ZTSQLD_STORAGE_MAINTAINER_OPTIONS_PERIODIC_COMPACTION_INTERVAL", "00:30:00"),
+            ("ZTSQLD_STORAGE_MAINTAINER_OPTIONS_ENABLE_INACTIVE_CACHE_CLEANUP", "false")));
     var shop = new ZoneTreeSqlOptions();
     config.Storage.Apply("shop", shop);
-    Assert.That((shop.Synchronous, shop.WriteConcurrency, shop.BusyTimeout, shop.MutableSegmentMaxItemCount),
-        Is.EqualTo((SynchronousMode.Full, WriteConcurrency.Serialized, TimeSpan.FromMilliseconds(250), 50_000)));
-    Assert.That((shop.CompressionBlockSize, shop.RowCacheSize, shop.ScanCacheBudget, shop.OutOfRowThreshold),
-        Is.EqualTo((8 << 20, 0, 1L << 30, 16 << 10)));
-    Assert.That((shop.SparseArrayStepSize, shop.KeyCacheSize), Is.EqualTo((32, 4096)), "The environment, and a flag over it.");
-    Assert.That(shop.CheckpointInterval, Is.EqualTo(TimeSpan.FromMinutes(30)));
-    Assert.That(shop.PlanBufferLimit, Is.EqualTo(64L << 20));
+    Assert.That((shop.Synchronous, shop.WriteConcurrency, shop.BusyTimeout), Is.EqualTo((SynchronousMode.Full, WriteConcurrency.Serialized, TimeSpan.FromMilliseconds(250))));
+    Assert.That((shop.RowCacheSize, shop.ScanCacheBudget, shop.OutOfRowThreshold, shop.PlanBufferLimit), Is.EqualTo((0, 1L << 30, 16 << 10, 64L << 20)));
+    Assert.That((shop.MutableSegmentMaxItemCount, shop.DiskSegmentMaxItemCount), Is.EqualTo((50_000, 40_000)));
+    var segments = shop.DiskSegmentOptions;
+    Assert.That((segments.Mode, segments.CompressionMethod, segments.CompressionBlockSize, segments.KeyCacheRecordLifetime),
+        Is.EqualTo((ZoneTree.Options.DiskSegmentMode.SingleDiskSegment, ZoneTree.Options.CompressionMethod.None, 8 << 20, TimeSpan.FromSeconds(20))),
+        "ZoneTree's enum names, without regard to case.");
+    Assert.That((segments.DefaultSparseArrayStepSize, segments.KeyCacheSize), Is.EqualTo((32, 4096)), "The environment, and a flag over it.");
+    var maintainer = shop.MaintainerOptions;
+    Assert.That((maintainer.BottomSegmentsSizeRatio, maintainer.BlockCacheLifetime, maintainer.PeriodicCompactionInterval, maintainer.EnableInactiveCacheCleanup),
+        Is.EqualTo((3.5, TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(30), false)));
     var container = shop.SingleFileOptions;
     Assert.That((container.JournalSize, container.WholeSyncThreshold, container.MaximumPreallocation, container.PunchThreshold),
         Is.EqualTo((4L << 20, -1L, 0L, 0L)));
     var defaults = new ZoneTreeSqlOptions();
-    Assert.That((shop.ValueCacheSize, shop.CompressDiskSegments, shop.ParallelScanThreshold, shop.AutoSyncInterval),
-        Is.EqualTo((defaults.ValueCacheSize, defaults.CompressDiskSegments, defaults.ParallelScanThreshold, defaults.AutoSyncInterval)),
+    Assert.That((segments.ValueCacheSize, maintainer.MergeThreshold, maintainer.EnablePeriodicCompaction, shop.ParallelScanThreshold, shop.AutoSyncInterval),
+        Is.EqualTo((defaults.DiskSegmentOptions.ValueCacheSize, defaults.MaintainerOptions.MergeThreshold, true, defaults.ParallelScanThreshold, defaults.AutoSyncInterval)),
         "What none of them gives keeps ZoneTree.Sql's default.");
 
     var billing = new ZoneTreeSqlOptions();
     config.Storage.Apply("billing", billing);
     Assert.That(billing.Synchronous, Is.EqualTo(SynchronousMode.Normal), "Its own, by its name without regard to case.");
-    Assert.That(billing.CheckpointInterval, Is.EqualTo(TimeSpan.FromMinutes(10)));
+    Assert.That(billing.MaintainerOptions.PeriodicCompactionInterval, Is.EqualTo(TimeSpan.FromMinutes(10)), "Its own, over storage's.");
+    Assert.That(billing.MaintainerOptions.BottomSegmentsSizeRatio, Is.EqualTo(3.5), "storage's, where it gives none.");
     Assert.That(billing.PlanBufferLimit, Is.Zero, "Its own: every plan kept.");
     Assert.That(billing.WriteConcurrency, Is.EqualTo(WriteConcurrency.Serialized), "storage's, where it gives none.");
     Assert.That((billing.SingleFileOptions.JournalSize, billing.SingleFileOptions.PunchThreshold), Is.EqualTo((4L << 20, 1L << 20)));
@@ -90,7 +99,9 @@ public sealed class ConfigTests
     var none = new ZoneTreeSqlOptions();
     DaemonConfig.Load(Flags("--data", PathOf("data")), Environment()).Storage.Apply("shop", none);
     Assert.That((none.Synchronous, none.RowCacheSize, none.SingleFileOptions), Is.EqualTo((defaults.Synchronous, defaults.RowCacheSize, (ZoneTree.AbstractFileStream.SingleFile.SingleFileOptions)null)));
-    Assert.That(none.CheckpointInterval, Is.EqualTo(TimeSpan.FromMinutes(60)), "ZoneTree.Sql's default: an hour.");
+    Assert.That((none.MaintainerOptions.EnablePeriodicCompaction, none.MaintainerOptions.PeriodicCompactionInterval), Is.EqualTo((true, TimeSpan.FromMinutes(60))),
+        "ZoneTree.Sql's default: hourly.");
+    Assert.That(none.DiskSegmentOptions.DefaultSparseArrayStepSize, Is.EqualTo(64), "ZoneTree.Sql's default.");
     Assert.That(none.PlanBufferLimit, Is.EqualTo(16L << 20), "ZoneTree.Sql's default: 16 MiB.");
   }
 
@@ -104,10 +115,8 @@ public sealed class ConfigTests
             "synchronous": "sometimes",
             "writeConcurrency": "parallel",
             "busyTimeoutMs": -1,
-            "checkpointIntervalSeconds": -1,
-            "compressionBlockSize": "512KiB",
-            "keyCacheSize": 0,
             "outOfRowThreshold": "4GiB",
+            "diskSegmentOptions": { "mode": "triple", "compressionMethod": "lz4" },
             "singleFile": { "maximumExtentSize": 5000, "journalSize": "32KiB", "maximumPreallocation": 1000 }
           },
           "databases": { "shop": { "rowCacheSize": -5, "parallelScanThreshold": -1, "planBufferLimit": -1 } }
@@ -116,14 +125,14 @@ public sealed class ConfigTests
     var e = Assert.Throws<DaemonConfigException>(() => DaemonConfig.Load(Flags("--config", file), Environment()));
     Assert.That(e.Errors.Select(error => error[..error.IndexOf(':')]), Is.EquivalentTo(new[]
     {
-      "storage.synchronous", "storage.writeConcurrency", "storage.busyTimeoutMs", "storage.checkpointIntervalSeconds",
-      "storage.compressionBlockSize", "storage.keyCacheSize",
-      "storage.outOfRowThreshold", "storage.singleFile.maximumExtentSize", "storage.singleFile.journalSize",
+      "storage.synchronous", "storage.writeConcurrency", "storage.busyTimeoutMs",
+      "storage.outOfRowThreshold", "storage.diskSegmentOptions.mode", "storage.diskSegmentOptions.compressionMethod", "storage.singleFile.maximumExtentSize", "storage.singleFile.journalSize",
       "storage.singleFile.maximumPreallocation", "databases.shop.rowCacheSize", "databases.shop.parallelScanThreshold",
       "databases.shop.planBufferLimit",
     }));
     Assert.That(e.Errors, Has.Some.EqualTo("storage.synchronous: 'sometimes' is off, normal or full."));
-    Assert.That(e.Errors, Has.Some.EqualTo("storage.compressionBlockSize: 524288 bytes is not from 1 MiB to 64 MiB."));
+    Assert.That(e.Errors, Has.Some.EqualTo("storage.diskSegmentOptions.mode: 'triple' is SingleDiskSegment or MultiPartDiskSegment."));
+    Assert.That(e.Errors, Has.Some.EqualTo("storage.diskSegmentOptions.compressionMethod: 'lz4' is Zstd or None."));
 
     // A misspelled setting is no setting: the file is refused.
     file = Write($$"""{ "dataRoot": "{{J(PathOf("data"))}}", "storage": { "syncronous": "full" } }""");
@@ -131,6 +140,57 @@ public sealed class ConfigTests
     Assert.That(e.Message, Does.Contain("syncronous"));
     e = Assert.Throws<DaemonConfigException>(() => DaemonConfig.Load(Flags("--data", PathOf("data"), "--storage-row-cache-size", "many"), Environment()));
     Assert.That(e.Message, Does.Contain("--storage-row-cache-size: 'many' is not a whole number."));
+    // A time is hh:mm:ss, in the file and in a flag.
+    file = Write($$"""{ "dataRoot": "{{J(PathOf("data"))}}", "storage": { "maintainerOptions": { "blockCacheLifetime": "a minute" } } }""");
+    e = Assert.Throws<DaemonConfigException>(() => DaemonConfig.Load(Flags("--config", file), Environment()));
+    Assert.That(e.Message, Does.Contain("blockCacheLifetime"));
+    e = Assert.Throws<DaemonConfigException>(() => DaemonConfig.Load(
+        Flags("--data", PathOf("data"), "--storage-maintainer-options-block-cache-lifetime", "soon"), Environment()));
+    Assert.That(e.Message, Does.Contain("--storage-maintainer-options-block-cache-lifetime: 'soon' is not a time such as 00:00:10."));
+  }
+
+  // ZoneTree and ZoneTree.Sql check the ranges, by their rules, as a database in memory opens with the settings.
+  [Test]
+  public void ZoneTreeRefusesWhatCannotHoldBeforeADatabaseOpens()
+  {
+    var file = Write($$"""
+        {
+          "dataRoot": "{{J(PathOf("data"))}}",
+          "storage": { "diskSegmentOptions": { "keyCacheSize": 64 } },
+          "databases": {
+            "a": { "diskSegmentMaxItemCount": 1000 },
+            "b": { "diskSegmentOptions": { "compressionBlockSize": "512KiB" } },
+            "c": { "maintainerOptions": { "periodicCompactionInterval": "00:00:00" } },
+            "d": { "mutableSegmentMaxItemCount": 10 },
+            "e": { "maintainerOptions": { "enablePeriodicCompaction": false, "periodicCompactionInterval": "00:00:00" } }
+          }
+        }
+        """);
+    var error = Assert.Throws<DaemonConfigException>(() => DaemonConfig.Load(Flags("--config", file), Environment()));
+    Assert.That(error.Errors.Select(e => e[..e.IndexOf(':')]), Is.EquivalentTo(new[]
+    {
+      "databases.a.diskSegmentMaxItemCount", "databases.b.diskSegmentOptions.compressionBlockSize",
+      "databases.c.maintainerOptions.periodicCompactionInterval", "databases.d.mutableSegmentMaxItemCount",
+    }), "e turns the timer off, so its interval is not read.");
+    Assert.That(error.Errors, Has.Some.StartsWith("databases.a.diskSegmentMaxItemCount: 1000 is not valid. Value must be greater than or equal to 10000"));
+    Assert.That(error.Errors, Has.Some.StartsWith("databases.c.maintainerOptions.periodicCompactionInterval: 00:00:00 is not valid. "));
+  }
+
+  // The names are ZoneTree's, so its documentation describes the settings, and every one has a flag.
+  [Test]
+  public void ZoneTreesSettingsKeepZoneTreesNames()
+  {
+    static void Same(Type model, Type zoneTree, string section)
+    {
+      var names = model.GetProperties().Select(p => p.Name);
+      Assert.That(names, Is.EquivalentTo(zoneTree.GetProperties().Where(p => p.CanWrite).Select(p => p.Name)), model.Name);
+      var prefix = JsonNamingPolicy.KebabCaseLower.ConvertName(section.Replace('.', '-')) + "-";
+      foreach (var name in names)
+        Assert.That(DaemonConfig.Flags.Select(f => f.Flag), Has.Member(prefix + JsonNamingPolicy.KebabCaseLower.ConvertName(name)));
+    }
+    Same(typeof(DiskSegmentOptionsModel), typeof(ZoneTree.Options.DiskSegmentOptions), "storage.diskSegmentOptions");
+    Same(typeof(MaintainerOptionsModel), typeof(ZoneTreeSqlMaintainerOptions), "storage.maintainerOptions");
+    Assert.That(DaemonConfig.Flags.Select(f => f.Flag), Has.Member("storage-disk-segment-max-item-count"));
   }
 
   [Test]
@@ -229,6 +289,8 @@ public sealed class ConfigTests
     Check(definitions.GetProperty("tls"), typeof(TlsModel));
     Check(definitions.GetProperty("storage"), typeof(StorageModel));
     Check(definitions.GetProperty("singleFile"), typeof(SingleFileModel));
+    Check(definitions.GetProperty("diskSegmentOptions"), typeof(DiskSegmentOptionsModel));
+    Check(definitions.GetProperty("maintainerOptions"), typeof(MaintainerOptionsModel));
     Assert.That(root.GetProperty("properties").GetProperty("databases").GetProperty("additionalProperties")
         .GetProperty("$ref").GetString(), Is.EqualTo("#/definitions/storage"));
 

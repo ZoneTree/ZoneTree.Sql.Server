@@ -95,21 +95,39 @@ sealed class DaemonConfig
     // ztsqld.json's storage: every database's, under databases.<name> for one, which only the file gives.
     new("storage-synchronous", "ZTSQLD_STORAGE_SYNCHRONOUS", static (c, v) => StorageOf(c).Synchronous = v),
     new("storage-auto-sync-interval-ms", "ZTSQLD_STORAGE_AUTO_SYNC_INTERVAL_MS", static (c, v) => StorageOf(c).AutoSyncIntervalMs = Milliseconds(v)),
-    new("storage-checkpoint-interval-seconds", "ZTSQLD_STORAGE_CHECKPOINT_INTERVAL_SECONDS", static (c, v) => StorageOf(c).CheckpointIntervalSeconds = Seconds(v)),
     new("storage-write-concurrency", "ZTSQLD_STORAGE_WRITE_CONCURRENCY", static (c, v) => StorageOf(c).WriteConcurrency = v),
     new("storage-busy-timeout-ms", "ZTSQLD_STORAGE_BUSY_TIMEOUT_MS", static (c, v) => StorageOf(c).BusyTimeoutMs = Milliseconds(v)),
-    new("storage-mutable-segment-max-item-count", "ZTSQLD_STORAGE_MUTABLE_SEGMENT_MAX_ITEM_COUNT", static (c, v) => StorageOf(c).MutableSegmentMaxItemCount = Integer(v)),
-    new("storage-sparse-array-step-size", "ZTSQLD_STORAGE_SPARSE_ARRAY_STEP_SIZE", static (c, v) => StorageOf(c).SparseArrayStepSize = Integer(v)),
-    new("storage-compress-disk-segments", "ZTSQLD_STORAGE_COMPRESS_DISK_SEGMENTS", static (c, v) => StorageOf(c).CompressDiskSegments = Boolean(v)),
-    new("storage-compression-block-size", "ZTSQLD_STORAGE_COMPRESSION_BLOCK_SIZE", static (c, v) => StorageOf(c).CompressionBlockSize = ByteSize.Parse(v)),
-    new("storage-key-cache-size", "ZTSQLD_STORAGE_KEY_CACHE_SIZE", static (c, v) => StorageOf(c).KeyCacheSize = Integer(v)),
-    new("storage-value-cache-size", "ZTSQLD_STORAGE_VALUE_CACHE_SIZE", static (c, v) => StorageOf(c).ValueCacheSize = Integer(v)),
     new("storage-row-cache-size", "ZTSQLD_STORAGE_ROW_CACHE_SIZE", static (c, v) => StorageOf(c).RowCacheSize = Integer(v)),
     new("storage-scan-cache-budget", "ZTSQLD_STORAGE_SCAN_CACHE_BUDGET", static (c, v) => StorageOf(c).ScanCacheBudget = ByteSize.Parse(v)),
     new("storage-ingest-large-transactions", "ZTSQLD_STORAGE_INGEST_LARGE_TRANSACTIONS", static (c, v) => StorageOf(c).IngestLargeTransactions = Boolean(v)),
     new("storage-out-of-row-threshold", "ZTSQLD_STORAGE_OUT_OF_ROW_THRESHOLD", static (c, v) => StorageOf(c).OutOfRowThreshold = ByteSize.Parse(v)),
     new("storage-parallel-scan-threshold", "ZTSQLD_STORAGE_PARALLEL_SCAN_THRESHOLD", static (c, v) => StorageOf(c).ParallelScanThreshold = Long(v)),
     new("storage-plan-buffer-limit", "ZTSQLD_STORAGE_PLAN_BUFFER_LIMIT", static (c, v) => StorageOf(c).PlanBufferLimit = ByteSize.Parse(v)),
+    // ZoneTree's options, under ZoneTree's names.
+    new("storage-mutable-segment-max-item-count", "ZTSQLD_STORAGE_MUTABLE_SEGMENT_MAX_ITEM_COUNT", static (c, v) => StorageOf(c).MutableSegmentMaxItemCount = Integer(v)),
+    new("storage-disk-segment-max-item-count", "ZTSQLD_STORAGE_DISK_SEGMENT_MAX_ITEM_COUNT", static (c, v) => StorageOf(c).DiskSegmentMaxItemCount = Integer(v)),
+    new("storage-disk-segment-options-mode", "ZTSQLD_STORAGE_DISK_SEGMENT_OPTIONS_MODE", static (c, v) => DiskSegmentOptionsOf(c).Mode = v),
+    new("storage-disk-segment-options-compression-method", "ZTSQLD_STORAGE_DISK_SEGMENT_OPTIONS_COMPRESSION_METHOD", static (c, v) => DiskSegmentOptionsOf(c).CompressionMethod = v),
+    new("storage-disk-segment-options-compression-level", "ZTSQLD_STORAGE_DISK_SEGMENT_OPTIONS_COMPRESSION_LEVEL", static (c, v) => DiskSegmentOptionsOf(c).CompressionLevel = Integer(v)),
+    new("storage-disk-segment-options-compression-block-size", "ZTSQLD_STORAGE_DISK_SEGMENT_OPTIONS_COMPRESSION_BLOCK_SIZE", static (c, v) => DiskSegmentOptionsOf(c).CompressionBlockSize = ByteSize.Parse(v)),
+    new("storage-disk-segment-options-maximum-record-count", "ZTSQLD_STORAGE_DISK_SEGMENT_OPTIONS_MAXIMUM_RECORD_COUNT", static (c, v) => DiskSegmentOptionsOf(c).MaximumRecordCount = Integer(v)),
+    new("storage-disk-segment-options-minimum-record-count", "ZTSQLD_STORAGE_DISK_SEGMENT_OPTIONS_MINIMUM_RECORD_COUNT", static (c, v) => DiskSegmentOptionsOf(c).MinimumRecordCount = Integer(v)),
+    new("storage-disk-segment-options-key-cache-size", "ZTSQLD_STORAGE_DISK_SEGMENT_OPTIONS_KEY_CACHE_SIZE", static (c, v) => DiskSegmentOptionsOf(c).KeyCacheSize = Integer(v)),
+    new("storage-disk-segment-options-value-cache-size", "ZTSQLD_STORAGE_DISK_SEGMENT_OPTIONS_VALUE_CACHE_SIZE", static (c, v) => DiskSegmentOptionsOf(c).ValueCacheSize = Integer(v)),
+    new("storage-disk-segment-options-materialized-entry-cache-size", "ZTSQLD_STORAGE_DISK_SEGMENT_OPTIONS_MATERIALIZED_ENTRY_CACHE_SIZE", static (c, v) => DiskSegmentOptionsOf(c).MaterializedEntryCacheSize = Integer(v)),
+    new("storage-disk-segment-options-search-hint-prefetch-size", "ZTSQLD_STORAGE_DISK_SEGMENT_OPTIONS_SEARCH_HINT_PREFETCH_SIZE", static (c, v) => DiskSegmentOptionsOf(c).SearchHintPrefetchSize = Integer(v)),
+    new("storage-disk-segment-options-key-cache-record-lifetime", "ZTSQLD_STORAGE_DISK_SEGMENT_OPTIONS_KEY_CACHE_RECORD_LIFETIME", static (c, v) => DiskSegmentOptionsOf(c).KeyCacheRecordLifetime = Time(v)),
+    new("storage-disk-segment-options-value-cache-record-lifetime", "ZTSQLD_STORAGE_DISK_SEGMENT_OPTIONS_VALUE_CACHE_RECORD_LIFETIME", static (c, v) => DiskSegmentOptionsOf(c).ValueCacheRecordLifetime = Time(v)),
+    new("storage-disk-segment-options-default-sparse-array-step-size", "ZTSQLD_STORAGE_DISK_SEGMENT_OPTIONS_DEFAULT_SPARSE_ARRAY_STEP_SIZE", static (c, v) => DiskSegmentOptionsOf(c).DefaultSparseArrayStepSize = Integer(v)),
+    new("storage-maintainer-options-merge-threshold", "ZTSQLD_STORAGE_MAINTAINER_OPTIONS_MERGE_THRESHOLD", static (c, v) => MaintainerOptionsOf(c).MergeThreshold = Integer(v)),
+    new("storage-maintainer-options-maximum-read-only-segment-count", "ZTSQLD_STORAGE_MAINTAINER_OPTIONS_MAXIMUM_READ_ONLY_SEGMENT_COUNT", static (c, v) => MaintainerOptionsOf(c).MaximumReadOnlySegmentCount = Integer(v)),
+    new("storage-maintainer-options-minimum-bottom-segments-to-merge", "ZTSQLD_STORAGE_MAINTAINER_OPTIONS_MINIMUM_BOTTOM_SEGMENTS_TO_MERGE", static (c, v) => MaintainerOptionsOf(c).MinimumBottomSegmentsToMerge = Integer(v)),
+    new("storage-maintainer-options-bottom-segments-size-ratio", "ZTSQLD_STORAGE_MAINTAINER_OPTIONS_BOTTOM_SEGMENTS_SIZE_RATIO", static (c, v) => MaintainerOptionsOf(c).BottomSegmentsSizeRatio = Number(v)),
+    new("storage-maintainer-options-enable-inactive-cache-cleanup", "ZTSQLD_STORAGE_MAINTAINER_OPTIONS_ENABLE_INACTIVE_CACHE_CLEANUP", static (c, v) => MaintainerOptionsOf(c).EnableInactiveCacheCleanup = Boolean(v)),
+    new("storage-maintainer-options-block-cache-lifetime", "ZTSQLD_STORAGE_MAINTAINER_OPTIONS_BLOCK_CACHE_LIFETIME", static (c, v) => MaintainerOptionsOf(c).BlockCacheLifetime = Time(v)),
+    new("storage-maintainer-options-inactive-block-cache-cleanup-interval", "ZTSQLD_STORAGE_MAINTAINER_OPTIONS_INACTIVE_BLOCK_CACHE_CLEANUP_INTERVAL", static (c, v) => MaintainerOptionsOf(c).InactiveBlockCacheCleanupInterval = Time(v)),
+    new("storage-maintainer-options-enable-periodic-compaction", "ZTSQLD_STORAGE_MAINTAINER_OPTIONS_ENABLE_PERIODIC_COMPACTION", static (c, v) => MaintainerOptionsOf(c).EnablePeriodicCompaction = Boolean(v)),
+    new("storage-maintainer-options-periodic-compaction-interval", "ZTSQLD_STORAGE_MAINTAINER_OPTIONS_PERIODIC_COMPACTION_INTERVAL", static (c, v) => MaintainerOptionsOf(c).PeriodicCompactionInterval = Time(v)),
     new("storage-single-file-maximum-extent-size", "ZTSQLD_STORAGE_SINGLE_FILE_MAXIMUM_EXTENT_SIZE", static (c, v) => SingleFileOf(c).MaximumExtentSize = ByteSize.Parse(v)),
     new("storage-single-file-journal-size", "ZTSQLD_STORAGE_SINGLE_FILE_JOURNAL_SIZE", static (c, v) => SingleFileOf(c).JournalSize = ByteSize.Parse(v)),
     new("storage-single-file-range-sync-limit", "ZTSQLD_STORAGE_SINGLE_FILE_RANGE_SYNC_LIMIT", static (c, v) => SingleFileOf(c).RangeSyncLimit = ByteSize.Parse(v)),
@@ -133,6 +151,10 @@ sealed class DaemonConfig
   static StorageModel StorageOf(ConfigFileModel c) => c.Storage ??= new StorageModel();
 
   static SingleFileModel SingleFileOf(ConfigFileModel c) => StorageOf(c).SingleFile ??= new SingleFileModel();
+
+  static DiskSegmentOptionsModel DiskSegmentOptionsOf(ConfigFileModel c) => StorageOf(c).DiskSegmentOptions ??= new DiskSegmentOptionsModel();
+
+  static MaintainerOptionsModel MaintainerOptionsOf(ConfigFileModel c) => StorageOf(c).MaintainerOptions ??= new MaintainerOptionsModel();
 
   /// <summary>
   /// Reads and validates the settings. The file is <c>--config</c>, else <c>ZTSQLD_CONFIG</c>, else
@@ -423,6 +445,17 @@ sealed class DaemonConfig
       long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var number)
           ? number
           : throw new FormatException($"'{value}' is not a whole number.");
+
+  static double Number(string value) =>
+      double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var number)
+          ? number
+          : throw new FormatException($"'{value}' is not a number.");
+
+  /// <summary>A time as ztsqld.json writes one, "hh:mm:ss" with optional days and fractions: 00:00:10.</summary>
+  static TimeSpan Time(string value) =>
+      TimeSpan.TryParseExact(value.Trim(), "c", CultureInfo.InvariantCulture, out var time)
+          ? time
+          : throw new FormatException($"'{value}' is not a time such as 00:00:10.");
 
   static bool Boolean(string value) => value.ToLowerInvariant() switch
   {
