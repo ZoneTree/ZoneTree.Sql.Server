@@ -44,6 +44,19 @@ public sealed class SltRunner
 
   public const string EngineName = "zonetree";
 
+  /// <summary>
+  /// Records whose expectation is SQLite's alone, by file and record line, with the reason: ZoneTree.Sql follows the
+  /// behavior strict SQLite, PostgreSQL and SQL Server share instead. They count as skipped.
+  /// </summary>
+  static readonly Dictionary<string, string> Deviations = new(StringComparer.Ordinal)
+  {
+    // Values longer than VARCHAR(16): strict SQLite rejects the type, PostgreSQL and SQL Server the values.
+    ["slt_lang_replace.test:37"] = "declared length",
+    ["slt_lang_replace.test:41"] = "declared length",
+    ["slt_lang_replace.test:57"] = "declared length",
+    ["slt_lang_replace.test:61"] = "declared length",
+  };
+
   readonly SltOptions options;
   readonly int maxFailures;
 
@@ -79,7 +92,7 @@ public sealed class SltRunner
         continue;
       }
       var recordLine = i + 1;
-      var skip = false;
+      var skip = Deviations.ContainsKey($"{name}:{recordLine}");
       var header = lines[i].Trim();
       while (header.StartsWith("skipif ", StringComparison.Ordinal) || header.StartsWith("onlyif ", StringComparison.Ordinal))
       {
