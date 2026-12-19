@@ -1,10 +1,10 @@
 # SQL dump imports over TCP
 
-**ZoneTree.Sql.Server loaded 3_919_015 Employees rows in 2.72 seconds** with `ztsql`.
+**ZoneTree.Sql.Server loaded 3_919_015 Employees rows in 2.90 seconds** with `ztsql`.
 The same records took 49.55 seconds with PostgreSQL and `psql`, and 52.21 seconds with
 MySQL and `mysql`.
 
-![Elapsed time by database. ZoneTree.Sql.Server loaded Sakila in 0.229 seconds, Northwind in 0.419 seconds and Employees in 2.718 seconds.](images/server-imports.svg)
+![Elapsed time by database. ZoneTree.Sql.Server loaded Sakila in 0.238 seconds, Northwind in 0.421 seconds and Employees in 2.898 seconds.](images/server-imports.svg)
 
 **The shape of the dump matters.** Each row has its own `INSERT`. Inside the transaction,
 `ztsql` streams consecutive single-line inserts to the server for execution in order.
@@ -22,13 +22,13 @@ and secondary indexes. We start the servers beforehand and check table counts af
 
 | Database | Server | Seconds | Rows/s | CPU seconds | Peak MiB | Disk growth MiB |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Sakila | ZoneTree.Sql.Server | 0.229 | 202_393 | 0.18 | 87.83 | 14.52 |
+| Sakila | ZoneTree.Sql.Server | 0.238 | 194_383 | 0.19 | 98.07 | 14.52 |
 | Sakila | PostgreSQL | 0.834 | 55_456 | 0.81 | 72.21 | 23.54 |
 | Sakila | MySQL | 2.369 | 19_533 | 1.16 | 534.39 | 29.04 |
-| Northwind | ZoneTree.Sql.Server | 0.419 | 1_495_250 | 1.84 | 334.29 | 66.14 |
+| Northwind | ZoneTree.Sql.Server | 0.421 | 1_486_296 | 1.44 | 356.20 | 66.13 |
 | Northwind | PostgreSQL | 8.876 | 70_519 | 8.86 | 315.07 | 174.02 |
 | Northwind | MySQL | 9.488 | 65_967 | 8.85 | 986.90 | 193.14 |
-| Employees | ZoneTree.Sql.Server | 2.718 | 1_441_626 | 11.62 | 1_383.39 | 105.29 |
+| Employees | ZoneTree.Sql.Server | 2.898 | 1_352_395 | 13.83 | 1_397.71 | 105.29 |
 | Employees | PostgreSQL | 49.551 | 79_091 | 49.63 | 1_368.58 | 1_075.14 |
 | Employees | MySQL | 52.211 | 75_061 | 52.35 | 2_353.40 | 740.01 |
 
@@ -110,7 +110,7 @@ The [query benchmarks](perf-query.md) used the same host and server settings.
 
 | Server | Commit settings |
 | --- | --- |
-| ZoneTree.Sql.Server 1.0.8 | `synchronous=FULL` |
+| ZoneTree.Sql.Server 1.0.9 | `synchronous=FULL` |
 | PostgreSQL 18.7 | `fsync=on` and `synchronous_commit=on` |
 | MySQL 9.7.4 | `innodb_flush_log_at_trx_commit=1` and `sync_binlog=1` |
 

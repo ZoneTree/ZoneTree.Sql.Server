@@ -23,8 +23,8 @@
   <text x="36" y="181" fill="#adc1d9" font-size="17" font-weight="600" text-anchor="start">S1</text>
   <text x="82" y="181" fill="#f4f8ff" font-size="18" font-weight="400" text-anchor="start">Film title by ID</text>
   <text x="345" y="181" fill="#adc1d9" font-size="16" font-weight="600" text-anchor="end">µs</text>
-  <rect x="372" y="157" width="96.38" height="9" rx="2" fill="#53e5c1" />
-  <text x="745" y="181" fill="#53e5c1" font-size="19" font-weight="600" text-anchor="end">7.54</text>
+  <rect x="372" y="157" width="80.83" height="9" rx="2" fill="#53e5c1" />
+  <text x="745" y="181" fill="#53e5c1" font-size="19" font-weight="600" text-anchor="end">6.32</text>
   <rect x="372" y="170" width="178.45" height="9" rx="2" fill="#85b8ff" />
   <text x="875" y="181" fill="#85b8ff" font-size="19" font-weight="600" text-anchor="end">13.95</text>
   <rect x="372" y="183" width="253.00" height="9" rx="2" fill="#ffba76" />
@@ -32,8 +32,8 @@
   <text x="36" y="237" fill="#adc1d9" font-size="17" font-weight="600" text-anchor="start">S7</text>
   <text x="82" y="237" fill="#f4f8ff" font-size="18" font-weight="400" text-anchor="start">Rentals by film range</text>
   <text x="345" y="237" fill="#adc1d9" font-size="16" font-weight="600" text-anchor="end">µs</text>
-  <rect x="372" y="213" width="23.86" height="9" rx="2" fill="#53e5c1" />
-  <text x="745" y="237" fill="#53e5c1" font-size="19" font-weight="600" text-anchor="end">52.42</text>
+  <rect x="372" y="213" width="23.96" height="9" rx="2" fill="#53e5c1" />
+  <text x="745" y="237" fill="#53e5c1" font-size="19" font-weight="600" text-anchor="end">52.66</text>
   <rect x="372" y="226" width="108.75" height="9" rx="2" fill="#85b8ff" />
   <text x="875" y="237" fill="#85b8ff" font-size="19" font-weight="600" text-anchor="end">238.97</text>
   <rect x="372" y="239" width="253.00" height="9" rx="2" fill="#ffba76" />
@@ -41,8 +41,8 @@
   <text x="36" y="293" fill="#adc1d9" font-size="17" font-weight="600" text-anchor="start">S8</text>
   <text x="82" y="293" fill="#f4f8ff" font-size="18" font-weight="400" text-anchor="start">Payments by customer</text>
   <text x="345" y="293" fill="#adc1d9" font-size="16" font-weight="600" text-anchor="end">ms</text>
-  <rect x="372" y="269" width="22.97" height="9" rx="2" fill="#53e5c1" />
-  <text x="745" y="293" fill="#53e5c1" font-size="19" font-weight="600" text-anchor="end">0.80</text>
+  <rect x="372" y="269" width="21.97" height="9" rx="2" fill="#53e5c1" />
+  <text x="745" y="293" fill="#53e5c1" font-size="19" font-weight="600" text-anchor="end">0.76</text>
   <rect x="372" y="282" width="46.47" height="9" rx="2" fill="#85b8ff" />
   <text x="875" y="293" fill="#85b8ff" font-size="19" font-weight="600" text-anchor="end">1.61</text>
   <rect x="372" y="295" width="253.00" height="9" rx="2" fill="#ffba76" />
@@ -51,8 +51,8 @@
   <text x="36" y="349" fill="#adc1d9" font-size="17" font-weight="600" text-anchor="start">N1</text>
   <text x="82" y="349" fill="#f4f8ff" font-size="18" font-weight="400" text-anchor="start">Customer by text ID</text>
   <text x="345" y="349" fill="#adc1d9" font-size="16" font-weight="600" text-anchor="end">µs</text>
-  <rect x="372" y="325" width="93.31" height="9" rx="2" fill="#53e5c1" />
-  <text x="745" y="349" fill="#53e5c1" font-size="19" font-weight="600" text-anchor="end">7.82</text>
+  <rect x="372" y="325" width="79.22" height="9" rx="2" fill="#53e5c1" />
+  <text x="745" y="349" fill="#53e5c1" font-size="19" font-weight="600" text-anchor="end">6.64</text>
   <rect x="372" y="338" width="198.40" height="9" rx="2" fill="#85b8ff" />
   <text x="875" y="349" fill="#85b8ff" font-size="19" font-weight="600" text-anchor="end">16.63</text>
   <rect x="372" y="351" width="253.00" height="9" rx="2" fill="#ffba76" />
@@ -60,8 +60,8 @@
   <text x="36" y="405" fill="#adc1d9" font-size="17" font-weight="600" text-anchor="start">N4</text>
   <text x="82" y="405" fill="#f4f8ff" font-size="18" font-weight="400" text-anchor="start">Four-table order details</text>
   <text x="345" y="405" fill="#adc1d9" font-size="16" font-weight="600" text-anchor="end">µs</text>
-  <rect x="372" y="381" width="84.63" height="9" rx="2" fill="#53e5c1" />
-  <text x="745" y="405" fill="#53e5c1" font-size="19" font-weight="600" text-anchor="end">21.23</text>
+  <rect x="372" y="381" width="93.59" height="9" rx="2" fill="#53e5c1" />
+  <text x="745" y="405" fill="#53e5c1" font-size="19" font-weight="600" text-anchor="end">23.48</text>
   <rect x="372" y="394" width="253.00" height="9" rx="2" fill="#85b8ff" />
   <text x="875" y="405" fill="#85b8ff" font-size="19" font-weight="600" text-anchor="end">63.48</text>
   <rect x="372" y="407" width="237.61" height="9" rx="2" fill="#ffba76" />
@@ -69,8 +69,8 @@
   <text x="36" y="461" fill="#adc1d9" font-size="17" font-weight="600" text-anchor="start">N6</text>
   <text x="82" y="461" fill="#f4f8ff" font-size="18" font-weight="400" text-anchor="start">Units by product</text>
   <text x="345" y="461" fill="#adc1d9" font-size="16" font-weight="600" text-anchor="end">ms</text>
-  <rect x="372" y="437" width="15.43" height="9" rx="2" fill="#53e5c1" />
-  <text x="745" y="461" fill="#53e5c1" font-size="19" font-weight="600" text-anchor="end">5.04</text>
+  <rect x="372" y="437" width="16.71" height="9" rx="2" fill="#53e5c1" />
+  <text x="745" y="461" fill="#53e5c1" font-size="19" font-weight="600" text-anchor="end">5.46</text>
   <rect x="372" y="450" width="47.39" height="9" rx="2" fill="#85b8ff" />
   <text x="875" y="461" fill="#85b8ff" font-size="19" font-weight="600" text-anchor="end">15.49</text>
   <rect x="372" y="463" width="253.00" height="9" rx="2" fill="#ffba76" />
@@ -79,8 +79,8 @@
   <text x="36" y="517" fill="#adc1d9" font-size="17" font-weight="600" text-anchor="start">E1</text>
   <text x="82" y="517" fill="#f4f8ff" font-size="18" font-weight="400" text-anchor="start">Employee by ID</text>
   <text x="345" y="517" fill="#adc1d9" font-size="16" font-weight="600" text-anchor="end">µs</text>
-  <rect x="372" y="493" width="60.17" height="9" rx="2" fill="#53e5c1" />
-  <text x="745" y="517" fill="#53e5c1" font-size="19" font-weight="600" text-anchor="end">5.04</text>
+  <rect x="372" y="493" width="77.09" height="9" rx="2" fill="#53e5c1" />
+  <text x="745" y="517" fill="#53e5c1" font-size="19" font-weight="600" text-anchor="end">6.45</text>
   <rect x="372" y="506" width="174.72" height="9" rx="2" fill="#85b8ff" />
   <text x="875" y="517" fill="#85b8ff" font-size="19" font-weight="600" text-anchor="end">14.62</text>
   <rect x="372" y="519" width="253.00" height="9" rx="2" fill="#ffba76" />
@@ -88,8 +88,8 @@
   <text x="36" y="573" fill="#adc1d9" font-size="17" font-weight="600" text-anchor="start">E8</text>
   <text x="82" y="573" fill="#f4f8ff" font-size="18" font-weight="400" text-anchor="start">Mean pay by department</text>
   <text x="345" y="573" fill="#adc1d9" font-size="16" font-weight="600" text-anchor="end">ms</text>
-  <rect x="372" y="549" width="10.20" height="9" rx="2" fill="#53e5c1" />
-  <text x="745" y="573" fill="#53e5c1" font-size="19" font-weight="600" text-anchor="end">24.47</text>
+  <rect x="372" y="549" width="10.28" height="9" rx="2" fill="#53e5c1" />
+  <text x="745" y="573" fill="#53e5c1" font-size="19" font-weight="600" text-anchor="end">24.66</text>
   <rect x="372" y="562" width="22.51" height="9" rx="2" fill="#85b8ff" />
   <text x="875" y="573" fill="#85b8ff" font-size="19" font-weight="600" text-anchor="end">54.02</text>
   <rect x="372" y="575" width="253.00" height="9" rx="2" fill="#ffba76" />
@@ -97,8 +97,8 @@
   <text x="36" y="629" fill="#adc1d9" font-size="17" font-weight="600" text-anchor="start">E6</text>
   <text x="82" y="629" fill="#f4f8ff" font-size="18" font-weight="400" text-anchor="start">Peak pay per employee</text>
   <text x="345" y="629" fill="#adc1d9" font-size="16" font-weight="600" text-anchor="end">ms</text>
-  <rect x="372" y="605" width="26.46" height="9" rx="2" fill="#53e5c1" />
-  <text x="745" y="629" fill="#53e5c1" font-size="19" font-weight="600" text-anchor="end">21.22</text>
+  <rect x="372" y="605" width="25.63" height="9" rx="2" fill="#53e5c1" />
+  <text x="745" y="629" fill="#53e5c1" font-size="19" font-weight="600" text-anchor="end">20.56</text>
   <rect x="372" y="618" width="252.66" height="9" rx="2" fill="#85b8ff" />
   <text x="875" y="629" fill="#85b8ff" font-size="19" font-weight="600" text-anchor="end">202.67</text>
   <rect x="372" y="631" width="253.00" height="9" rx="2" fill="#ffba76" />

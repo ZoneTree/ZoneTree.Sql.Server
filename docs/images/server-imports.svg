@@ -20,9 +20,9 @@
   <text x="36" y="152" fill="#f4f8ff" font-size="25" font-weight="700" text-anchor="start">Sakila</text>
   <text x="36" y="181" fill="#adc1d9" font-size="18" font-weight="400" text-anchor="start">46_273 rows</text>
   <text x="36" y="220" fill="#f4f8ff" font-size="18" font-weight="400" text-anchor="start">ZoneTree.Sql.Server</text>
-  <text x="336" y="220" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">0.229 s</text>
+  <text x="336" y="220" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">0.238 s</text>
   <rect x="36" y="231" width="300.00" height="11" rx="4" fill="#2a4059" />
-  <rect x="36" y="231" width="28.95" height="11" rx="4" fill="#53e5c1" />
+  <rect x="36" y="231" width="30.15" height="11" rx="4" fill="#53e5c1" />
   <text x="36" y="279" fill="#f4f8ff" font-size="18" font-weight="400" text-anchor="start">PostgreSQL</text>
   <text x="336" y="279" fill="#85b8ff" font-size="20" font-weight="700" text-anchor="end">0.834 s</text>
   <rect x="36" y="290" width="300.00" height="11" rx="4" fill="#2a4059" />
@@ -35,9 +35,9 @@
   <text x="380" y="152" fill="#f4f8ff" font-size="25" font-weight="700" text-anchor="start">Northwind</text>
   <text x="380" y="181" fill="#adc1d9" font-size="18" font-weight="400" text-anchor="start">625_890 rows</text>
   <text x="380" y="220" fill="#f4f8ff" font-size="18" font-weight="400" text-anchor="start">ZoneTree.Sql.Server</text>
-  <text x="680" y="220" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">0.419 s</text>
+  <text x="680" y="220" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">0.421 s</text>
   <rect x="380" y="231" width="300.00" height="11" rx="4" fill="#2a4059" />
-  <rect x="380" y="231" width="13.24" height="11" rx="4" fill="#53e5c1" />
+  <rect x="380" y="231" width="13.32" height="11" rx="4" fill="#53e5c1" />
   <text x="380" y="279" fill="#f4f8ff" font-size="18" font-weight="400" text-anchor="start">PostgreSQL</text>
   <text x="680" y="279" fill="#85b8ff" font-size="20" font-weight="700" text-anchor="end">8.876 s</text>
   <rect x="380" y="290" width="300.00" height="11" rx="4" fill="#2a4059" />
@@ -50,9 +50,9 @@
   <text x="724" y="152" fill="#f4f8ff" font-size="25" font-weight="700" text-anchor="start">Employees</text>
   <text x="724" y="181" fill="#adc1d9" font-size="18" font-weight="400" text-anchor="start">3_919_015 rows</text>
   <text x="724" y="220" fill="#f4f8ff" font-size="18" font-weight="400" text-anchor="start">ZoneTree.Sql.Server</text>
-  <text x="1024" y="220" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">2.718 s</text>
+  <text x="1024" y="220" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">2.898 s</text>
   <rect x="724" y="231" width="300.00" height="11" rx="4" fill="#2a4059" />
-  <rect x="724" y="231" width="15.62" height="11" rx="4" fill="#53e5c1" />
+  <rect x="724" y="231" width="16.65" height="11" rx="4" fill="#53e5c1" />
   <text x="724" y="279" fill="#f4f8ff" font-size="18" font-weight="400" text-anchor="start">PostgreSQL</text>
   <text x="1024" y="279" fill="#85b8ff" font-size="20" font-weight="700" text-anchor="end">49.551 s</text>
   <rect x="724" y="290" width="300.00" height="11" rx="4" fill="#2a4059" />
