@@ -159,6 +159,40 @@ public sealed class SqlAdministrationTests
   }
 
   [Test]
+  public async Task DatabasesGoOfflineAndOnline()
+  {
+    var session = await AdminSession();
+    await session.ExecuteAsync("CREATE DATABASE shop; CREATE DATABASE stock");
+    await session.ExecuteAsync($"CREATE USER ada PASSWORD '{Verifier("ada-secret")}'");
+    await using var client = await Connect("ada", "ada-secret");
+
+    await session.ExecuteAsync("ALTER DATABASE SHOP SET OFFLINE");
+    await session.ExecuteAsync("ALTER DATABASE shop SET OFFLINE");
+    Assert.That(host.TakenOffline, Is.EqualTo(new[] { "shop" }));
+    Assert.That(await Lines(session, "SELECT * FROM zt_databases()"), Is.EqualTo(new[] { "main|1|online", "shop|0|offline", "stock|0|online" }));
+    await session.ExecuteAsync("CREATE DATABASE IF NOT EXISTS shop");
+    Assert.That(host.Created, Has.Count.EqualTo(2), "IF NOT EXISTS: nothing done.");
+
+    // Its roles can change meanwhile, and wait for it.
+    await session.ExecuteAsync("GRANT READ ON DATABASE SHOP TO ada");
+    Assert.That(await Lines(session, "SELECT * FROM zt_grants()"), Is.EqualTo(new[] { "ada|shop|read" }));
+    var offline = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await client.OpenSessionAsync("shop"));
+    Assert.That((offline.Code, offline.Message), Is.EqualTo((ZoneTreeSqlErrorCode.CantOpen, "The database 'shop' is offline.")));
+    await session.ExecuteAsync("ALTER DATABASE shop SET ONLINE");
+    await using (var shop = await client.OpenSessionAsync("shop"))
+      Assert.That(await shop.ExecuteScalarAsync("SELECT 1"), Is.EqualTo(1L));
+    Assert.That(await Lines(session, "SELECT name FROM zt_databases() WHERE state = 'offline'"), Is.Empty);
+
+    // An offline database drops too, and is gone then.
+    await session.ExecuteAsync("ALTER DATABASE stock SET OFFLINE; DROP DATABASE STOCK");
+    Assert.That(host.Dropped, Is.EqualTo(new[] { "stock" }));
+    await session.ExecuteAsync("DROP DATABASE IF EXISTS stock");
+    Assert.That(await Lines(session, "SELECT name FROM zt_databases()"), Is.EqualTo(new[] { "main", "shop" }));
+    Assert.That(Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await session.ExecuteAsync("ALTER DATABASE stock SET ONLINE")).Message,
+        Is.EqualTo("The server has no database named 'stock'."));
+  }
+
+  [Test]
   public async Task UsersAreCreatedGrantedAlteredAndDropped()
   {
     var session = await AdminSession();
@@ -445,7 +479,7 @@ public sealed class SqlAdministrationTests
     await using var session = await client.OpenSessionAsync("main");
     string[] statements =
     [
-      "CREATE DATABASE shop", "DROP DATABASE main", "BACKUP DATABASE main", $"CREATE USER bob PASSWORD '{Verifier("b")}'",
+      "CREATE DATABASE shop", "DROP DATABASE main", "ALTER DATABASE main SET OFFLINE", "ALTER DATABASE main SET ONLINE", "BACKUP DATABASE main", $"CREATE USER bob PASSWORD '{Verifier("b")}'",
       "CREATE USER app WITH CERTIFICATE", $"ALTER USER ada PASSWORD '{Verifier("x")}'", "ALTER USER ada ADMIN", "DROP USER root",
       "GRANT OWNER ON ALL DATABASES TO ada", "REVOKE ON DATABASE main FROM ada", "KILL SESSION 1", "SHUTDOWN",
       "SELECT * FROM zt_databases()", "SELECT * FROM zt_users()", "SELECT * FROM zt_grants()", "SELECT count(*) FROM zt_sessions()",
@@ -515,6 +549,9 @@ public sealed class SqlAdministrationTests
     var session = await AdminSession();
     var drop = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await session.ExecuteAsync("DROP DATABASE MAIN").AsTask().WaitAsync(TimeSpan.FromSeconds(10)));
     Assert.That(drop.Message, Is.EqualTo("This session is open on the database 'main': drop it from a session on another database."));
+    var offline = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await session.ExecuteAsync("ALTER DATABASE main SET OFFLINE").AsTask().WaitAsync(TimeSpan.FromSeconds(10)));
+    Assert.That(offline.Message, Is.EqualTo("This session is open on the database 'main': take it offline from a session on another database."));
+    Assert.That(host.TakenOffline, Is.Empty);
     var kill = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await session.ExecuteAsync($"KILL SESSION {session.Id}").AsTask().WaitAsync(TimeSpan.FromSeconds(10)));
     Assert.That(kill.Message, Is.EqualTo($"Session {session.Id} is this one: close it instead."));
     var dropUser = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await session.ExecuteAsync($"DROP USER {Admin}").AsTask().WaitAsync(TimeSpan.FromSeconds(10)));
@@ -548,13 +585,13 @@ public sealed class SqlAdministrationTests
     var held = Task.Run(async () => await busy.ExecuteScalarAsync("SELECT wait_for(1)"));
     await Until(() => Task.FromResult(Volatile.Read(ref waiting) == 1), "busy runs");
     var killBusy = Task.Run(async () => await a.ExecuteAsync($"KILL SESSION {busy.Id}"));
-    await Until(() => Task.FromResult(server.SessionCount == 2), "a takes busy from the sessions");
+    await Until(() => Task.FromResult(server.Core.Sessions[busy.Id].IsEnding), "a ends busy, which stays a session until it lets go");
     await b.ExecuteAsync($"KILL SESSION {a.Id}").AsTask().WaitAsync(TimeSpan.FromSeconds(10));
     var e = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await killBusy.WaitAsync(TimeSpan.FromSeconds(10)));
     Assert.That(e.Message, Does.Contain("an administrator ended it"));
     release.Release();
     Assert.That(Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await held.WaitAsync(TimeSpan.FromSeconds(10))).Code, Is.EqualTo(ZoneTreeSqlErrorCode.Connection));
-    Assert.That(await Lines(b, "SELECT count(*) FROM zt_sessions()"), Is.EqualTo(new[] { "1" }));
+    await Until(async () => (await Lines(b, "SELECT count(*) FROM zt_sessions()"))[0] == "1", "busy has ended too");
   }
 
   [Test]
@@ -742,10 +779,29 @@ public sealed class SqlAdministrationTests
     public ValueTask DropDatabaseAsync(string name, ZoneTreeSqlDatabase database, CancellationToken cancellationToken)
     {
       Dropped.Add(name);
-      databases.TryRemove(name, out _);
-      database.Dispose();
+      databases.TryRemove(name, out var kept);
+      (database ?? kept).Dispose();
       return ValueTask.CompletedTask;
     }
+
+    public bool KeepsDatabasesOffline { get; set; } = true;
+
+    public List<string> TakenOffline { get; } = [];
+
+    /// <summary>Thrown as a database is taken offline or brought online; null for none.</summary>
+    public ZoneTreeSqlException OfflineFailure { get; set; }
+
+    // A database in memory has no files to open again, so it stays open while it is offline.
+    public ValueTask TakeDatabaseOfflineAsync(string name, ZoneTreeSqlDatabase database, CancellationToken cancellationToken)
+    {
+      if (OfflineFailure != null)
+        throw OfflineFailure;
+      TakenOffline.Add(name);
+      return ValueTask.CompletedTask;
+    }
+
+    public ValueTask<ZoneTreeSqlDatabase> BringDatabaseOnlineAsync(string name, CancellationToken cancellationToken) =>
+        OfflineFailure != null ? throw OfflineFailure : ValueTask.FromResult(databases[name]);
 
     public ValueTask<IReadOnlyList<ZoneTreeSqlServerUser>> ListUsersAsync(CancellationToken cancellationToken) =>
         ValueTask.FromResult<IReadOnlyList<ZoneTreeSqlServerUser>>(Users.Values.ToList());

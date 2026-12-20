@@ -315,6 +315,11 @@ sealed class ServerCore
   public ServerCore(ZoneTreeSqlServerOptions options)
   {
     Options = options;
+    foreach (var name in options.OfflineDatabases)
+    {
+      if (!options.Databases.ContainsKey(name))
+        OfflineDatabases[name] = name;
+    }
     byRole = RolesOf(options);
     Admin = new ServerAdministration(this);
     Metrics = new ServerMetrics(this);
@@ -324,6 +329,32 @@ sealed class ServerCore
   public ServerMetrics Metrics { get; }
 
   public ZoneTreeSqlServerOptions Options { get; }
+
+  /// <summary>The databases an administrator took offline, by name: the name each was served by.</summary>
+  public ConcurrentDictionary<string, string> OfflineDatabases { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+  /// <summary>Held while a database goes from served to offline or back, and to see every database in one of them.</summary>
+  public Lock DatabaseStates { get; } = new();
+
+  /// <summary>Serves a database that was offline.</summary>
+  public void SetOnline(string name, ZoneTreeSqlDatabase database)
+  {
+    lock (DatabaseStates)
+    {
+      Options.Databases[name] = database;
+      OfflineDatabases.TryRemove(name, out _);
+    }
+  }
+
+  /// <summary>Stops serving a database. It is offline before it goes, so a session opening meanwhile learns why.</summary>
+  public void SetOffline(string name)
+  {
+    lock (DatabaseStates)
+    {
+      OfflineDatabases[name] = name;
+      Options.Databases.TryRemove(name, out _);
+    }
+  }
 
   /// <summary>The administration operations.</summary>
   public ServerAdministration Admin { get; }
@@ -346,7 +377,10 @@ sealed class ServerCore
 
   public long NextSessionId() => Interlocked.Increment(ref nextSessionId);
 
-  /// <summary>The database a session asks for: by name, or the default; null when there is none such.</summary>
+  /// <summary>
+  /// The database a session asks for: by name, or the default; null when there is none such, or it is offline
+  /// (<see cref="NoDatabase"/>).
+  /// </summary>
   public ZoneTreeSqlDatabase FindDatabase(string name, out string databaseName)
   {
     var databases = Options.Databases;
@@ -355,39 +389,49 @@ sealed class ServerCore
       name = Options.DefaultDatabase;
       if (string.IsNullOrEmpty(name))
       {
-        // The only database is the default; databases may come and go meanwhile.
-        string onlyName = null;
-        ZoneTreeSqlDatabase only = null;
-        var count = 0;
-        foreach (var (key, value) in databases)
+        // The only database is the default; databases may come and go meanwhile. One that is offline still counts:
+        // a session that names none must not land in another database because of it.
+        lock (DatabaseStates)
         {
-          onlyName = key;
-          only = value;
-          if (++count > 1)
-            break;
+          databaseName = null;
+          if (databases.Count + OfflineDatabases.Count != 1)
+            return null;
+          foreach (var (key, value) in databases)
+          {
+            databaseName = key;
+            return value;
+          }
+          databaseName = OfflineDatabases.Values.FirstOrDefault();
+          return null;
         }
-        databaseName = count == 1 ? onlyName : null;
-        return count == 1 ? only : null;
       }
     }
     databaseName = name;
     return databases.TryGetValue(name, out var database) ? database : null;
   }
 
+  /// <summary>The error for a database the server does not serve: it is offline, or there is none such.</summary>
+  /// <param name="name">The database's name; null or empty when a session named none and there is no default.</param>
+  public ZoneTreeSqlException NoDatabase(string name) => new(ZoneTreeSqlErrorCode.CantOpen,
+      string.IsNullOrEmpty(name) ? "The server has no default database."
+      : OfflineDatabases.TryGetValue(name, out var offline) ? $"The database '{offline}' is offline."
+      : $"The server has no database named '{name}'.");
+
   /// <summary>
-  /// Ends every session that matches, telling their clients why; returns how many. Each stays known to its
-  /// connection until its client closes it.
+  /// Ends every session that matches, telling their clients why; returns how many. None of them runs or holds
+  /// anything once this returns, one that was ending already included. Each stays known to its connection until its
+  /// client closes it.
   /// </summary>
   public async ValueTask<int> EndSessionsAsync(Func<ServerSession, bool> match, string reason)
   {
     var ended = 0;
-    foreach (var (id, session) in Sessions)
+    foreach (var session in Sessions.Values)
     {
-      if (match(session) && Sessions.TryRemove(id, out _))
-      {
+      if (!match(session))
+        continue;
+      if (!session.IsEnding)
         ++ended;
-        await session.EndAsync(reason).ConfigureAwait(false);
-      }
+      await session.EndAsync(reason).ConfigureAwait(false);
     }
     return ended;
   }
@@ -449,15 +493,8 @@ sealed class ServerCore
     while (!closing)
     {
       var busy = false;
-      foreach (var (id, session) in Sessions)
-      {
-        if (session == caller)
-          continue;
-        if (session.TryEndIfIdle(ServerSession.ShutdownReason))
-          Sessions.TryRemove(id, out _);
-        else
-          busy = true;
-      }
+      foreach (var session in Sessions.Values)
+        busy |= session != caller && !session.TryEndIfIdle(ServerSession.ShutdownReason);
       if (!busy || Environment.TickCount64 >= deadline)
         break;
       await Task.Delay(DrainPoll).ConfigureAwait(false);
@@ -466,7 +503,7 @@ sealed class ServerCore
     // The caller's request is the SHUTDOWN waiting for this drain: the session ends once the request lets go, which
     // it does as it sends its response, and only then is the server drained, so that a host closing the server on
     // Drained, as ztsqld does, sends that response first.
-    if (caller != null && Sessions.TryRemove(caller.Id, out _))
+    if (caller != null && Sessions.ContainsKey(caller.Id))
       _ = DrainedAfterAsync(caller.EndOnceIdleAsync(ServerSession.ShutdownReason));
     else if (answered != null)
       _ = DrainedAfterAsync(answered);

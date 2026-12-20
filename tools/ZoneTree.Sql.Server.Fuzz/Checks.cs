@@ -91,6 +91,8 @@ static class Checks
           {
             reader.ReadString();
             reader.ReadVarint();
+            if (reader.ReadByte() > 1)
+              throw new Violation("database state out of range");
           }
           break;
         case WireProtocol.ListUsers:

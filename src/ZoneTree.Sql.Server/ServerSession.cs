@@ -116,6 +116,9 @@ sealed partial class ServerSession
 
   public ServerConnection Connection { get; }
 
+  /// <summary>The session is ending or has ended: it starts nothing, but a request may still run.</summary>
+  public bool IsEnding => closed;
+
   /// <summary>The name the session opened its database by.</summary>
   public string DatabaseName { get; }
 
@@ -1133,17 +1136,26 @@ sealed partial class ServerSession
     Interlocked.CompareExchange(ref endReason, reason, null);
     closed = true;
     Release();
-    core.Sessions.TryRemove(Id, out _);
   }
 
-  /// <summary>What the session holds: its statements and the ZoneTree.Sql session, whose transaction rolls back.</summary>
+  /// <summary>
+  /// Lets go of what the session holds: its statements and the ZoneTree.Sql session, whose transaction rolls back. It
+  /// is one of the server's sessions until then, so that whoever closes its database waits for it.
+  /// </summary>
   void Release()
   {
-    foreach (var s in statements.Values)
-      s.Dispose();
-    statements.Clear();
-    openCursors = 0;
-    Sql.Dispose();
+    try
+    {
+      foreach (var s in statements.Values)
+        s.Dispose();
+      statements.Clear();
+      openCursors = 0;
+      Sql.Dispose();
+    }
+    finally
+    {
+      core.Sessions.TryRemove(Id, out _);
+    }
   }
 
   /// <summary>

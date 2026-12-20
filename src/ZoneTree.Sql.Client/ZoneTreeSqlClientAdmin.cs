@@ -14,7 +14,7 @@ public sealed class ZoneTreeSqlClientAdmin
 
   internal ZoneTreeSqlClientAdmin(ZoneTreeSqlClient client) => this.client = client;
 
-  /// <summary>The databases the server serves, by name, with the sessions open on each.</summary>
+  /// <summary>The server's databases, by name, with the sessions open on each, and those that are offline.</summary>
   public async ValueTask<IReadOnlyList<ZoneTreeSqlClientDatabaseInfo>> ListDatabasesAsync(CancellationToken cancellationToken = default)
   {
     var result = await RequestAsync(WireProtocol.ListDatabases, new WireBuffer(1), cancellationToken).ConfigureAwait(false);
@@ -22,7 +22,7 @@ public sealed class ZoneTreeSqlClientAdmin
     {
       var databases = new ZoneTreeSqlClientDatabaseInfo[reader.ReadCount()];
       for (var i = 0; i < databases.Length; ++i)
-        databases[i] = new ZoneTreeSqlClientDatabaseInfo(reader.ReadString(), reader.ReadCount());
+        databases[i] = new ZoneTreeSqlClientDatabaseInfo(reader.ReadString(), reader.ReadCount(), ((DatabaseStateFlags)reader.ReadByte() & DatabaseStateFlags.Offline) != 0);
       return databases;
     });
   }
@@ -49,6 +49,32 @@ public sealed class ZoneTreeSqlClientAdmin
     var request = new WireBuffer(64);
     request.WriteString(name);
     await RequestAsync(WireProtocol.DropDatabase, request, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>
+  /// Takes a database offline: the server ends its sessions, rolling back their transactions, then closes it and
+  /// releases its files, which can then be copied or moved. It stays offline, also when the server starts again,
+  /// until <see cref="BringDatabaseOnlineAsync"/>; until then no one opens it, administrators included. Nothing is
+  /// done when it is offline already.
+  /// </summary>
+  /// <param name="name">The database.</param>
+  /// <param name="cancellationToken">Stops waiting for the server.</param>
+  public ValueTask TakeDatabaseOfflineAsync(string name, CancellationToken cancellationToken = default) =>
+      SetDatabaseStateAsync(name, DatabaseStateFlags.Offline, cancellationToken);
+
+  /// <summary>Opens a database that is offline, and serves it again. Nothing is done when it is online already.</summary>
+  /// <param name="name">The database.</param>
+  /// <param name="cancellationToken">Stops waiting for the server.</param>
+  public ValueTask BringDatabaseOnlineAsync(string name, CancellationToken cancellationToken = default) =>
+      SetDatabaseStateAsync(name, DatabaseStateFlags.None, cancellationToken);
+
+  async ValueTask SetDatabaseStateAsync(string name, DatabaseStateFlags flags, CancellationToken cancellationToken)
+  {
+    ArgumentException.ThrowIfNullOrEmpty(name);
+    var request = new WireBuffer(64);
+    request.WriteString(name);
+    request.WriteVarint((ulong)flags);
+    await RequestAsync(WireProtocol.SetDatabaseState, request, cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>
@@ -296,10 +322,11 @@ public enum ZoneTreeSqlClientRole
   Owner = 3,
 }
 
-/// <summary>A database the server serves.</summary>
+/// <summary>A database of the server.</summary>
 /// <param name="Name">The name sessions open it by.</param>
 /// <param name="Sessions">The sessions open on it now.</param>
-public sealed record ZoneTreeSqlClientDatabaseInfo(string Name, int Sessions);
+/// <param name="IsOffline">An administrator took it offline: no session opens on it until it is brought online.</param>
+public sealed record ZoneTreeSqlClientDatabaseInfo(string Name, int Sessions, bool IsOffline = false);
 
 /// <summary>A user of the server; never its keys.</summary>
 /// <param name="Name">The user's name.</param>

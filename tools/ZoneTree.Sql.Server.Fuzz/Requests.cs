@@ -199,6 +199,9 @@ static class Requests
       case WireProtocol.DropDatabase:
         m.String(rng.Pick(Databases), FieldRole.Name);
         break;
+      case WireProtocol.SetDatabaseState:
+        m.String(rng.Pick(Databases), FieldRole.Name).Varint((ulong)rng.Next(3), FieldRole.Flags);
+        break;
       case WireProtocol.Backup:
         m.String(rng.Pick(Copies), FieldRole.Name).String(rng.Chance(50) ? null : rng.Pick(Databases), FieldRole.Name)
             .Varint((ulong)rng.Next(4), FieldRole.Flags);
@@ -233,7 +236,7 @@ static class Requests
   /// <summary>The administration operations a fuzzing administrator sends. Not admin.drain: the run drains at its end.</summary>
   public static readonly string[] AdminOperations =
   [
-    WireProtocol.ListDatabases, WireProtocol.CreateDatabase, WireProtocol.DropDatabase, WireProtocol.Backup, WireProtocol.ListUsers,
-    WireProtocol.SetUser, WireProtocol.RemoveUser, WireProtocol.ListSessions, WireProtocol.KillSession, "admin.nope", "admin.",
+    WireProtocol.ListDatabases, WireProtocol.CreateDatabase, WireProtocol.DropDatabase, WireProtocol.SetDatabaseState, WireProtocol.Backup,
+    WireProtocol.ListUsers, WireProtocol.SetUser, WireProtocol.RemoveUser, WireProtocol.ListSessions, WireProtocol.KillSession, "admin.nope", "admin.",
   ];
 }

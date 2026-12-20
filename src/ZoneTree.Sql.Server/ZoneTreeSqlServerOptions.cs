@@ -31,6 +31,13 @@ public sealed class ZoneTreeSqlServerOptions
   public ConcurrentDictionary<string, ZoneTreeSqlDatabase> Databases { get; } = new(StringComparer.OrdinalIgnoreCase);
 
   /// <summary>
+  /// The names of the databases that are offline as the server starts, which the host has not opened: the server
+  /// lists them as offline and opens no session on them until an administrator sets them online. Read once, at the
+  /// start; the server then keeps the list itself.
+  /// </summary>
+  public ISet<string> OfflineDatabases { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+  /// <summary>
   /// What the host does for the administration operations that change databases and users; null when it
   /// manages neither, and those operations fail. Sessions, kill and drain need none: they are the server's own.
   /// </summary>

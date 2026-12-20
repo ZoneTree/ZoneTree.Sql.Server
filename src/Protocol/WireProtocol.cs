@@ -1,7 +1,7 @@
 namespace ZoneTree.Sql.Protocol;
 
 /// <summary>
-/// The names and numbers of the ZoneTree.Sql wire protocol, version 2. docs/protocol.md describes the bytes.
+/// The names and numbers of the ZoneTree.Sql wire protocol, version 3. docs/protocol.md describes the bytes.
 /// </summary>
 static class WireProtocol
 {
@@ -9,10 +9,10 @@ static class WireProtocol
   /// The newest protocol version this build speaks. hello settles a connection on the lower of the client's and the
   /// server's newest, which both must speak (docs/protocol.md, Compatibility).
   /// </summary>
-  public const int Version = 2;
+  public const int Version = 3;
 
   /// <summary>The oldest protocol version this build speaks: a server answers every client from it to <see cref="Version"/>.</summary>
-  public const int MinVersion = 2;
+  public const int MinVersion = 3;
 
   /// <summary>The features this build understands, which hello offers: those both sides understand are used.</summary>
   public const WireFeatures Features = WireFeatures.None;
@@ -52,6 +52,7 @@ static class WireProtocol
   public const string ListDatabases = "admin.databases";
   public const string CreateDatabase = "admin.database.create";
   public const string DropDatabase = "admin.database.drop";
+  public const string SetDatabaseState = "admin.database.state";
   public const string ListUsers = "admin.users";
   public const string SetUser = "admin.user.set";
   public const string RemoveUser = "admin.user.remove";
@@ -211,6 +212,17 @@ enum CreateDatabaseFlags
 
   /// <summary>The database lives in one file instead of a directory.</summary>
   SingleFile = 1,
+}
+
+/// <summary>The state an admin.database.state request asks for, and that of a database in an admin.databases response.</summary>
+[Flags]
+enum DatabaseStateFlags : byte
+{
+  /// <summary>The server serves the database.</summary>
+  None = 0,
+
+  /// <summary>The database is closed, its files released, until it is set online.</summary>
+  Offline = 1,
 }
 
 /// <summary>Flags of an admin.database.backup request: neither takes the database's own layout.</summary>

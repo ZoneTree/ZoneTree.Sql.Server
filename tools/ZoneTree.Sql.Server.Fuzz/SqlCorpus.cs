@@ -113,6 +113,8 @@ sealed class SqlCorpus(int worker, int maxNesting, bool shutdown)
     new("CREATE DATABASE {db} SINGLE FILE"),
     new("DROP DATABASE IF EXISTS {db}"),
     new("DROP DATABASE {db}"),
+    new("ALTER DATABASE {db} SET OFFLINE"),
+    new("ALTER DATABASE {db} SET ONLINE"),
     new("BACKUP DATABASE {copy}"),
     new("BACKUP DATABASE {copy} TO '{name}' AS SINGLE FILE"),
     new("BACKUP DATABASE {copy} AS DIRECTORY"),

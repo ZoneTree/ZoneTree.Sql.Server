@@ -2,7 +2,8 @@ namespace ZoneTree.Sql.Server.Daemon;
 
 /// <summary>
 /// Plain structured lines on standard output, one per event: the UTC time, the level, then the message, with
-/// <c>key=value</c> pairs where they help. A service manager (journald, Docker) keeps them.
+/// <c>key=value</c> pairs where they help. A service manager (journald, Docker) keeps them. A line that cannot be
+/// written is lost, as when a disk is full: what it tells of has happened, and must not fail for it.
 /// </summary>
 static class Log
 {
@@ -25,13 +26,19 @@ static class Log
   {
     lock (Sync)
     {
-      if (Terminal is { } ui)
+      try
       {
-        ui.Event(level, message);
-        return;
+        if (Terminal is { } ui)
+        {
+          ui.Event(level, message);
+          return;
+        }
+        Output.WriteLine($"{DateTime.UtcNow:yyyy-MM-ddTHH:mm:ss.fffZ} {level,-5} {message}");
+        Output.Flush();
       }
-      Output.WriteLine($"{DateTime.UtcNow:yyyy-MM-ddTHH:mm:ss.fffZ} {level,-5} {message}");
-      Output.Flush();
+      catch (IOException)
+      {
+      }
     }
   }
 }

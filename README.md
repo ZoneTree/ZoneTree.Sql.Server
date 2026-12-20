@@ -330,7 +330,9 @@ ORDER BY statement_ms DESC;
 BACKUP DATABASE shop TO 'nightly' AS SINGLE FILE;
 ```
 
-A backup opens as a database. Use `zt_databases()`, `zt_users()` and `zt_grants()`
+A backup opens as a database. `ALTER DATABASE shop SET OFFLINE` closes one database
+and releases its files while the server keeps serving the others, and `SET ONLINE`
+opens it again. Use `zt_databases()`, `zt_users()` and `zt_grants()`
 to inspect the server. `KILL SESSION` interrupts a session and rolls back its open
 transaction. `SHUTDOWN` drains the server before it closes the databases.
 

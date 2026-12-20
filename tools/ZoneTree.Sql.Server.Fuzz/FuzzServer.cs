@@ -246,9 +246,15 @@ sealed class MemoryHost(FuzzServer fuzz) : IZoneTreeSqlServerAdministration, IZo
 
   public readonly ConcurrentDictionary<ZoneTreeSqlDatabase, string> Created = new(ReferenceEqualityComparer.Instance);
 
+  // Databases in memory have no files to open again: an offline one stays open here.
+  readonly ConcurrentDictionary<string, ZoneTreeSqlDatabase> offline = new(StringComparer.OrdinalIgnoreCase);
+
   public long Backups;
 
-  /// <summary>Set when the server dropped main or control, which the fuzzer must never ask for.</summary>
+  /// <summary>
+  /// Set when the server dropped main or control or took it offline, which the fuzzer must never ask for, or lost
+  /// track of which databases are offline.
+  /// </summary>
   public string Misuse;
 
   public void Set(ZoneTreeSqlServerUser user) => users[user.Name] = user;
@@ -275,9 +281,33 @@ sealed class MemoryHost(FuzzServer fuzz) : IZoneTreeSqlServerAdministration, IZo
       Misuse = $"the fuzzer dropped {name}";
       return ValueTask.CompletedTask;
     }
+    if (database == null && !offline.TryRemove(name, out database))
+    {
+      Misuse = $"the server dropped {name} as offline, which it is not";
+      return ValueTask.CompletedTask;
+    }
     if (Created.TryRemove(database, out _))
       database.Dispose();
     return ValueTask.CompletedTask;
+  }
+
+  public bool KeepsDatabasesOffline => true;
+
+  public ValueTask TakeDatabaseOfflineAsync(string name, ZoneTreeSqlDatabase database, CancellationToken cancellationToken)
+  {
+    if (ReferenceEquals(database, fuzz.Main) || ReferenceEquals(database, fuzz.Control))
+      Misuse = $"the fuzzer took {name} offline";
+    else if (!offline.TryAdd(name, database))
+      Misuse = $"the server took {name} offline twice";
+    return ValueTask.CompletedTask;
+  }
+
+  public ValueTask<ZoneTreeSqlDatabase> BringDatabaseOnlineAsync(string name, CancellationToken cancellationToken)
+  {
+    if (offline.TryRemove(name, out var database))
+      return ValueTask.FromResult(database);
+    Misuse = $"the server brought {name} online, which is not offline";
+    throw new HostFailure(Misuse);
   }
 
   public ValueTask<IReadOnlyList<ZoneTreeSqlServerUser>> ListUsersAsync(CancellationToken cancellationToken) =>

@@ -15,8 +15,8 @@ namespace ZoneTree.Sql.Server;
 /// </summary>
 /// <remarks>
 /// A statement runs inside its session's request, which holds the session's gate. What would wait for that gate
-/// is refused (dropping the session's own database or user, killing the session itself), or leaves the session
-/// out (a drain). Where a statement waits for other sessions to end, it waits with its own token: two sessions
+/// is refused (dropping the session's own database or user, taking that database offline, killing the session
+/// itself), or leaves the session out (a drain). Where a statement waits for other sessions to end, it waits with its own token: two sessions
 /// that end each other each interrupt the other's wait, and the end goes on without the waiter.
 /// </remarks>
 sealed class ServerAdministration(ServerCore core)
@@ -27,7 +27,7 @@ sealed class ServerAdministration(ServerCore core)
   readonly SemaphoreSlim changes = new(1, 1);
 
   // The backups running, per database: a backup runs for as long as its database's size takes, beside the other
-  // operations, and the database is not dropped meanwhile. Counted under backupsSync, and begun under changes.
+  // operations, and the database is not dropped or taken offline meanwhile. Counted under backupsSync, and begun under changes.
   readonly Dictionary<ZoneTreeSqlDatabase, int> backups = new(ReferenceEqualityComparer.Instance);
   readonly Lock backupsSync = new();
 
@@ -63,6 +63,15 @@ sealed class ServerAdministration(ServerCore core)
         case WireProtocol.DropDatabase:
           await DropDatabaseAsync(ReadName(payload.Span), ifExists: false, caller: null, cancellationToken).ConfigureAwait(false);
           break;
+        case WireProtocol.SetDatabaseState:
+          {
+            var (name, flags) = ReadNameAndFlags(payload.Span);
+            if ((flags & (int)DatabaseStateFlags.Offline) != 0)
+              await TakeDatabaseOfflineAsync(name, caller: null, cancellationToken).ConfigureAwait(false);
+            else
+              await BringDatabaseOnlineAsync(name, cancellationToken).ConfigureAwait(false);
+            break;
+          }
         case WireProtocol.ListUsers:
           await WriteUsersAsync(output, cancellationToken).ConfigureAwait(false);
           break;
@@ -137,28 +146,33 @@ sealed class ServerAdministration(ServerCore core)
 
   // ───────────────────────────── Databases ─────────────────────────────
 
-  /// <summary>The databases the server serves, by name, with the sessions open on each.</summary>
-  public (string Name, int Sessions)[] ListDatabases()
+  /// <summary>The databases the server serves, with the sessions open on each, and those that are offline, by name.</summary>
+  public (string Name, int Sessions, bool Offline)[] ListDatabases()
   {
     var sessions = new Dictionary<ZoneTreeSqlDatabase, int>(ReferenceEqualityComparer.Instance);
     foreach (var session in core.Sessions.Values)
       sessions[session.Sql.Database] = sessions.GetValueOrDefault(session.Sql.Database) + 1;
-    var databases = core.Options.Databases.ToArray();
-    Array.Sort(databases, static (a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.Key, b.Key));
-    var list = new (string, int)[databases.Length];
-    for (var i = 0; i < databases.Length; ++i)
-      list[i] = (databases[i].Key, sessions.GetValueOrDefault(databases[i].Value));
-    return list;
+    var list = new List<(string Name, int Sessions, bool Offline)>();
+    lock (core.DatabaseStates)
+    {
+      foreach (var (name, database) in core.Options.Databases)
+        list.Add((name, sessions.GetValueOrDefault(database), false));
+      foreach (var name in core.OfflineDatabases.Values)
+        list.Add((name, 0, true));
+    }
+    list.Sort(static (a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name));
+    return [.. list];
   }
 
   void WriteDatabases(WireBuffer output)
   {
     var databases = ListDatabases();
     output.WriteVarint((ulong)databases.Length);
-    foreach (var (name, sessions) in databases)
+    foreach (var (name, sessions, offline) in databases)
     {
       output.WriteString(name);
       output.WriteVarint((ulong)sessions);
+      output.WriteByte((byte)(offline ? DatabaseStateFlags.Offline : DatabaseStateFlags.None));
     }
   }
 
@@ -182,6 +196,12 @@ sealed class ServerAdministration(ServerCore core)
           return;
         throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, $"The server has a database named '{name}' already.");
       }
+      if (core.OfflineDatabases.ContainsKey(name))
+      {
+        if (ifNotExists)
+          return;
+        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, $"The server has a database named '{name}' already, which is offline.");
+      }
       var database = await host.CreateDatabaseAsync(name, singleFile, cancellationToken).ConfigureAwait(false)
           ?? throw new InvalidOperationException("The host created no database.");
       core.Options.Databases[name] = database;
@@ -194,8 +214,8 @@ sealed class ServerAdministration(ServerCore core)
 
   /// <summary>
   /// Stops serving a database, ends its sessions, rolling back their transactions, and has the host close and
-  /// delete it. Once the server stops serving it, the drop goes on to its end: a caller whose token is cancelled
-  /// stops waiting for it, and nothing more.
+  /// delete it; an offline one only has to be deleted. Once the server stops serving it, the drop goes on to its
+  /// end: a caller whose token is cancelled stops waiting for it, and nothing more.
   /// </summary>
   /// <param name="name">The database's name, compared without regard to case.</param>
   /// <param name="ifExists">No database of the name is no error, and nothing is done.</param>
@@ -210,17 +230,16 @@ sealed class ServerAdministration(ServerCore core)
     {
       // By the name it is served by, which may differ in case from the request's.
       var (served, database) = Served(name);
-      if (database != null)
+      if (database == null && core.OfflineDatabases.TryGetValue(name, out var offline))
       {
-        lock (backupsSync)
-        {
-          if (backups.ContainsKey(database))
-            throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Busy, $"A backup of the database '{served}' is running: drop it once the backup is done.");
-        }
-        // Its sessions end before the drop goes on, and this one's request holds it.
-        if (ReferenceEquals(caller?.Sql.Database, database))
-          throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, $"This session is open on the database '{served}': drop it from a session on another database.");
+        // No session is open on it, and it stays offline when the host fails.
+        await host.DropDatabaseAsync(offline, null, cancellationToken).ConfigureAwait(false);
+        core.OfflineDatabases.TryRemove(offline, out _);
+        changes.Release();
+        return;
       }
+      if (database != null)
+        CheckCanClose(served, database, caller, "drop it");
       if (database == null || !core.Options.Databases.TryRemove(served, out _))
       {
         if (ifExists)
@@ -259,6 +278,111 @@ sealed class ServerAdministration(ServerCore core)
     }
   }
 
+  /// <summary>Refuses to close a database that a backup reads, or that the session asking for it is open on.</summary>
+  void CheckCanClose(string served, ZoneTreeSqlDatabase database, ServerSession caller, string action)
+  {
+    lock (backupsSync)
+    {
+      if (backups.ContainsKey(database))
+        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Busy, $"A backup of the database '{served}' is running: {action} once the backup is done.");
+    }
+    // Its sessions end before it closes, and this one's request holds it.
+    if (ReferenceEquals(caller?.Sql.Database, database))
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, $"This session is open on the database '{served}': {action} from a session on another database.");
+  }
+
+  /// <summary>The host, when it can keep databases offline.</summary>
+  IZoneTreeSqlServerAdministration OfflineHost()
+  {
+    var host = Host();
+    return host.KeepsDatabasesOffline ? host
+        : throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, "The server's host keeps no databases offline.");
+  }
+
+  /// <summary>
+  /// Stops serving a database, ends its sessions, rolling back their transactions, and has the host close it and
+  /// keep it offline. Nothing is done when it is offline already. Once the server stops serving it, this goes on to
+  /// its end: a caller whose token is cancelled stops waiting for it, and nothing more.
+  /// </summary>
+  /// <param name="name">The database's name, compared without regard to case.</param>
+  /// <param name="caller">The session whose statement asks, which must not be open on it; null for the protocol.</param>
+  /// <param name="cancellationToken">The request's or the statement's.</param>
+  public async ValueTask TakeDatabaseOfflineAsync(string name, ServerSession caller, CancellationToken cancellationToken)
+  {
+    var host = OfflineHost();
+    await changes.WaitAsync(cancellationToken).ConfigureAwait(false);
+    Task close;
+    try
+    {
+      var (served, database) = Served(name);
+      if (database == null)
+      {
+        if (!core.OfflineDatabases.ContainsKey(name))
+          throw core.NoDatabase(name);
+        changes.Release();
+        return;
+      }
+      CheckCanClose(served, database, caller, "take it offline");
+      core.SetOffline(served);
+      close = FinishOfflineAsync(served, database, host);
+    }
+    catch
+    {
+      changes.Release();
+      throw;
+    }
+    await close.WaitAsync(cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>
+  /// The rest of taking a database offline, once the server stopped serving it; releases <see cref="changes"/>. The
+  /// server serves the database again when the host did not close it.
+  /// </summary>
+  async Task FinishOfflineAsync(string served, ZoneTreeSqlDatabase database, IZoneTreeSqlServerAdministration host)
+  {
+    try
+    {
+      await core.EndSessionsAsync(s => ReferenceEquals(s.Sql.Database, database), $"its database '{served}' was taken offline").ConfigureAwait(false);
+      await host.TakeDatabaseOfflineAsync(served, database, CancellationToken.None).ConfigureAwait(false);
+    }
+    catch
+    {
+      core.SetOnline(served, database);
+      throw;
+    }
+    finally
+    {
+      changes.Release();
+    }
+  }
+
+  /// <summary>Has the host open a database that is offline, and serves it. Nothing is done when it is served already.</summary>
+  /// <param name="name">The database's name, compared without regard to case.</param>
+  /// <param name="cancellationToken">The request's or the statement's.</param>
+  public async ValueTask BringDatabaseOnlineAsync(string name, CancellationToken cancellationToken)
+  {
+    var host = OfflineHost();
+    await changes.WaitAsync(cancellationToken).ConfigureAwait(false);
+    try
+    {
+      if (!core.OfflineDatabases.TryGetValue(name, out var served))
+      {
+        if (Served(name).Database == null)
+          throw core.NoDatabase(name);
+        return;
+      }
+      if (core.IsDraining)
+        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Connection, "The server is shutting down: it opens no databases.");
+      var database = await host.BringDatabaseOnlineAsync(served, cancellationToken).ConfigureAwait(false)
+          ?? throw new InvalidOperationException("The host opened no database.");
+      core.SetOnline(served, database);
+    }
+    finally
+    {
+      changes.Release();
+    }
+  }
+
   /// <summary>The database a name finds, and the name it is served by; (null, null) for none.</summary>
   (string Served, ZoneTreeSqlDatabase Database) Served(string name)
   {
@@ -285,7 +409,7 @@ sealed class ServerAdministration(ServerCore core)
         throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Connection, "The server is shutting down: it starts no backups.");
       (served, database) = Served(name);
       if (database == null)
-        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.CantOpen, $"The server has no database named '{name}'.");
+        throw core.NoDatabase(name);
       lock (backupsSync)
         backups[database] = backups.GetValueOrDefault(database) + 1;
     }
@@ -402,7 +526,7 @@ sealed class ServerAdministration(ServerCore core)
   public ValueTask AlterUserAdminAsync(string name, bool isAdmin, CancellationToken cancellationToken) =>
       ChangeUserAsync(name, existing => Existing(name, existing).WithRoles(existing.Roles, isAdmin), cancellationToken);
 
-  /// <summary>GRANT: the user's role in a database the server serves, by the name it is served by, or in every one.</summary>
+  /// <summary>GRANT: the user's role in a database the server serves or keeps offline, by the name it is served by, or in every one.</summary>
   /// <param name="name">The user's name.</param>
   /// <param name="database">The database's name; null for every database.</param>
   /// <param name="role">Read, write or owner.</param>
@@ -414,7 +538,7 @@ sealed class ServerAdministration(ServerCore core)
         // A grant on a database the server does not serve would be a mistake that shows only later. Checked under
         // the lock a drop holds, so no grant outlives its database.
         var key = database == null ? ZoneTreeSqlServerUser.EveryDatabase
-            : Served(database).Served ?? throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.CantOpen, $"The server has no database named '{database}'.");
+            : Served(database).Served ?? core.OfflineDatabases.GetValueOrDefault(database) ?? throw core.NoDatabase(database);
         var roles = new Dictionary<string, ZoneTreeSqlRole>(user.Roles, StringComparer.OrdinalIgnoreCase);
         roles.Remove(key);
         roles[key] = role;
@@ -543,12 +667,12 @@ sealed class ServerAdministration(ServerCore core)
   }
 
   /// <summary>
-  /// Ends a session: its running statement is interrupted and its transaction rolls back. Once the server lets go
-  /// of the session, its end goes on to its end: a caller whose token is cancelled stops waiting.
+  /// Ends a session: its running statement is interrupted and its transaction rolls back. Once it is ending, that
+  /// goes on to its end: a caller whose token is cancelled stops waiting.
   /// </summary>
   public async ValueTask KillSessionAsync(long id, CancellationToken cancellationToken)
   {
-    if (!core.Sessions.TryRemove(id, out var session))
+    if (!core.Sessions.TryGetValue(id, out var session))
       throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, $"The server has no session {id}.");
     await session.EndAsync(ServerSession.KilledReason).AsTask().WaitAsync(cancellationToken).ConfigureAwait(false);
   }

@@ -9,8 +9,8 @@ namespace ZoneTree.Sql.Server;
 /// it (<see cref="ZoneTreeSqlSession.Administration"/>), and the <c>zt_</c> table functions find through it the
 /// session that reads them. Each statement and each read is authorized as the protocol's operations are, then runs
 /// the same method of <see cref="ServerAdministration"/>. A statement that would wait for its own session, which its
-/// running request holds, is refused: dropping the session's own database or the connection's own user, and
-/// killing the session itself; SHUTDOWN leaves the session out of the drain, and ends it once its response is made.
+/// running request holds, is refused: dropping the session's own database, taking it offline, dropping the
+/// connection's own user, and killing the session itself; SHUTDOWN leaves the session out of the drain, and ends it once its response is made.
 /// </summary>
 sealed class SqlAdministration(ServerSession session) : IZoneTreeSqlAdministration
 {
@@ -30,6 +30,15 @@ sealed class SqlAdministration(ServerSession session) : IZoneTreeSqlAdministrati
   {
     await AuthorizeAsync(cancellationToken).ConfigureAwait(false);
     await Admin.DropDatabaseAsync(name, ifExists, session, cancellationToken).ConfigureAwait(false);
+  }
+
+  public async ValueTask AlterDatabaseOfflineAsync(string name, bool isOffline, CancellationToken cancellationToken)
+  {
+    await AuthorizeAsync(cancellationToken).ConfigureAwait(false);
+    if (isOffline)
+      await Admin.TakeDatabaseOfflineAsync(name, session, cancellationToken).ConfigureAwait(false);
+    else
+      await Admin.BringDatabaseOnlineAsync(name, cancellationToken).ConfigureAwait(false);
   }
 
   public async ValueTask<string> BackupDatabaseAsync(string name, string backup, bool? singleFile, CancellationToken cancellationToken)
@@ -115,7 +124,7 @@ sealed class SqlAdministration(ServerSession session) : IZoneTreeSqlAdministrati
   /// <summary>Gives a database the <c>zt_</c> table functions: zt_databases(), zt_users(), zt_grants() and zt_sessions().</summary>
   public static void AddFunctions(ZoneTreeSqlDatabase database)
   {
-    database.CreateTableFunction("zt_databases", 0, [("name", SqlType.Text), ("sessions", SqlType.Integer)], Databases);
+    database.CreateTableFunction("zt_databases", 0, [("name", SqlType.Text), ("sessions", SqlType.Integer), ("state", SqlType.Text)], Databases);
     database.CreateTableFunction("zt_users", 0, [("name", SqlType.Text), ("admin", SqlType.Boolean), ("login", SqlType.Text)], Users);
     database.CreateTableFunction("zt_grants", 0, [("user", SqlType.Text), ("database", SqlType.Text), ("role", SqlType.Text)], Grants);
     database.CreateTableFunction("zt_sessions", 0,
@@ -150,8 +159,8 @@ sealed class SqlAdministration(ServerSession session) : IZoneTreeSqlAdministrati
 
   static void Databases(ZoneTreeSqlSession sql, ReadOnlySpan<SqlValue> arguments, ZoneTreeSqlTableRows rows)
   {
-    foreach (var (name, sessions) in Authorized(sql, "zt_databases").ListDatabases())
-      rows.Add(SqlValue.Text(name), SqlValue.Integer(sessions));
+    foreach (var (name, sessions, offline) in Authorized(sql, "zt_databases").ListDatabases())
+      rows.Add(SqlValue.Text(name), SqlValue.Integer(sessions), SqlValue.Text(offline ? "offline" : "online"));
   }
 
   static void Users(ZoneTreeSqlSession sql, ReadOnlySpan<SqlValue> arguments, ZoneTreeSqlTableRows rows)

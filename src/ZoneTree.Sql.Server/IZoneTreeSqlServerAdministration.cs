@@ -22,9 +22,37 @@ public interface IZoneTreeSqlServerAdministration
   /// their transactions, before it calls this.
   /// </summary>
   /// <param name="name">The name the server served it by.</param>
-  /// <param name="database">The database, which the host opened.</param>
+  /// <param name="database">The database, which the host opened; null for one that is offline, which the host closed.</param>
   /// <param name="cancellationToken">Cancelled when the administrator's connection closes.</param>
   ValueTask DropDatabaseAsync(string name, ZoneTreeSqlDatabase database, CancellationToken cancellationToken);
+
+  /// <summary>
+  /// Whether the host can keep a database offline: <see cref="TakeDatabaseOfflineAsync"/> and
+  /// <see cref="BringDatabaseOnlineAsync"/>. The server asks before it ends any session; false, as this default is,
+  /// refuses both.
+  /// </summary>
+  bool KeepsDatabasesOffline => false;
+
+  /// <summary>
+  /// Closes a database, releasing its files, and keeps it offline until <see cref="BringDatabaseOnlineAsync"/>, also
+  /// when the host starts again (<see cref="ZoneTreeSqlServerOptions.OfflineDatabases"/>). The server has stopped
+  /// serving it and closed its sessions, rolling back their transactions, before it calls this. A host that fails
+  /// leaves the database open: the server then serves it again.
+  /// </summary>
+  /// <param name="name">The name the server served it by.</param>
+  /// <param name="database">The database, which the host opened.</param>
+  /// <param name="cancellationToken">Not cancelled: the database is offline once this returns.</param>
+  ValueTask TakeDatabaseOfflineAsync(string name, ZoneTreeSqlDatabase database, CancellationToken cancellationToken) =>
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, "The server's host keeps no databases offline.");
+
+  /// <summary>
+  /// Opens a database that is offline; the server serves it once this returns. A host that fails leaves it offline,
+  /// and one that no longer has its files fails rather than open an empty database in its place.
+  /// </summary>
+  /// <param name="name">The name the server served it by.</param>
+  /// <param name="cancellationToken">Cancelled when the administrator's connection closes.</param>
+  ValueTask<ZoneTreeSqlDatabase> BringDatabaseOnlineAsync(string name, CancellationToken cancellationToken) =>
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, "The server's host keeps no databases offline.");
 
   /// <summary>The users, for the administrator's list; the server sends their names, roles and whether they administer, never their keys.</summary>
   ValueTask<IReadOnlyList<ZoneTreeSqlServerUser>> ListUsersAsync(CancellationToken cancellationToken);

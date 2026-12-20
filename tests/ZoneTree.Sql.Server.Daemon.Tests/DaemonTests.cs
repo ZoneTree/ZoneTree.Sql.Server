@@ -264,6 +264,191 @@ public sealed partial class DaemonTests
     }
   }
 
+  [Test]
+  public async Task AnOfflineDatabaseReleasesItsFilesAndStaysOfflineAcrossARestart()
+  {
+    Assert.That(await Init(), Is.Zero);
+    var shopPath = Path.Combine(root, "databases", "shop");
+    var filesPath = Path.Combine(root, "databases", "files.ztdb");
+    var moved = Path.Combine(directory.FullName, "moved");
+    using (var stop = new CancellationTokenSource())
+    {
+      var run = await Start(stop.Token);
+      await using (var admin = await Connect(Admin, AdminPassword))
+      await using (var session = await admin.OpenSessionAsync("main"))
+      {
+        await session.ExecuteAsync("CREATE DATABASE shop; CREATE DATABASE files SINGLE FILE");
+        await session.ExecuteAsync($"CREATE USER ada PASSWORD '{ZoneTreeSqlClientAdmin.CreatePasswordVerifier("ada-secret")}'");
+        await session.ExecuteAsync("GRANT WRITE ON DATABASE shop TO ada; GRANT READ ON DATABASE files TO ada");
+        foreach (var name in new[] { "shop", "files" })
+        {
+          await using var of = await admin.OpenSessionAsync(name);
+          await of.ExecuteAsync("CREATE TABLE products (name TEXT); INSERT INTO products VALUES ('Keyboard')");
+        }
+        await session.ExecuteAsync("ALTER DATABASE shop SET OFFLINE; ALTER DATABASE files SET OFFLINE");
+
+        // Closed: another process could open and change them while the daemon runs.
+        foreach (var options in new[] { new ZoneTreeSqlOptions { DataDirectory = shopPath }, new ZoneTreeSqlOptions { DataDirectory = filesPath, SingleFile = true } })
+        {
+          using var database = ZoneTreeSqlDatabase.Open(options);
+          using var direct = database.OpenSession();
+          Assert.That(direct.ExecuteScalar("SELECT name FROM products"), Is.EqualTo("Keyboard"));
+          direct.Execute("INSERT INTO products VALUES ('Mouse')");
+        }
+        await session.ExecuteAsync("ALTER DATABASE files SET ONLINE");
+        await using var files = await admin.OpenSessionAsync("files");
+        Assert.That(await files.ExecuteScalarAsync("SELECT group_concat(name) FROM products"), Is.EqualTo("Keyboard,Mouse"));
+      }
+      stop.Cancel();
+      Assert.That(await run, Is.Zero);
+    }
+
+    using (var stop = new CancellationTokenSource())
+    {
+      var run = await Start(stop.Token);
+      await using (var admin = await Connect(Admin, AdminPassword))
+      await using (var session = await admin.OpenSessionAsync("main"))
+      {
+        Assert.That(await Column(session, "SELECT name || ':' || state FROM zt_databases()"), Is.EqualTo(new[] { "files:online", "main:online", "shop:offline" }));
+
+        // Without its files it stays offline, and no empty database takes its place.
+        Directory.Move(shopPath, moved);
+        var gone = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await session.ExecuteAsync("ALTER DATABASE shop SET ONLINE"));
+        Assert.That(gone.Message, Does.Contain("has no files in"));
+        Directory.CreateDirectory(shopPath);
+        File.WriteAllText(Path.Combine(shopPath, ".DS_Store"), "left behind");
+        Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await session.ExecuteAsync("ALTER DATABASE shop SET ONLINE"), "A directory without a database in it.");
+        Assert.That(Directory.EnumerateFileSystemEntries(shopPath).Count(), Is.EqualTo(1));
+        Directory.Delete(shopPath, recursive: true);
+        Directory.Move(moved, shopPath);
+        await session.ExecuteAsync("ALTER DATABASE shop SET ONLINE");
+        await using (var ada = await Connect("ada", "ada-secret"))
+        await using (var shop = await ada.OpenSessionAsync("shop"))
+          Assert.That(await shop.ExecuteScalarAsync("SELECT group_concat(name) FROM products"), Is.EqualTo("Keyboard,Mouse"), "Its data and its roles came back.");
+
+        // Dropped while offline: one with its files, and one whose files were moved away.
+        await session.ExecuteAsync("ALTER DATABASE files SET OFFLINE; DROP DATABASE files; ALTER DATABASE shop SET OFFLINE");
+        Assert.That(File.Exists(filesPath), Is.False);
+        Directory.Move(shopPath, moved);
+        Directory.CreateDirectory(shopPath);
+        await session.ExecuteAsync("DROP DATABASE shop");
+        Assert.That(await Column(session, "SELECT database FROM zt_grants() WHERE user = 'ada'"), Is.Empty);
+        Assert.That(Directory.Exists(moved), Is.True, "Files moved away are not the daemon's.");
+      }
+      stop.Cancel();
+      Assert.That(await run, Is.Zero);
+    }
+
+    using (var stop = new CancellationTokenSource())
+    {
+      var run = await Start(stop.Token);
+      await using (var admin = await Connect(Admin, AdminPassword))
+        Assert.That(await admin.Admin.ListDatabasesAsync(), Is.EqualTo(new[] { new ZoneTreeSqlClientDatabaseInfo("main", 0) }), "The drops stayed, and the empty directory is no database.");
+      stop.Cancel();
+      Assert.That(await run, Is.Zero);
+    }
+  }
+
+  [Test]
+  public async Task AnOfflineDatabaseWithTwoOnDiskIsNeitherOpenedNorDropped()
+  {
+    Assert.That(await Init(), Is.Zero);
+    var filePath = Path.Combine(root, "databases", "shop.ztdb");
+    var directoryPath = Path.Combine(root, "databases", "shop");
+    using var stop = new CancellationTokenSource();
+    var run = await Start(stop.Token);
+    await using (var admin = await Connect(Admin, AdminPassword))
+    await using (var session = await admin.OpenSessionAsync("main"))
+    {
+      await session.ExecuteAsync("CREATE DATABASE shop SINGLE FILE; ALTER DATABASE shop SET OFFLINE");
+      ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { DataDirectory = directoryPath }).Dispose();
+      foreach (var sql in new[] { "DROP DATABASE shop", "ALTER DATABASE shop SET ONLINE" })
+      {
+        var two = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await session.ExecuteAsync(sql), sql);
+        Assert.That(two.Message, Does.Contain(filePath).And.Contain(directoryPath), sql);
+      }
+      Assert.That(File.Exists(filePath) && Directory.Exists(directoryPath), Is.True);
+      Directory.Delete(directoryPath, recursive: true);
+      await session.ExecuteAsync("ALTER DATABASE shop SET ONLINE");
+    }
+    stop.Cancel();
+    Assert.That(await run, Is.Zero);
+  }
+
+  [Test]
+  public async Task OnlyWhatTheEngineWouldOpenCountsAsADatabase()
+  {
+    Assert.That(await Init(), Is.Zero);
+    var filePath = Path.Combine(root, "databases", "shop.ztdb");
+    var directoryPath = Path.Combine(root, "databases", "shop");
+    var notes = Path.Combine(directoryPath, "data", "notes.txt");
+    using (var stop = new CancellationTokenSource())
+    {
+      var run = await Start(stop.Token);
+      await using (var admin = await Connect(Admin, AdminPassword))
+      await using (var session = await admin.OpenSessionAsync("main"))
+      {
+        await session.ExecuteAsync("CREATE DATABASE shop SINGLE FILE; ALTER DATABASE shop SET OFFLINE");
+        // A copy cut short leaves its directories first.
+        Directory.CreateDirectory(Path.GetDirectoryName(notes));
+        await session.ExecuteAsync("ALTER DATABASE shop SET ONLINE");
+        Assert.That(Directory.EnumerateFileSystemEntries(Path.GetDirectoryName(notes)), Is.Empty, "The file is the only database of the name.");
+
+        await session.ExecuteAsync("ALTER DATABASE shop SET OFFLINE");
+        File.Delete(filePath);
+        var gone = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await session.ExecuteAsync("ALTER DATABASE shop SET ONLINE"));
+        Assert.That(gone.Message, Does.Contain("has no files in"));
+        File.WriteAllText(notes, "not a database");
+        await session.ExecuteAsync("DROP DATABASE shop");
+        Assert.That(File.ReadAllText(notes), Is.EqualTo("not a database"), "A drop deletes a database's files only.");
+      }
+      stop.Cancel();
+      Assert.That(await run, Is.Zero);
+    }
+
+    using (var stop = new CancellationTokenSource())
+    {
+      var run = await Start(stop.Token);
+      await using (var admin = await Connect(Admin, AdminPassword))
+        Assert.That((await admin.Admin.ListDatabasesAsync()).Select(d => d.Name), Is.EqualTo(new[] { "main" }));
+      stop.Cancel();
+      Assert.That(await run, Is.Zero);
+      Assert.That(Directory.EnumerateFiles(Path.GetDirectoryName(notes)).Count(), Is.EqualTo(1), "Nothing opened there.");
+    }
+  }
+
+  [Test]
+  public async Task ALogThatCannotBeWrittenChangesNothing()
+  {
+    Assert.That(await Init(), Is.Zero);
+    using var stop = new CancellationTokenSource();
+    var run = await Start(stop.Token);
+    var output = Log.Output;
+    Log.Output = new FullDisk();
+    try
+    {
+      await using var admin = await Connect(Admin, AdminPassword);
+      await admin.Admin.CreateDatabaseAsync("shop");
+      await admin.Admin.TakeDatabaseOfflineAsync("shop");
+      Assert.That((await admin.Admin.ListDatabasesAsync()).Single(d => d.Name == "shop").IsOffline, Is.True);
+      await admin.Admin.BringDatabaseOnlineAsync("shop");
+      await using (var shop = await admin.OpenSessionAsync("shop"))
+        Assert.That(await shop.ExecuteScalarAsync("SELECT 1"), Is.EqualTo(1L));
+      await admin.Admin.DropDatabaseAsync("shop");
+    }
+    finally
+    {
+      Log.Output = output;
+    }
+    stop.Cancel();
+    Assert.That(await run, Is.Zero);
+  }
+
+  sealed class FullDisk : StringWriter
+  {
+    public override void WriteLine(string value) => throw new IOException("No space left on device");
+  }
+
   /// <summary>The first column of a query's rows, as text.</summary>
   static async Task<List<string>> Column(ZoneTreeSqlClientSession session, string sql)
   {

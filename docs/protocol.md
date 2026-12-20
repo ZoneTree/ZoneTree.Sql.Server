@@ -1,4 +1,4 @@
-# ZoneTree.Sql wire protocol, version 2
+# ZoneTree.Sql wire protocol, version 3
 
 This is the protocol between ZoneTree.Sql.Server and its clients. It runs on
 [PureGate.Socket](https://github.com/PureGate/PureGate.Socket), which frames, multiplexes, flow-controls and
@@ -7,12 +7,12 @@ The code is in `src/Protocol/`, compiled into both the server and the client.
 
 ## Compatibility
 
-Protocol version 2 includes streaming imports, typed collection parameters and the session's state after a
-failed statement. The client sends `insert.import` directly and reports any server error without retrying
+Protocol version 3 includes streaming imports, typed collection parameters, the session's state after a
+failed statement and the state of each database. The client sends `insert.import` directly and reports any server error without retrying
 individual statements.
 
 The `hello` exchange selects a protocol version and any feature bits shared by both peers. Servers and clients
-speak version 2 only, so each refuses a peer of another version. An unknown operation fails with
+speak version 3 only, so each refuses a peer of another version. An unknown operation fails with
 PureGate.Socket's `unsupported_operation`.
 
 ## Services
@@ -343,9 +343,10 @@ the server's own. Responses start with the status byte; the fields below follow 
 
 | Operation | Request | Response |
 | --- | --- | --- |
-| `admin.databases` | nothing | `count:varint (name:string sessions:varint)*`, by name |
+| `admin.databases` | nothing | `count:varint (name:string sessions:varint state:u8)*` (`1` offline, `0` online), by name |
 | `admin.database.create` | `name:string flags:varint` (`1` one file instead of a directory) | nothing |
 | `admin.database.drop` | `name:string` | nothing |
+| `admin.database.state` | `name:string flags:varint` (`1` offline, `0` online) | nothing |
 | `admin.database.backup` | `name:string backup:string flags:varint` (`1` one file, `2` a directory, `0` the database's layout) | `location:string` |
 | `admin.users` | nothing | `count:varint user*`, by name |
 | `admin.user.set` | `name:string flags:varint [credential] roleCount:varint role*` | nothing |
@@ -379,6 +380,12 @@ flags      = 1 in an explicit transaction | 2 read-only | 4 running a request
   host created it.
 - **Drop** stops serving the database, ends its sessions (their transactions roll back), then asks the host to
   close and delete it. An unknown name fails with `CantOpen`; a database with a backup running fails with `Busy`.
+- **State** with flag 1 takes a database offline: the server stops serving it, ends its sessions (their
+  transactions roll back), then asks the host to close it and keep it closed. Without the flag the host opens it
+  again. A database already in the state asked for is no error. Opening a session on an offline database fails with
+  `CantOpen`, for administrators too; a drop deletes it, and a role on it can be set. A database with a backup
+  running fails with `Busy`. A host that keeps no databases offline refuses with `Error` before any session ends,
+  and a database its host fails to close is served again.
 - **Backup** copies a database while the server goes on serving it (ZoneTree.Sql's online backup): the copy holds
   the database at one commit and opens as any database. The host places it, by `backup`, a name with a
   database name's rules, or by a name of its own when `backup` is null, and answers where it is (ztsqld:

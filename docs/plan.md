@@ -40,9 +40,9 @@ As of 2026-12-12.
   the same methods as the protocol's operations. ZoneTree.Sql parses the statements and runs them through a host
   interface (`ZoneTreeSqlSession.Administration`), and gained table-valued functions a host registers
   (`CreateTableFunction`); the wire is unchanged.
-- **Left for 1.0:** the release. hello negotiates protocol versions and feature bits. Version 2 carries the
-  session's state after a failed statement, so `changes()` reads as embedded after a failed write; clients and
-  servers speak version 2 only, as the project accepts breaking protocol changes while it is new. The soak run
+- **Left for 1.0:** the release. hello negotiates protocol versions and feature bits. Version 3 carries the
+  session's state after a failed statement, so `changes()` reads as embedded after a failed write, and whether a
+  database is offline; clients and servers speak version 3 only, as the project accepts breaking protocol changes while it is new. The soak run
   is postponed past the release: it is not a release blocker.
 - **Releases:** ZoneTree.Sql and ZoneTree.Sql.Server stay two products in two repositories, released together at one
   version by ZoneTree.Sql's publish workflow: ZoneTree.Sql, ztsql, ZoneTree.Sql.Server and ZoneTree.Sql.Client. It

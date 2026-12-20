@@ -36,17 +36,71 @@ sealed class DaemonAdministration(DataRoot root, SystemDatabase system, StorageS
 
   public ValueTask DropDatabaseAsync(string name, ZoneTreeSqlDatabase database, CancellationToken cancellationToken)
   {
+    if (database == null)
+      return DropOfflineAsync(name);
     if (!opened.TryRemove(database, out var entry))
       throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, $"The daemon did not open the database '{name}'.");
     database.Maintenance.TryCancelBackgroundThreads();
     database.Dispose();
-    if (entry.SingleFile)
-      File.Delete(entry.Path);
-    else
-      Directory.Delete(entry.Path, recursive: true);
+    Delete(entry.Path, entry.SingleFile);
     system.RemoveRolesOn(name);
     Log.Info($"dropped database name={name} path={entry.Path}");
     return ValueTask.CompletedTask;
+  }
+
+  /// <summary>Drops a database that is offline: its files, unless they were moved away, its roles, and the record of it.</summary>
+  ValueTask DropOfflineAsync(string name)
+  {
+    var (path, singleFile) = root.Find(name);
+    if (path != null)
+      Delete(path, singleFile);
+    system.RemoveRolesOn(name);
+    // Last: until then the files left by a failure do not open as a database at the next start.
+    system.SetOffline(name, false);
+    Log.Info($"dropped offline database name={name} path={path ?? "-"}");
+    return ValueTask.CompletedTask;
+  }
+
+  static void Delete(string path, bool singleFile)
+  {
+    if (singleFile)
+      File.Delete(path);
+    else
+      Directory.Delete(path, recursive: true);
+  }
+
+  public bool KeepsDatabasesOffline => true;
+
+  public ValueTask TakeDatabaseOfflineAsync(string name, ZoneTreeSqlDatabase database, CancellationToken cancellationToken)
+  {
+    if (!opened.TryGetValue(database, out var entry))
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, $"The daemon did not open the database '{name}'.");
+    // First: a failure leaves the database open, and a crash after it leaves the database offline.
+    system.SetOffline(name, true);
+    opened.TryRemove(database, out _);
+    Close(database, name);
+    Log.Info($"took database offline name={name} path={entry.Path}");
+    return ValueTask.CompletedTask;
+  }
+
+  public ValueTask<ZoneTreeSqlDatabase> BringDatabaseOnlineAsync(string name, CancellationToken cancellationToken)
+  {
+    var (path, singleFile) = root.Find(name);
+    if (path == null)
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.CantOpen, $"The database '{name}' has no files in {root.Databases}: put them back to bring it online, or drop it.");
+    var database = Open(name, path, singleFile);
+    try
+    {
+      system.SetOffline(name, false);
+    }
+    catch
+    {
+      opened.TryRemove(database, out _);
+      database.Dispose();
+      throw;
+    }
+    Log.Info($"brought database online name={name} path={path}");
+    return ValueTask.FromResult(database);
   }
 
   /// <summary>
@@ -107,20 +161,25 @@ sealed class DaemonAdministration(DataRoot root, SystemDatabase system, StorageS
   {
     foreach (var (database, entry) in opened)
     {
-      try
-      {
-        database.Checkpoint();
-      }
-      catch (Exception e) when (e is ZoneTreeSqlException or IOException)
-      {
-        Log.Warn($"checkpoint failed database={entry.Name}: {e.Message}");
-      }
-      database.Dispose();
+      Close(database, entry.Name);
       if (Log.Terminal is { } ui)
         ui.Row("Closed", entry.Name);
       else
         Log.Info($"closed database name={entry.Name}");
     }
     opened.Clear();
+  }
+
+  static void Close(ZoneTreeSqlDatabase database, string name)
+  {
+    try
+    {
+      database.Checkpoint();
+    }
+    catch (Exception e) when (e is ZoneTreeSqlException or IOException)
+    {
+      Log.Warn($"checkpoint failed database={name}: {e.Message}");
+    }
+    database.Dispose();
   }
 }

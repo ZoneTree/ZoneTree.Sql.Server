@@ -200,6 +200,8 @@ parameter in application code. The session list and slow log mask the verifier.
 CREATE DATABASE IF NOT EXISTS shop;
 CREATE DATABASE IF NOT EXISTS archive SINGLE FILE;
 BACKUP DATABASE shop TO 'nightly' AS SINGLE FILE;
+ALTER DATABASE archive SET OFFLINE;
+ALTER DATABASE archive SET ONLINE;
 
 CREATE USER app PASSWORD @verifier;
 GRANT WRITE ON DATABASE shop TO app;
@@ -232,12 +234,41 @@ SHUTDOWN WITH TIMEOUT 30;
 - `KILL 42` and `KILL SESSION 42` interrupt the session and roll back its open
   transaction. A session cannot kill itself, drop its current database or remove
   its own user.
+- `ALTER DATABASE shop SET OFFLINE` ends the database's sessions, rolls back their
+  transactions and closes it. See [Take a database offline](#take-a-database-offline).
+- `zt_databases()` exposes `name`, `sessions` and `state`, which is `online` or `offline`.
 - `SHUTDOWN` drains the other sessions, reports the sessions it interrupted and
   ends its own session. The connection may close before the client receives the reply.
 - `zt_sessions()` exposes `id`, `user`, `database`, `application`, `client`,
   `age_ms`, `transaction_ms`, `statement`, `statement_ms`, `cursors`,
   `in_transaction`, `read_only` and `running`. You can filter, join and sort these
   rows like a table.
+
+### Take a database offline
+
+Use this to copy or move one database's files, or to isolate a database, while the
+server keeps serving the others.
+
+```sql
+ALTER DATABASE shop SET OFFLINE;
+-- Copy, move or replace databases/shop in the data root.
+ALTER DATABASE shop SET ONLINE;
+```
+
+- Going offline does not wait for running work. It interrupts statements and rolls
+  back open transactions, as `DROP DATABASE` does. The files are released once the
+  statement returns.
+- No one can open an offline database, including administrators. Roles on it are kept
+  and can be changed.
+- A database stays offline across server restarts until you bring it online.
+- `SET ONLINE` fails while the files are missing. It never creates an empty database in
+  their place. Finish copying before you run it: it cannot tell that a copy is incomplete.
+- If both `databases/shop` and `databases/shop.ztdb` hold a database, `SET ONLINE` and
+  `DROP DATABASE` refuse until you move one away.
+- Run the statement from a session on another database. The client API needs no session.
+- A running backup must finish first.
+- `DROP DATABASE` also works on an offline database. Use it to remove the entry and roles of
+  a database whose files you moved away for good.
 
 ### With the client API
 
@@ -253,6 +284,8 @@ foreach (var s in await client.Admin.ListSessionsAsync())
 var location = await client.Admin.BackupDatabaseAsync("shop");
 ```
 
+Use `client.Admin.TakeDatabaseOfflineAsync("shop")` and
+`client.Admin.BringDatabaseOnlineAsync("shop")` to change a database's state.
 Use `client.Admin.KillSessionAsync(id)` to stop one session or
 `client.Admin.DrainAsync(TimeSpan.FromSeconds(30))` to drain the server.
 
@@ -265,7 +298,7 @@ Use `client.Admin.KillSessionAsync(id)` to stop one session or
   databases/<name>        database directory
   databases/<name>.ztdb   single-file database
   backups/                backups that can open as databases
-  _system/                user accounts and roles
+  _system/                user accounts, roles and which databases are offline
   temp/                   spill files for single-file databases
   ztsqld.json             server configuration
 ```

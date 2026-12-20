@@ -584,6 +584,9 @@ copy it into `databases/` under a new name ending in `.ztdb` while the server
 is stopped. Start the server and query the restored database before relying
 on it for recovery.
 
+To work on one database's files without stopping the server,
+[take that database offline](server-guide.md#take-a-database-offline).
+
 ## Upgrade
 
 Back up the data first. Update the global tool as the user who installed it.

@@ -197,6 +197,159 @@ public sealed class AdministrationTests
   }
 
   [Test]
+  public async Task ADatabaseTakenOfflineEndsItsSessionsAndOpensNoneUntilItIsOnline()
+  {
+    await using var admin = await ConnectAdmin();
+    await admin.Admin.CreateDatabaseAsync("shop");
+    await admin.Admin.SetUserAsync("ada", "ada-secret", false, new Dictionary<string, ZoneTreeSqlClientRole> { ["shop"] = ZoneTreeSqlClientRole.Owner });
+    await using var client = await Connect("ada", "ada-secret");
+    var session = await client.OpenSessionAsync("shop");
+    await session.ExecuteAsync("CREATE TABLE x (n INTEGER); INSERT INTO x VALUES (1)");
+    await session.BeginTransactionAsync();
+    await session.ExecuteAsync("INSERT INTO x VALUES (2)");
+
+    await admin.Admin.TakeDatabaseOfflineAsync("SHOP");
+    Assert.That(host.TakenOffline, Is.EqualTo(new[] { "shop" }), "By the name it was served by.");
+    Assert.That(await admin.Admin.ListDatabasesAsync(),
+        Is.EqualTo(new[] { new ZoneTreeSqlClientDatabaseInfo("main", 0), new ZoneTreeSqlClientDatabaseInfo("shop", 0, IsOffline: true) }));
+    var ended = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await session.ExecuteAsync("INSERT INTO x VALUES (3)"));
+    Assert.That((ended.Code, ended.Message), Is.EqualTo((ZoneTreeSqlErrorCode.Connection, "The session was ended: its database 'shop' was taken offline.")));
+    await session.DisposeAsync();
+
+    // No one opens it, an administrator included, and nothing else uses it.
+    const string offline = "The database 'shop' is offline.";
+    foreach (var refused in new Func<Task>[]
+    {
+      async () => await client.OpenSessionAsync("shop"),
+      async () => await admin.OpenSessionAsync("Shop"),
+      async () => await admin.Admin.BackupDatabaseAsync("shop"),
+    })
+    {
+      var e = Assert.ThrowsAsync<ZoneTreeSqlException>(refused);
+      Assert.That((e.Code, e.Message), Is.EqualTo((ZoneTreeSqlErrorCode.CantOpen, offline)));
+    }
+    var taken = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await admin.Admin.CreateDatabaseAsync("shop"));
+    Assert.That(taken.Message, Is.EqualTo("The server has a database named 'shop' already, which is offline."));
+    await admin.Admin.TakeDatabaseOfflineAsync("shop");
+    Assert.That(host.TakenOffline, Has.Count.EqualTo(1), "Offline already: nothing done.");
+
+    // A host that cannot open it leaves it offline.
+    host.OfflineFailure = new ZoneTreeSqlException(ZoneTreeSqlErrorCode.CantOpen, "its files are gone");
+    var failed = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await admin.Admin.BringDatabaseOnlineAsync("shop"));
+    Assert.That(failed.Message, Does.Contain("its files are gone"));
+    Assert.That((await admin.Admin.ListDatabasesAsync()).Single(d => d.Name == "shop").IsOffline, Is.True);
+    host.OfflineFailure = null;
+
+    await admin.Admin.BringDatabaseOnlineAsync("Shop");
+    await admin.Admin.BringDatabaseOnlineAsync("shop");
+    Assert.That((await admin.Admin.ListDatabasesAsync()).Single(d => d.Name == "shop").IsOffline, Is.False);
+    await using (var again = await client.OpenSessionAsync("shop"))
+      Assert.That(await again.ExecuteScalarAsync("SELECT group_concat(n) FROM x"), Is.EqualTo("1"), "The open transaction rolled back; the role stayed.");
+
+    foreach (var unknown in new Func<Task>[]
+    {
+      async () => await admin.Admin.TakeDatabaseOfflineAsync("nowhere"),
+      async () => await admin.Admin.BringDatabaseOnlineAsync("nowhere"),
+    })
+    {
+      Assert.That(Assert.ThrowsAsync<ZoneTreeSqlException>(unknown).Message, Is.EqualTo("The server has no database named 'nowhere'."));
+    }
+  }
+
+  [Test]
+  public async Task AHostThatCannotTakeADatabaseOfflineKeepsItServed()
+  {
+    await using var admin = await ConnectAdmin();
+    await using var session = await admin.OpenSessionAsync("main");
+    host.KeepsDatabasesOffline = false;
+    var refused = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await admin.Admin.TakeDatabaseOfflineAsync("main"));
+    Assert.That(refused.Message, Does.Contain("keeps no databases offline"));
+    Assert.That(await session.ExecuteScalarAsync("SELECT n FROM t"), Is.EqualTo(1L), "Refused before any session ends.");
+
+    host.KeepsDatabasesOffline = true;
+    host.OfflineFailure = new ZoneTreeSqlException(ZoneTreeSqlErrorCode.IoErr, "the disk is full");
+    var failed = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await admin.Admin.TakeDatabaseOfflineAsync("main"));
+    Assert.That(failed.Message, Does.Contain("the disk is full"));
+    Assert.That(await admin.Admin.ListDatabasesAsync(), Is.EqualTo(new[] { new ZoneTreeSqlClientDatabaseInfo("main", 0) }));
+    await using var again = await admin.OpenSessionAsync("main");
+    Assert.That(await again.ExecuteScalarAsync("SELECT n FROM t"), Is.EqualTo(1L), "Served again.");
+  }
+
+  [TestCase("kill")]
+  [TestCase("disconnect")]
+  public async Task OfflineWaitsForASessionThatIsStillEnding(string how)
+  {
+    await using var admin = await ConnectAdmin();
+    var client = await ConnectAdmin();
+    var session = await client.OpenSessionAsync("main");
+    await session.BeginTransactionAsync();
+    await session.ExecuteAsync("INSERT INTO t VALUES (2)");
+    var held = Task.Run(async () => await session.ExecuteScalarAsync("SELECT wait_for(1)"));
+    await Until(() => Task.FromResult(Volatile.Read(ref waiting) == 1), "the statement runs");
+
+    // Its statement runs on, as no interrupt stops wait_for, and its transaction is open until it returns.
+    await using var other = await ConnectAdmin();
+    var end = how == "kill" ? other.Admin.KillSessionAsync(session.Id).AsTask() : client.DisposeAsync().AsTask();
+    await Task.Delay(200);
+    var offline = admin.Admin.TakeDatabaseOfflineAsync("main").AsTask();
+    await Until(async () => (await other.Admin.ListDatabasesAsync()).Single().IsOffline, "the server stops serving it");
+    await Task.Delay(200);
+    Assert.That(host.TakenOffline, Is.Empty, "The host closes it once no statement uses it.");
+    Assert.That(offline.IsCompleted, Is.False);
+
+    release.Release();
+    await offline.WaitAsync(TimeSpan.FromSeconds(10));
+    Assert.That(host.TakenOffline, Is.EqualTo(new[] { "main" }));
+    Assert.CatchAsync(async () => await held);
+    await end.WaitAsync(TimeSpan.FromSeconds(10));
+    await client.DisposeAsync();
+  }
+
+  [Test]
+  public async Task ADatabaseChangingItsStateIsAlwaysOneOfTheServers()
+  {
+    await using var admin = await ConnectAdmin();
+    await admin.Admin.CreateDatabaseAsync("shop");
+    var core = server.Core;
+    using var stop = new CancellationTokenSource();
+    var toggle = Task.Run(async () =>
+    {
+      for (var i = 0; i < 20_000; ++i)
+      {
+        await core.Admin.TakeDatabaseOfflineAsync("shop", null, default);
+        await core.Admin.BringDatabaseOnlineAsync("shop", default);
+      }
+      await stop.CancelAsync();
+    });
+    while (!stop.IsCancellationRequested)
+    {
+      Assert.That(core.FindDatabase(null, out _), Is.Null, "Two databases: a session that names none must not land in either.");
+      Assert.That(core.Admin.ListDatabases(), Has.Length.EqualTo(2));
+    }
+    await toggle;
+  }
+
+  [Test]
+  public async Task AnOfflineDatabaseStillCountsWhenASessionNamesNone()
+  {
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
+    var options = new ZoneTreeSqlServerOptions();
+    options.EndPoints.Add(new IPEndPoint(IPAddress.Loopback, 0));
+    options.Databases["only"] = database;
+    options.OfflineDatabases.Add("old");
+    await using var open = await ZoneTreeSqlServer.StartAsync(options);
+    await using var client = await ZoneTreeSqlClient.ConnectAsync(new ZoneTreeSqlClientOptions { Host = "127.0.0.1", Port = ((IPEndPoint)open.LocalEndPoints[0]).Port });
+    Assert.That((await client.Admin.ListDatabasesAsync()).Select(d => (d.Name, d.IsOffline)), Is.EqualTo(new[] { ("old", true), ("only", false) }));
+    // The session might mean the offline one: it must not land in the other.
+    var none = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await client.OpenSessionAsync());
+    Assert.That(none.Message, Is.EqualTo("The server has no default database."));
+    var old = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await client.OpenSessionAsync("old"));
+    Assert.That(old.Message, Is.EqualTo("The database 'old' is offline."));
+    await using var session = await client.OpenSessionAsync("only");
+    Assert.That(await session.ExecuteScalarAsync("SELECT 1"), Is.EqualTo(1L));
+  }
+
+  [Test]
   public async Task SessionsAreListedAndKilled()
   {
     await using var admin = await ConnectAdmin();
@@ -385,6 +538,8 @@ public sealed class AdministrationTests
     await other.Admin.CreateDatabaseAsync("shop");
     var busy = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await other.Admin.DropDatabaseAsync("main"));
     Assert.That(busy.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Busy));
+    busy = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await other.Admin.TakeDatabaseOfflineAsync("main"));
+    Assert.That((busy.Code, busy.Message), Is.EqualTo((ZoneTreeSqlErrorCode.Busy, "A backup of the database 'main' is running: take it offline once the backup is done.")));
     Assert.That(running.IsCompleted, Is.False);
     release.SetResult();
     Assert.That(await running, Is.EqualTo("/backups/nightly.ztdb"));
@@ -533,10 +688,29 @@ public sealed class AdministrationTests
     public ValueTask DropDatabaseAsync(string name, ZoneTreeSqlDatabase database, CancellationToken cancellationToken)
     {
       Dropped.Add(name);
-      databases.TryRemove(name, out _);
-      database.Dispose();
+      databases.TryRemove(name, out var kept);
+      (database ?? kept).Dispose();
       return ValueTask.CompletedTask;
     }
+
+    public bool KeepsDatabasesOffline { get; set; } = true;
+
+    public List<string> TakenOffline { get; } = [];
+
+    /// <summary>Thrown as a database is taken offline or brought online; null for none.</summary>
+    public ZoneTreeSqlException OfflineFailure { get; set; }
+
+    // A database in memory has no files to open again, so it stays open while it is offline.
+    public ValueTask TakeDatabaseOfflineAsync(string name, ZoneTreeSqlDatabase database, CancellationToken cancellationToken)
+    {
+      if (OfflineFailure != null)
+        throw OfflineFailure;
+      TakenOffline.Add(name);
+      return ValueTask.CompletedTask;
+    }
+
+    public ValueTask<ZoneTreeSqlDatabase> BringDatabaseOnlineAsync(string name, CancellationToken cancellationToken) =>
+        OfflineFailure != null ? throw OfflineFailure : ValueTask.FromResult(databases[name]);
 
     public ValueTask<IReadOnlyList<ZoneTreeSqlServerUser>> ListUsersAsync(CancellationToken cancellationToken) =>
         ValueTask.FromResult<IReadOnlyList<ZoneTreeSqlServerUser>>(Users.Values.ToList());

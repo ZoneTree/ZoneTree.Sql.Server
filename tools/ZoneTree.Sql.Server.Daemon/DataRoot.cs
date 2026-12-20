@@ -60,7 +60,7 @@ sealed class DataRoot(string path)
     return false;
   }
 
-  /// <summary>The databases on disk: every directory, and every <c>.ztdb</c> file, under <c>databases/</c>.</summary>
+  /// <summary>What may be a database on disk (<see cref="HoldsDatabase"/>): every directory, and every <c>.ztdb</c> file, under <c>databases/</c>.</summary>
   public IEnumerable<(string Name, string Path, bool SingleFile)> Scan()
   {
     if (!Directory.Exists(Databases))
@@ -69,6 +69,31 @@ sealed class DataRoot(string path)
       yield return (System.IO.Path.GetFileName(directory), directory, false);
     foreach (var file in Directory.EnumerateFiles(Databases, "*" + FileExtension).Order(StringComparer.Ordinal))
       yield return (System.IO.Path.GetFileNameWithoutExtension(file), file, true);
+  }
+
+  /// <summary>
+  /// Whether a directory or file of <see cref="Scan"/> holds a database: a directory by the file ZoneTree itself goes
+  /// by to open a tree rather than create one, a file by having content. Anything else would open as a new, empty one.
+  /// </summary>
+  public static bool HoldsDatabase(string path, bool singleFile) =>
+      singleFile ? new FileInfo(path).Length > 0 : File.Exists(System.IO.Path.Combine(path, "data", "0.json"));
+
+  /// <summary>
+  /// Where the database of a name is on disk, compared without regard to case; a null path when it has no files. Two
+  /// of them, such as a directory and a file, are an error: neither is opened or deleted for the other.
+  /// </summary>
+  public (string Path, bool SingleFile) Find(string name)
+  {
+    (string Path, bool SingleFile) found = default;
+    foreach (var (other, path, singleFile) in Scan())
+    {
+      if (!string.Equals(other, name, StringComparison.OrdinalIgnoreCase) || !HoldsDatabase(path, singleFile))
+        continue;
+      if (found.Path != null)
+        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, $"Two databases are named '{name}' on disk, {found.Path} and {path}: move one of them away first.");
+      found = (path, singleFile);
+    }
+    return found;
   }
 
   /// <summary>Opens a database, creating it when it does not exist, with its storage settings, if any.</summary>

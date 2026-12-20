@@ -4,9 +4,9 @@ namespace ZoneTree.Sql.Server.Daemon;
 
 /// <summary>
 /// The <c>_system</c> database of a data root: the users, with their SCRAM-SHA-256 credentials (never a password)
-/// or none for a user who logs in with a client certificate alone, and their roles per database. The server finds
-/// users in memory; a change is written in one transaction, synced to disk, before memory follows it, so users and
-/// roles change without a restart and survive a crash. Its directory is the daemon's user's alone (0700).
+/// or none for a user who logs in with a client certificate alone, their roles per database, and the databases taken
+/// offline. The server finds users in memory; a change is written in one transaction, synced to disk, before memory
+/// follows it, so users and roles change without a restart and survive a crash. Its directory is the daemon's user's alone (0700).
 /// </summary>
 sealed class SystemDatabase : IZoneTreeSqlUserStore, IDisposable
 {
@@ -30,6 +30,9 @@ sealed class SystemDatabase : IZoneTreeSqlUserStore, IDisposable
         PRIMARY KEY (user_name, database_name)
       );
       """;
+
+  // Made as the database opens: a data root of an earlier ztsqld has none.
+  const string OfflineSchema = "CREATE TABLE IF NOT EXISTS offline_databases (name TEXT COLLATE NOCASE PRIMARY KEY)";
 
   readonly ZoneTreeSqlDatabase database;
   readonly Lock writes = new();
@@ -102,6 +105,7 @@ sealed class SystemDatabase : IZoneTreeSqlUserStore, IDisposable
     using var session = OpenSession();
     if (session.ExecuteScalar("SELECT value FROM meta WHERE key = 'format'") is not string format || format != Format)
       throw new InvalidDataException($"The _system database has a format this ztsqld does not know.");
+    session.Execute(OfflineSchema);
     var roles = new Dictionary<string, Dictionary<string, ZoneTreeSqlRole>>(StringComparer.Ordinal);
     using (var query = session.Prepare("SELECT user_name, database_name, role FROM roles"))
     {
@@ -128,6 +132,27 @@ sealed class SystemDatabase : IZoneTreeSqlUserStore, IDisposable
             : ZoneTreeSqlServerUser.FromCredential(name, query.GetBlob(1), (int)query.GetInt64(2), query.GetBlob(3), query.GetBlob(4),
                 roles.GetValueOrDefault(name), query.GetBoolean(5));
       }
+    }
+  }
+
+  /// <summary>The databases an administrator took offline, whether or not their files are there.</summary>
+  public List<string> ListOfflineDatabases()
+  {
+    using var session = OpenSession();
+    var names = new List<string>();
+    using var query = session.Prepare("SELECT name FROM offline_databases ORDER BY name");
+    while (query.Step())
+      names.Add(query.GetString(0));
+    return names;
+  }
+
+  /// <summary>Keeps that a database is offline, or that it no longer is.</summary>
+  public void SetOffline(string databaseName, bool offline)
+  {
+    lock (writes)
+    {
+      using var session = OpenSession();
+      session.Execute(offline ? "INSERT OR IGNORE INTO offline_databases VALUES (?1)" : "DELETE FROM offline_databases WHERE name = ?1", databaseName);
     }
   }
 

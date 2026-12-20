@@ -71,7 +71,7 @@ static class Daemon
       };
       if (clientRoots != null)
         options.TlsClientCertificateRoots.AddRange(clientRoots);
-      OpenDatabases(root, administration, options);
+      OpenDatabases(root, system, administration, options);
 
       var activated = Systemd.ListenSockets(environment);
       if (activated.Count > 0)
@@ -168,11 +168,29 @@ static class Daemon
     return 0;
   }
 
-  /// <summary>Opens every database under databases/; one that does not open is logged and left out.</summary>
-  static void OpenDatabases(DataRoot root, DaemonAdministration administration, ZoneTreeSqlServerOptions options)
+  /// <summary>
+  /// Opens every database under databases/ but those an administrator took offline; one that does not open, and what
+  /// holds no database, is logged and left out.
+  /// </summary>
+  static void OpenDatabases(DataRoot root, SystemDatabase system, DaemonAdministration administration, ZoneTreeSqlServerOptions options)
   {
+    foreach (var name in system.ListOfflineDatabases())
+    {
+      options.OfflineDatabases.Add(name);
+      if (Log.Terminal is { } ui)
+        ui.Row("Database", $"{name} (offline)");
+      else
+        Log.Info($"offline database name={name}");
+    }
     foreach (var (name, path, singleFile) in root.Scan())
     {
+      if (options.OfflineDatabases.Contains(name))
+        continue;
+      if (!DataRoot.HoldsDatabase(path, singleFile))
+      {
+        Log.Warn($"skipped path={path}: it holds no database");
+        continue;
+      }
       ZoneTreeSqlDatabase database;
       try
       {
