@@ -6,6 +6,8 @@
   </ItemGroup>
   <ItemGroup Condition="'$(UsesZoneTreeSql)' == 'true' and '$(ZoneTreeSqlProject)' == ''">
     <PackageReference Include="ZoneTree.Sql" />
+    <!-- The released SQL 1.1.0 package still uses ZoneTree 2.2.7. -->
+    <PackageReference Include="ZoneTree" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(UsesPureGateSocket)' == 'true' and '$(PureGateSocketProject)' != ''">

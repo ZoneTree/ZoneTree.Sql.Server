@@ -6,7 +6,8 @@
 
   <!-- The server and the client: ZoneTree.Sql and PureGate.Socket only. -->
   <ItemGroup>
-    <PackageVersion Include="ZoneTree.Sql" Version="1.0.9" />
+    <PackageVersion Include="ZoneTree.Sql" Version="1.1.0" />
+    <PackageVersion Include="ZoneTree" Version="2.2.9" />
     <PackageVersion Include="PureGate.Socket" Version="1.1.9" />
   </ItemGroup>
 
